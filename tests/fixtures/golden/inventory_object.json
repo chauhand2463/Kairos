@@ -1,0 +1,8 @@
+{
+  "created_at": "2026-11-28T12:00:00Z",
+  "evidence_ref": "ev_001",
+  "object_type": "order",
+  "object_value": "ord_001",
+  "owning_profile": "user_b",
+  "schema_version": "1.0"
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from contracts.action import ActionIntent, Target
+from contracts.api_models import InventoryObject, InventoryRoute, InventorySnapshot
 from contracts.assessment import (
     Assessment,
     AuthorizationGrant,
@@ -390,6 +391,34 @@ def sample_skill_manifest() -> SkillManifest:
     )
 
 
+def sample_inventory_route() -> InventoryRoute:
+    return InventoryRoute(
+        method="GET",
+        path_template="/api/orders/{id}",
+        observed_url=f"{ORIGIN}/api/orders/ord_001",
+        evidence_ref="ev_001",
+        first_seen_at=NOW,
+    )
+
+
+def sample_inventory_object() -> InventoryObject:
+    return InventoryObject(
+        object_type="order",
+        object_value="ord_001",
+        owning_profile="user_b",
+        evidence_ref="ev_001",
+        created_at=NOW,
+    )
+
+
+def sample_inventory_snapshot() -> InventorySnapshot:
+    return InventorySnapshot(
+        assessment_id="asmt_001",
+        routes=[sample_inventory_route()],
+        objects=[sample_inventory_object()],
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -409,4 +438,7 @@ def sample_contracts() -> dict[str, ContractModel]:
         "model_request": sample_model_request(),
         "model_response": sample_model_response(),
         "skill_manifest": sample_skill_manifest(),
+        "inventory_route": sample_inventory_route(),
+        "inventory_object": sample_inventory_object(),
+        "inventory_snapshot": sample_inventory_snapshot(),
     }

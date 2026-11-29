@@ -1,0 +1,8 @@
+{
+  "evidence_ref": "ev_001",
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "method": "GET",
+  "observed_url": "https://shop.example.test:443/api/orders/ord_001",
+  "path_template": "/api/orders/{id}",
+  "schema_version": "1.0"
+}

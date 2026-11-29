@@ -51,6 +51,21 @@
       "schema_version": "1.0",
       "sha256": "763d25d7dc6f4507d2983cb8bf5887b07ba735f5347744f22feaf7d01072f00f"
     },
+    "inventory_object": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "e0834458ff6fc91878d28db4d8b810560999d3ed7b39ae422e535e3aa4a0b323"
+    },
+    "inventory_route": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "c4503d7484ded4328886205c0d49a04ee84cb57a49bd7e7dfe47546e818aa709"
+    },
+    "inventory_snapshot": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "d5519466799612d9e7138a1d037e0f673d041459885c0b25230b2b756d7a28ec"
+    },
     "model_request": {
       "notes": {},
       "schema_version": "1.0",

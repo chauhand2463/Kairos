@@ -10,7 +10,9 @@ Evidence-driven, policy-controlled black-box security assessment platform
 > stubbed or unverified. One temporary, recorded deviation applies:
 > [ADR 010](adr/010-phase1-local-durable-runner.md) uses `local-durable-runner` for the Phase 1
 > skeleton, while Temporal from [ADR 002](adr/002-workflow-engine.md) remains the target workflow engine.
-> No target source, architecture document or internal access is ever an input to the platform.
+> Bounded passive discovery now derives in-scope candidates from verified proxy response bytes
+> and persists a route/object inventory; no target source, architecture document or internal
+> access is ever an input to the platform.
 
 ## **1. Executive architecture decision** 
 

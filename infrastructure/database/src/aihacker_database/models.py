@@ -122,6 +122,9 @@ class Route(Base):
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    observed_url: Mapped[str] = mapped_column(
+        String(2000), nullable=False, server_default=text("''")
+    )
     evidence_ref: Mapped[str | None] = mapped_column(String(128))
 
 

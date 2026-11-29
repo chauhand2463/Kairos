@@ -28,6 +28,9 @@ from contracts.api_models import (
     CreateAssessmentRequest,
     EvidenceListResponse,
     EvidenceView,
+    InventoryObject,
+    InventoryRoute,
+    InventorySnapshot,
     LifecycleRequest,
     OutboxMessage,
     PreflightReport,
@@ -104,6 +107,37 @@ class AssessmentService:
         with self._uow_factory() as unit:
             items = unit.evidence.list(assessment_id)
             return EvidenceListResponse(items=items, total=len(items))
+
+    def inventory(self, assessment_id: str) -> InventorySnapshot:
+        """Return the evidence-backed route and object inventory.
+
+        The service exposes what the runner stored from verified artifacts; it
+        never reads lab files, ground truth, or target internals.
+        """
+
+        with self._uow_factory() as unit:
+            self._require(unit, assessment_id)
+            routes = [
+                InventoryRoute(
+                    method=route.method,
+                    path_template=route.path_template,
+                    observed_url=route.observed_url,
+                    evidence_ref=route.evidence_ref,
+                    first_seen_at=route.first_seen_at,
+                )
+                for route in unit.routes.list(assessment_id)
+            ]
+            objects = [
+                InventoryObject(
+                    object_type=item.object_type,
+                    object_value=item.object_value,
+                    owning_profile=item.owning_profile or "anonymous",
+                    evidence_ref=item.evidence_ref,
+                    created_at=item.created_at,
+                )
+                for item in unit.objects.list(assessment_id)
+            ]
+            return InventorySnapshot(assessment_id=assessment_id, routes=routes, objects=objects)
 
     def list_audit(
         self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0

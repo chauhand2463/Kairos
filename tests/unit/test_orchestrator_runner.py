@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import pytest
+from evidence.hashing import build_integrity, canonical_json_bytes
+from orchestrator.discovery import observed_targets
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
 from orchestrator.worker_client import WorkerUnavailable
 
@@ -20,7 +23,7 @@ from contracts.enums import (
     RiskLevel,
     TaskStatus,
 )
-from contracts.evidence import Evidence
+from contracts.evidence import Evidence, EvidenceArtifacts
 from contracts.execution import ExecutionResult
 from contracts.policy import PolicyDecision
 from contracts.task import Task
@@ -149,15 +152,21 @@ def _worker_response(
     error_code: ErrorCode | None = None,
     decision: Decision = Decision.ALLOW,
     evidence: bool = True,
+    evidence_override: Evidence | None = None,
 ) -> dict[str, Any]:
+    payload_evidence = (
+        evidence_override
+        if evidence_override is not None
+        else _evidence(intent)
+        if evidence and status is ExecutionStatus.SUCCEEDED
+        else None
+    )
     return {
         "execution": _execution(intent, status=status, error_code=error_code).model_dump(
             mode="json"
         ),
         "evidence": (
-            _evidence(intent).model_dump(mode="json")
-            if evidence and status is ExecutionStatus.SUCCEEDED
-            else None
+            payload_evidence.model_dump(mode="json") if payload_evidence is not None else None
         ),
         "decision": _decision(intent, decision).model_dump(mode="json"),
     }
@@ -442,3 +451,126 @@ def test_terminal_states_are_never_processed(state: AssessmentState, reason: str
     assert worker.execute_calls == []
     assert store.audit == []
     assert store.outbox == []
+
+
+def _response_artifact(body: bytes) -> bytes:
+    inner = canonical_json_bytes(
+        {
+            "status": 200,
+            "headers": {"content-type": "text/html"},
+            "body_b64": base64.b64encode(body).decode("ascii"),
+        }
+    )
+    return canonical_json_bytes({"bytes": inner.decode("utf-8")})
+
+
+def _evidence_for_artifacts(
+    intent: ActionIntent,
+    request_bytes: bytes,
+    response_bytes: bytes,
+    *,
+    suffix: str,
+) -> Evidence:
+    evidence = _evidence(intent)
+    return evidence.model_copy(
+        update={
+            "evidence_id": deterministic_id("evd", intent.action_id, suffix),
+            "artifacts": EvidenceArtifacts(
+                request_ref=f"object://raw/{suffix}/request.json",
+                response_ref=f"object://raw/{suffix}/response.json",
+            ),
+            "integrity": build_integrity(request_bytes, response_bytes),
+        }
+    )
+
+
+def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    seed_intent = build_intents(ASSESSMENT_ID, rules)[0]
+    seed_request = b'{"method":"GET"}'
+    seed_response = _response_artifact(b'<html><a href="/api/users/42">users</a></html>')
+    seed_evidence = _evidence_for_artifacts(seed_intent, seed_request, seed_response, suffix="seed")
+    observed = observed_targets(seed_evidence, seed_response, rules, now=UNIT_TEST_NOW)
+    candidate_intent = next(
+        intent
+        for intent in build_intents(ASSESSMENT_ID, rules, observed=observed)
+        if intent.target.path == "/api/users/42"
+    )
+    assert candidate_intent.auth_profile == "anonymous"
+    assert candidate_intent.risk_level is RiskLevel.PASSIVE
+    candidate_request = b'{"method":"GET"}'
+    candidate_response = _response_artifact(b"<html></html>")
+    candidate_evidence = _evidence_for_artifacts(
+        candidate_intent, candidate_request, candidate_response, suffix="candidate"
+    )
+    artifacts = {
+        "raw/seed/request.json": seed_request,
+        "raw/seed/response.json": seed_response,
+        "raw/candidate/request.json": candidate_request,
+        "raw/candidate/response.json": candidate_response,
+    }
+    worker = FakeWorkerClient(
+        responses={
+            seed_intent.action_id: _worker_response(seed_intent, evidence_override=seed_evidence),
+            candidate_intent.action_id: _worker_response(
+                candidate_intent, evidence_override=candidate_evidence
+            ),
+        }
+    )
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        worker,
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+
+    assert runner.run_once() == 1
+    assert ("asmt_001", "GET", "/api/users/{id}") in store.routes
+    assert ("asmt_001", "users", "42", "anonymous") in store.objects
+    assert "INVENTORY_UPDATED" in store.event_types
+    assert store.assessment.state is AssessmentState.EXECUTION
+
+    assert runner.run_once() == 1
+    assert [str(call["action_id"]) for call in worker.execute_calls] == [
+        seed_intent.action_id,
+        candidate_intent.action_id,
+    ]
+    assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_integrity_mismatch_rejects_inventory_and_does_not_invent_targets() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    request_bytes = b'{"method":"GET"}'
+    response_bytes = _response_artifact(b'<html><a href="/api/users/42">users</a></html>')
+    clean_evidence = _evidence_for_artifacts(
+        intent, request_bytes, response_bytes, suffix="corrupt"
+    )
+    evidence = clean_evidence.model_copy(
+        update={
+            "integrity": clean_evidence.integrity.model_copy(
+                update={"request_hash": "0" * 64, "response_hash": "0" * 64}
+            )
+        }
+    )
+    artifacts = {
+        "raw/corrupt/request.json": request_bytes,
+        "raw/corrupt/response.json": response_bytes,
+    }
+    worker = FakeWorkerClient(response=_worker_response(intent, evidence_override=evidence))
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        worker,
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+
+    assert runner.run_once() == 1
+    assert store.routes == {}
+    assert store.objects == {}
+    assert "INVENTORY_UPDATED" not in store.event_types
+    assert "INVENTORY_REJECTED" in store.event_types
+    assert [str(call["action_id"]) for call in worker.execute_calls] == [intent.action_id]
+    assert store.assessment.state is AssessmentState.COMPLETED

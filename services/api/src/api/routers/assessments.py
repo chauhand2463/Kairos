@@ -16,6 +16,7 @@ from contracts.api_models import (
     CancelAssessmentRequest,
     CreateAssessmentRequest,
     EvidenceListResponse,
+    InventorySnapshot,
     LifecycleRequest,
     ProbeActionRequest,
     ProbeResponse,
@@ -97,6 +98,11 @@ def policy_check(
 @router.get("/{assessment_id}/tasks", response_model=TaskListResponse)
 def list_tasks(assessment_id: str, service: Service) -> TaskListResponse:
     return service.list_tasks(assessment_id)
+
+
+@router.get("/{assessment_id}/inventory", response_model=InventorySnapshot)
+def get_inventory(assessment_id: str, service: Service) -> InventorySnapshot:
+    return service.inventory(assessment_id)
 
 
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)

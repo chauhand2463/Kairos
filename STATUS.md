@@ -11,8 +11,9 @@
 
 Phase 0 is complete. Phase 1 now has a real local walking skeleton: a token-authenticated
 Application API, a deterministic local durable runner, an isolated worker, a scope-aware
-egress proxy, hashed evidence storage, ordered outbox events and an API-backed Textual
-shell. The old read-only Phase 0 viewer (`apps/tui/src/tui/phase0.py` and
+egress proxy, hashed evidence storage, bounded evidence-driven passive discovery with a
+route/object inventory, ordered outbox events and an API-backed Textual shell. The old
+read-only Phase 0 viewer (`apps/tui/src/tui/phase0.py` and
 `tests/unit/test_tui_phase0.py`) has been deleted.
 
 **Temporal is not running.** ADR 002 remains the target architecture; ADR 010 records the
@@ -39,15 +40,15 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches) | 119 |
-| Python lines | ~14,200 |
-| Pydantic contract models | 44 core + shared API DTOs |
-| Exported JSON Schemas | 19 |
-| Golden round-trip fixtures | 17 |
+| Python files (excl. `.venv`, caches) | 120 |
+| Python lines | ~13,200 |
+| Pydantic contract models | 44 core + shared API DTOs (inventory DTOs included) |
+| Exported JSON Schemas | 22 |
+| Golden round-trip fixtures | 20 |
 | Database tables | 22 |
 | ADRs | 10 |
-| Unit tests | 169 passing |
-| Integration tests | 13 (8 database + 5 API) — **passed**, see §2 |
+| Unit tests | 180 passing |
+| Integration tests | 14 (8 database + 6 API) — **passed**, see §2 |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
 | Invalid skill fixtures (must fail for the expected reason) | 5 |
@@ -63,11 +64,11 @@ from CI.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **140 files already formatted** |
+| Format | `uv run ruff format --check .` | **141 files already formatted** |
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src workers/src apps/tui/src` | **No issues in 71 source files** |
 | Import boundaries | `uv run lint-imports` | **4 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **169 passed** |
-| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **13 passed** (8 database + 5 API) |
+| Unit + property | `uv run pytest -q tests/unit` | **180 passed** |
+| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **14 passed** (8 database + 6 API) |
 | TUI headless | `uv run kairos --check` | **7 screens mounted with the fake client; no network used** |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
@@ -123,9 +124,10 @@ Cross-boundary Protocols, each with an in-memory fake (`contracts/fakes.py`):
 `CreateAssessmentRequest` and `ScopeUpdateRequest` now require the explicit
 `allow_wildcard_origins=true` opt-in before a wildcard origin is accepted.
 
-**Proof it works:** 17 checked-in golden JSON fixtures in `tests/fixtures/golden/`
+**Proof it works:** 20 checked-in golden JSON fixtures in `tests/fixtures/golden/`
 round-trip through the models; `tests/unit/test_contract_roundtrip.py` fails if any
-field drifts.
+field drifts. The inventory DTOs (`InventoryRoute`, `InventoryObject`,
+`InventorySnapshot`) are exported to JSON Schema and covered by the same gate.
 
 ### 3.2 `services/policy_engine/` — pure rules-of-engagement checks
 
@@ -175,12 +177,15 @@ SQLAlchemy 2 models for **22 tables**: `assessments`, `scope_entries`,
 
 - Alembic migration `e71d4ea53cc4` creates the Phase 0 schema.
 - Alembic migration `b1f2a3c4d5e6` adds Phase 1 workflow controls and audit ordering.
+- Alembic migration `c3d4e5f6a7b8` adds `routes.observed_url` for evidence-backed inventory.
 - `audit_events` and `evidence` are **append-only at the database level**:
   `reject_append_only_mutation()` + two triggers reject `UPDATE` and `DELETE`.
 - `upgrade → downgrade → upgrade` runs clean on an empty database.
 - Repositories provide hash-chained audit append/verify, outbox sequencing, advisory
   locks, `UnitOfWorkFactory`, and Phase 1 helpers (`list_active`, `set_rules`,
   `get_by_task_id`, `get_by_action_id`, `record_intent`).
+- `RouteRepository` and `ObjectRepository` upsert/list evidence-backed inventory;
+  object ownership is the profile that actually observed the identifier.
 - **Proof:** `tests/integration/test_database.py` — 8 tests, including trigger firing
   on both tables for both operations.
 
@@ -191,7 +196,7 @@ SQLAlchemy 2 models for **22 tables**: `assessments`, `scope_entries`,
 - `Settings` from environment/files; token file defaults to `.kairos/api-token`
 - `Authorization: Bearer <KAIROS_API_TOKEN>` for HTTP; `?token=` for WebSocket
 - health, assessment create/list/detail, lifecycle (start/pause/resume/cancel),
-  passive policy check, evidence, audit and outbox event endpoints
+  passive policy check, route/object inventory, evidence, audit and outbox event endpoints
 - `EventHub`: durable outbox polling plus in-process subscribers, with sequence dedupe
 - `AssessmentService`: the single write path for lifecycle, policy decisions and
   evidence views; transitions, audit events and outbox events are written in one
@@ -208,9 +213,14 @@ egress-proxy health route, which is not target traffic.
 - `worker_client.py`: authenticated worker control client using
   `X-Kairos-Worker-Token`
 - `discovery.py`: pure, capped target derivation from authorized concrete origins and
-  allowed paths; excluded paths win and wildcard origins are never probed
+  allowed paths; excluded paths win and wildcard origins are never probed. Verified response
+  artifacts are parsed for HTML/form/JS/JSON URL candidates; paths are templated
+  (`{id}`, `{uuid}`, `{ulid}`, `{hash}`), deduplicated and re-checked against the
+  engagement before becoming `PASSIVE`, `anonymous` `ActionIntent`s
 - `runner.py`: deterministic passive `GET` task construction, preflight, one execution per
-  target, stored-execution recovery and idempotent re-runs
+  target, stored-execution recovery and idempotent re-runs. Evidence-backed inventory is
+  persisted in the same transaction, integrity failures emit `INVENTORY_REJECTED`, and
+  completion waits for targets discovered during the current run
 - `settings.py` / `cli.py`: local runner entry point
 
 The runner uses PostgreSQL as the durability boundary. **Temporal is not implemented.**
@@ -237,7 +247,7 @@ Seven screens, all fed by `tui/client.py` talking only to the local Application 
 | Key | Screen |
 |---|---|
 | `1` | Assessments — live list, health, state and request budget |
-| `2` | Detail — scope, tasks, executions for the selected assessment |
+| `2` | Detail — scope, tasks, executions, discovered routes and objects |
 | `3` | Events — durable outbox replay plus live WebSocket updates |
 | `4` | Evidence — stored artifacts and redacted previews |
 | `5` | Audit — hash-chain verification |
@@ -308,14 +318,15 @@ and import boundaries — but contains no working implementation for its final r
 | `services/verification/` differential engine | integrity Validator exists; no differential comparator, confidence scoring or finding promotion |
 | `services/correlation/` | empty. No dedup, no chain building |
 | `services/reporting/` | empty. No renderers |
-| Browser worker | not implemented; only a bounded, deterministic passive HTTP GET sweep is wired |
-| Authenticated workflows | auth profiles use the encrypted local SecretStore, but no login automation runs |
+| Browser worker | not implemented; bounded passive HTTP GETs with link/JS/JSON extraction from captured response bytes are wired |
+| Authenticated workflows | auth profiles use the encrypted local SecretStore, but no login automation runs; discovered targets are always replayed as `anonymous` |
 | Finding confirmation | the Validator verifies hashes/scope and caps at `PROBABLE`; no differential control can yet produce `CONFIRMED` |
 
 Phase 1 is a **narrow walking skeleton**, not a complete assessment product. It can
 create an explicitly authorized assessment, run a bounded deterministic passive GET sweep
-through the isolated proxy, store hashed evidence and expose the result through the API/TUI.
-It cannot yet extract discovered links, authenticate, reason, validate, correlate or report.
+through the isolated proxy, extract in-scope links from verified response bytes, persist a
+route/object inventory, store hashed evidence and expose the result through the API/TUI.
+It cannot yet browse authenticated workflows, reason, correlate or report.
 
 ---
 
@@ -330,7 +341,7 @@ It cannot yet extract discovered links, authenticate, reason, validate, correlat
 | 5 · Workers are network-isolated | only `workers` may import `socket`/`http`; proxy is sole bridge into `internal: true` `lab-net`; no lab host ports | structural, verified |
 | 6 · Credentials are references | `AuthProfile` holds `secret://` refs; API token and worker token come from files/env, never request bodies; gitleaks passes | strong |
 | 7 · Deterministic before probabilistic | policy validators, state machine, worker client, hashing and skill lint are pure/tested code | strong |
-| 8 · Contracts first | 44 core models + API DTOs, `extra="forbid"`, `schema_version`, 17 golden fixtures, compatibility gate | strong |
+| 8 · Contracts first | 44 core models + API DTOs, `extra="forbid"`, `schema_version`, 20 golden fixtures, compatibility gate | strong |
 
 ---
 
@@ -400,8 +411,8 @@ not exist. This is acceptable for a walking skeleton, not for a production asses
 |---|---|---|
 | **0** | Architecture, contracts, DB, skills, labs, ADRs 001–009 | **Done** |
 | **1** | API-backed TUI, policy engine, local durable runner, worker/proxy | **Walking skeleton implemented**; Temporal deferred (ADR 010) |
-| 2 | Full HTTP + browser discovery | Partial: bounded passive GET sweep over authorized paths; no link extraction or browser |
-| 3 | Authenticated testing, auth profiles, object map | Partial: profiles and encrypted secret refs; no login automation or object map |
+| 2 | Full HTTP + browser discovery | Partial: bounded passive GETs plus link/JS/JSON extraction from verified response bytes; no browser worker |
+| 3 | Authenticated testing, auth profiles, object map | Partial: evidence-backed route/object inventory with observing profile; no login automation |
 | 4 | Model gateway, agents, hypothesis generation | Not started |
 | 5 | Verification, evidence validation, confidence gating | Partial: deterministic integrity Validator only; no differential control or confidence engine |
 | 6 | Skill registry, signing, promotion pipeline | Not started |
@@ -430,7 +441,7 @@ $env:AIHACKER_TEST_DATABASE_URL = "postgresql+psycopg://aihacker:aihacker_dev_on
 uv run pytest -q tests/integration
 ```
 
-Expected: every command exits 0; 169 unit and 13 integration tests pass; the TUI mounts
+Expected: every command exits 0; 180 unit and 14 integration tests pass; the TUI mounts
 all seven screens; gitleaks reports no leaks. To inspect the shell interactively run
 `uv run kairos` in a real terminal (the headless check is what CI and this file use).
 
@@ -447,3 +458,4 @@ all seven screens; gitleaks reports no leaks. To inspect the shell interactively
 | 2026-11-29 | Expanded the runner from one probe to a bounded passive GET sweep derived only from authorized paths; added pure discovery tests and idempotent multi-target runner tests. Added direct SecretStore/redaction tests and corrected docs to record the encrypted local SecretStore as implemented. |
 | 2026-11-29 | Added the deterministic evidence Validator: re-hashes object-store bytes, enforces assessment/task scope, ignores agent claims and caps verdict at `PROBABLE` until a differential control exists. Added six unit tests. |
 | 2026-11-29 | Fixed the integration WebSocket fixture to replay a real second outbox event and supplied the Phase 1 `audit_events.seq` in append-only trigger fixtures. Integration: 13 passed. |
+| 2026-11-29 | Added evidence-driven passive discovery: verified proxy response bytes are parsed for HTML/JSON/JS URL candidates, templated, deduplicated, policy-rechecked and persisted as a route/object inventory. Added `routes.observed_url` migration, typed inventory API/TUI DTOs and endpoint, integrity-rejection and idempotence tests. Unit: 180 passed; integration: 14 passed. |

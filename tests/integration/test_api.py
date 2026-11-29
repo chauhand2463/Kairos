@@ -207,6 +207,44 @@ def test_policy_check_allows_in_scope_and_denies_out_of_scope(
     assert "phase1-secret-value" not in events
 
 
+def test_inventory_endpoint_returns_only_stored_evidence_backed_inventory(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    migrated_engine: Engine,
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    with factory() as unit:
+        unit.routes.upsert(
+            assessment_id=assessment_id,
+            method="GET",
+            path_template="/api/users/{id}",
+            evidence_ref="evd_inventory",
+            first_seen_at=datetime.now(UTC),
+            observed_url="http://aegis-shop:8000/api/users/42",
+        )
+        unit.objects.upsert(
+            assessment_id=assessment_id,
+            object_type="users",
+            object_value="42",
+            owning_profile="user_a",
+            evidence_ref="evd_inventory",
+        )
+
+    response = client.get(f"/assessments/{assessment_id}/inventory", headers=auth)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["assessment_id"] == assessment_id
+    assert [route["path_template"] for route in body["routes"]] == ["/api/users/{id}"]
+    assert body["routes"][0]["observed_url"] == "http://aegis-shop:8000/api/users/42"
+    assert [(item["object_type"], item["object_value"]) for item in body["objects"]] == [
+        ("users", "42")
+    ]
+    assert body["objects"][0]["owning_profile"] == "user_a"
+
+
 def test_websocket_replays_ordered_events(
     api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
 ) -> None:

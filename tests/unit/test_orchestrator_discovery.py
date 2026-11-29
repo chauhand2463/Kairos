@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
-from orchestrator.discovery import MAX_DISCOVERY_TARGETS, discover_passive_targets
+import base64
+
+from evidence.hashing import canonical_json_bytes
+from orchestrator.discovery import (
+    MAX_DISCOVERY_TARGETS,
+    MAX_OBSERVED_TARGETS,
+    build_inventory,
+    discover_passive_targets,
+    extract_candidate_urls,
+    normalize_path,
+    observed_targets,
+)
 
 from contracts.assessment import EngagementRules
-from tests.fixtures.samples import ORIGIN, sample_engagement_rules
+from tests.fixtures.samples import LATER, NOW, ORIGIN, sample_engagement_rules, sample_evidence
 
 
 def _with_paths(
@@ -61,3 +72,95 @@ def test_wildcard_origin_is_not_probed() -> None:
 
 def test_zero_limit_returns_no_targets() -> None:
     assert discover_passive_targets(sample_engagement_rules(), limit=0) == []
+
+
+def _response_artifact(body: bytes, *, content_type: str = "text/html; charset=utf-8") -> bytes:
+    """Build the exact nested envelope the egress proxy stores as evidence."""
+
+    inner = canonical_json_bytes(
+        {
+            "status": 200,
+            "headers": {"content-type": content_type},
+            "body_b64": base64.b64encode(body).decode("ascii"),
+        }
+    )
+    return canonical_json_bytes({"bytes": inner.decode("utf-8")})
+
+
+def test_normalize_path_templates_identifier_like_segments() -> None:
+    assert normalize_path("/api/orders/123") == "/api/orders/{id}"
+    assert (
+        normalize_path("/api/orders/550e8400-e29b-41d4-a716-446655440000") == "/api/orders/{uuid}"
+    )
+    assert normalize_path("/api/orders/01ARZ3NDEKTSV4RRFFQ69G5FAV") == "/api/orders/{ulid}"
+    assert normalize_path("/api/objects/abcdef0123456789abcdef01") == "/api/objects/{hash}"
+    assert normalize_path("/api/static/logo.svg") == "/api/static/logo.svg"
+
+
+def test_extract_candidate_urls_reads_only_captured_body() -> None:
+    body = b'<html><a href="/api/users/7">user</a><form action="/api/search"></form></html>'
+    artifact = _response_artifact(body)
+
+    assert extract_candidate_urls(artifact) == ("/api/search", "/api/users/7")
+
+
+def test_extract_candidate_urls_accepts_plain_json_artifact() -> None:
+    assert extract_candidate_urls(b'{"next":"/api/plain/1"}') == ("/api/plain/1",)
+
+
+def test_observed_targets_are_same_origin_in_scope_unique_and_capped() -> None:
+    links = "".join(
+        f'<a href="/api/item/{index}">{index}</a>' for index in range(MAX_OBSERVED_TARGETS + 2)
+    )
+    body = (
+        f"<html>{links}"
+        '<a href="/api/item/0">duplicate</a>'
+        '<a href="/admin/private">excluded</a>'
+        '<a href="https://other.example.test:443/api/item/999">external</a>'
+        '<a href="/api/item/3%0aX">encoded newline</a>'
+        '<a href="javascript:alert(1)">script</a>'
+        '<a href="mailto:user@example.test">mail</a>'
+        "</html>"
+    ).encode()
+    evidence = sample_evidence()
+    rules = sample_engagement_rules()
+
+    targets = observed_targets(evidence, _response_artifact(body), rules, now=NOW)
+
+    assert len(targets) == MAX_OBSERVED_TARGETS
+    assert all(target.target.origin == ORIGIN for target in targets)
+    assert all(target.target.method == "GET" for target in targets)
+    assert len({(item.target.origin, item.target.path) for item in targets}) == len(targets)
+    assert all(not item.target.path.startswith("/admin") for item in targets)
+    assert all("%0a" not in item.target.path for item in targets)
+    assert all(item.evidence_ref == evidence.evidence_id for item in targets)
+
+
+def test_observed_targets_reject_expired_engagement() -> None:
+    body = b'<html><a href="/api/users/42">user</a></html>'
+
+    assert (
+        observed_targets(
+            sample_evidence(), _response_artifact(body), sample_engagement_rules(), now=LATER
+        )
+        == ()
+    )
+
+
+def test_build_inventory_keeps_owning_profile_and_templates_ids() -> None:
+    evidence = sample_evidence()
+    body = b'<html><a href="/api/users/42">user</a></html>'
+    snapshot = build_inventory(
+        evidence, _response_artifact(body), sample_engagement_rules(), now=NOW
+    )
+
+    assert [(route.method, route.path_template) for route in snapshot.routes] == [
+        ("GET", "/api/orders/{id}"),
+        ("GET", "/api/users/{id}"),
+    ]
+    assert [(item.object_type, item.object_value) for item in snapshot.objects] == [
+        ("orders", "ord_001"),
+        ("users", "42"),
+    ]
+    assert all(item.owning_profile == "user_b" for item in snapshot.objects)
+    assert all(item.evidence_ref == evidence.evidence_id for item in snapshot.objects)

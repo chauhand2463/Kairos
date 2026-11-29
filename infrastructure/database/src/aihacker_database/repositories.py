@@ -64,6 +64,32 @@ class AssessmentRow:
     finished_at: datetime | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RouteRecord:
+    """A normalized route and the concrete URL that first revealed it."""
+
+    route_id: str
+    assessment_id: str
+    method: str
+    path_template: str
+    observed_url: str
+    evidence_ref: str | None
+    first_seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectRecord:
+    """A discovered object identifier and the profile that observed it."""
+
+    object_id: str
+    assessment_id: str
+    object_type: str
+    object_value: str
+    owning_profile: str | None
+    evidence_ref: str | None
+    created_at: datetime
+
+
 def _assessment_contract(row: models.Assessment) -> Assessment:
     return Assessment(
         assessment_id=row.assessment_id,
@@ -812,6 +838,74 @@ class OutboxRepository:
         }
 
 
+class RouteRepository:
+    """Evidence-backed route inventory for one assessment."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        method: str,
+        path_template: str,
+        evidence_ref: str,
+        first_seen_at: datetime,
+        observed_url: str,
+    ) -> str:
+        existing = self._session.scalar(
+            select(models.Route).where(
+                models.Route.assessment_id == assessment_id,
+                models.Route.method == method,
+                models.Route.path_template == path_template,
+            )
+        )
+        if existing is not None:
+            existing.evidence_ref = evidence_ref
+            existing.first_seen_at = first_seen_at
+            existing.observed_url = observed_url
+            self._session.flush()
+            return existing.route_id
+        route_id = f"route_{uuid.uuid4().hex[:24]}"
+        self._session.add(
+            models.Route(
+                route_id=route_id,
+                assessment_id=assessment_id,
+                method=method,
+                path_template=path_template,
+                observed_url=observed_url,
+                evidence_ref=evidence_ref,
+                first_seen_at=first_seen_at,
+            )
+        )
+        self._session.flush()
+        return route_id
+
+    def list(self, assessment_id: str) -> list[RouteRecord]:
+        rows = (
+            self._session.execute(
+                select(models.Route)
+                .where(models.Route.assessment_id == assessment_id)
+                .order_by(models.Route.method, models.Route.path_template)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            RouteRecord(
+                route_id=row.route_id,
+                assessment_id=row.assessment_id,
+                method=row.method,
+                path_template=row.path_template,
+                observed_url=row.observed_url,
+                evidence_ref=row.evidence_ref,
+                first_seen_at=row.first_seen_at,
+            )
+            for row in rows
+        ]
+
+
 class ObjectRepository:
     """Discovered object identifiers and the auth profile that observed them."""
 
@@ -854,6 +948,29 @@ class ObjectRepository:
         self._session.flush()
         return object_id
 
+    def list(self, assessment_id: str) -> list[ObjectRecord]:
+        rows = (
+            self._session.execute(
+                select(models.DiscoveredObject)
+                .where(models.DiscoveredObject.assessment_id == assessment_id)
+                .order_by(models.DiscoveredObject.object_type, models.DiscoveredObject.object_value)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            ObjectRecord(
+                object_id=row.object_id,
+                assessment_id=row.assessment_id,
+                object_type=row.object_type,
+                object_value=row.object_value,
+                owning_profile=row.owning_profile,
+                evidence_ref=row.evidence_ref,
+                created_at=row.created_at,
+            )
+            for row in rows
+        ]
+
 
 class UnitOfWork:
     """One transaction with every repository the Phase 1 core needs."""
@@ -869,6 +986,7 @@ class UnitOfWork:
         self.audit = AuditRepository(session)
         self.outbox = OutboxRepository(session)
         self.objects = ObjectRepository(session)
+        self.routes = RouteRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

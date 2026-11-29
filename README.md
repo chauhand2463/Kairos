@@ -124,10 +124,12 @@ reads are never shown as a clean assessment list.
    isolated worker to execute them through the egress proxy. Every request is
    policy-evaluated before any connection.
 4. The worker stores canonical request/response bytes in the shared object
-   volume and returns a hashed `Evidence` record.
-5. The runner writes task, execution, evidence, audit and outbox state in
-   committed transactions. The TUI renders those API records; nothing is
-   inferred from target internals.
+   volume and returns a hashed `Evidence` record. The runner re-hashes those
+   bytes, extracts in-scope HTML/JSON/JS URL candidates, templates identifier-like
+   path segments and re-checks every derived target against the engagement.
+5. The runner writes task, execution, evidence, route/object inventory, audit and
+   outbox state in committed transactions. The API exposes the inventory and the
+   TUI renders those records; nothing is inferred from target internals.
 6. The deterministic Validator re-hashes the stored bytes and checks scope. It
    can raise a candidate to `PROBABLE`, but cannot produce `CONFIRMED` without
    an independent differential control.

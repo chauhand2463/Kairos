@@ -42,6 +42,7 @@ WebSocket clients pass `?token=<token>`.
 | POST | `/assessments/{id}/cancel` | `CancelAssessmentRequest` | `AssessmentDetail` |
 | POST | `/assessments/{id}/policy-check` | `ProbeActionRequest` | `ProbeResponse` (no execution) |
 | GET | `/assessments/{id}/tasks` | — | `TaskListResponse` |
+| GET | `/assessments/{id}/inventory` | — | `InventorySnapshot` |
 | GET | `/assessments/{id}/events` | `since_seq` | `EventPage` |
 | WS | `/assessments/{id}/events` | `since_seq`, `token` | stream of `OutboxMessage` |
 | GET | `/assessments/{id}/evidence` | — | `EvidenceListResponse` |
@@ -65,6 +66,20 @@ Errors use `ApiError` with an HTTP status. `RecordNotFound` → 404,
   one database transaction.
 - The runner is idempotent: a restarted runner resumes `PREFLIGHT`, `AUTHORIZED` or
   `EXECUTION` without duplicating a committed task or execution.
+- Completion is computed from the refreshed plan. A passive response that reveals a new
+  in-scope target creates a new task and prevents `COMPLETED` until that target is executed
+  or terminally blocked.
+
+### Discovery and inventory
+
+Only response bytes already captured through the proxy are parsed. The runner verifies the
+`EvidenceIntegrity` hashes before parsing the stored proxy envelope; HTML link/form/script
+attributes, JSON string values and quoted JS paths are extracted with bounded caps.
+Every candidate is resolved relative to the evidence URL, rejected unless it is an explicit
+`scheme://host:port` origin, re-checked with `intent_violations` using the current clock,
+and emitted only as `PASSIVE` / `anonymous` — authentication workflows are not replayed.
+Paths are templated (`{id}`, `{uuid}`, `{ulid}`, `{hash}`) before inventory upsert.
+Objects retain the `auth_profile` of the role that actually observed them.
 
 ### Event types
 
@@ -76,10 +91,14 @@ Per-assessment outbox sequence starts at 1. The TUI reconnects with
 - `ASSESSMENT_PAUSED`, `ASSESSMENT_RESUMED`, `ASSESSMENT_CANCELLED`
 - `PREFLIGHT_STARTED`, `PREFLIGHT_PASSED`, `PREFLIGHT_FAILED`
 - `TASK_STATUS_CHANGED` (payload: `task_id`, `from`, `to`)
+- `PASSIVE_TARGETS_DISCOVERED` (payload: `count`, `paths`)
+- `OBSERVED_TARGET_DISCOVERED` (payload: `task_id`, `origin`, `path`)
 - `POLICY_DECISION` (payload: `decision`, `reasons`, `intent_id`)
 - `EXECUTION_COMPLETED` (payload: `execution_id`, `status`, `http_status`)
 - `EVIDENCE_CAPTURED` (payload: `evidence_id`, `sha256`)
-- `ASSESSMENT_COMPLETED`
+- `INVENTORY_UPDATED` (payload: `evidence_id`, `routes`, `objects`)
+- `INVENTORY_REJECTED` (payload: `evidence_id`, `reason`)
+- `ASSESSMENT_COMPLETED`, `ASSESSMENT_FAILED`
 
 ## Worker control API (`workers.control`)
 
@@ -168,6 +187,21 @@ with uow_factory() as uow:
     uow.tasks.create(task)
     uow.executions.create(result)
     uow.evidence.create(evidence)
+    uow.routes.upsert(
+        assessment_id=assessment_id,
+        method="GET",
+        path_template="/api/users/{id}",
+        evidence_ref=evidence.evidence_id,
+        first_seen_at=evidence.observed_at,
+        observed_url=evidence.target.url,
+    )
+    uow.objects.upsert(
+        assessment_id=assessment_id,
+        object_type="users",
+        object_value="42",
+        owning_profile=evidence.context.auth_profile,
+        evidence_ref=evidence.evidence_id,
+    )
     uow.audit.append(...)
     uow.outbox.append(assessment_id=..., event_type=..., payload=..., created_at=...)
 ```
@@ -179,10 +213,11 @@ across processes. `audit_events` and `evidence` remain append-only at the DB lev
 ## TUI boundary
 
 `apps/tui/src/tui/client.py` is the only module that talks HTTP/WebSocket. Screens
-receive typed contracts from the client and render them. No screen imports
-`api`, `orchestrator`, `workers`, `aihacker_database` or `policy_engine`; the
-import-linter contract enforces this. The headless check uses a fake client and
-must never contact the API.
+receive typed contracts from the client and render them. The detail screen shows the
+`InventorySnapshot` returned by `GET /assessments/{id}/inventory` alongside tasks and
+executions. No screen imports `api`, `orchestrator`, `workers`, `aihacker_database` or
+`policy_engine`; the import-linter contract enforces this. The headless check uses a fake
+client and must never contact the API.
 
 ## Configuration
 

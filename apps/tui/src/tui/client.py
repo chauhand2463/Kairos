@@ -24,6 +24,7 @@ from contracts.api_models import (
     EventPage,
     EvidenceListResponse,
     EvidenceView,
+    InventorySnapshot,
     LifecycleRequest,
     OutboxMessage,
     ProbeActionRequest,
@@ -85,6 +86,8 @@ class KairosClient(Protocol):
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse: ...
 
     def list_evidence(self, assessment_id: str) -> EvidenceListResponse: ...
+
+    def get_inventory(self, assessment_id: str) -> InventorySnapshot: ...
 
     def get_evidence(self, evidence_id: str) -> EvidenceView: ...
 
@@ -237,6 +240,11 @@ class HttpKairosClient:
             EvidenceListResponse, self._get(f"/assessments/{assessment_id}/evidence")
         )
 
+    def get_inventory(self, assessment_id: str) -> InventorySnapshot:
+        return self._validate(
+            InventorySnapshot, self._get(f"/assessments/{assessment_id}/inventory")
+        )
+
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         return self._validate(EvidenceView, self._get(f"/evidence/{evidence_id}"))
 
@@ -280,6 +288,7 @@ class FakeKairosClient:
         self._events: dict[str, list[OutboxMessage]] = {}
         self._seq: dict[str, int] = {}
         self._audit_events: list[dict[str, Any]] = []
+        self._inventory: dict[str, InventorySnapshot] = {}
         self._next = 0
 
     @classmethod
@@ -499,6 +508,13 @@ class FakeKairosClient:
 
     def list_evidence(self, assessment_id: str) -> EvidenceListResponse:
         return EvidenceListResponse(items=[], total=0)
+
+    def get_inventory(self, assessment_id: str) -> InventorySnapshot:
+        self._require(assessment_id)
+        return self._inventory.get(
+            assessment_id,
+            InventorySnapshot(assessment_id=assessment_id, routes=[], objects=[]),
+        )
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")

@@ -141,6 +141,10 @@ class KairosApp(App[None]):
                 yield DataTable(id="tasks-table", classes="status-table")
                 yield Static("Executions", classes="section-title")
                 yield DataTable(id="executions-table", classes="status-table")
+                yield Static("Discovered routes", classes="section-title")
+                yield DataTable(id="routes-table", classes="status-table")
+                yield Static("Discovered objects", classes="section-title")
+                yield DataTable(id="objects-table", classes="status-table")
 
             with TabPane("3 · Events", id="events"), VerticalScroll(id="events-scroll"):
                 yield Static(id="events-banner", classes="banner")
@@ -438,6 +442,41 @@ class KairosApp(App[None]):
                 )
                 for execution in detail.executions
             ],
+        )
+        try:
+            inventory = self._client.get_inventory(assessment_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            inventory = None
+        self._fill_table(
+            "#routes-table",
+            ("Method", "Template", "Observed URL", "Evidence"),
+            [
+                (
+                    route.method,
+                    route.path_template,
+                    route.observed_url,
+                    route.evidence_ref or "—",
+                )
+                for route in inventory.routes
+            ]
+            if inventory is not None
+            else [],
+        )
+        self._fill_table(
+            "#objects-table",
+            ("Type", "Value", "Profile", "Evidence"),
+            [
+                (
+                    item.object_type,
+                    item.object_value,
+                    item.owning_profile,
+                    item.evidence_ref or "—",
+                )
+                for item in inventory.objects
+            ]
+            if inventory is not None
+            else [],
         )
         evidence = self.query_one("#evidence-table", DataTable)
         evidence.clear(columns=True)

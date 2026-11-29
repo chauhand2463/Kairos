@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "description": "A normalized route derived only from verified response artifacts.",
+  "properties": {
+    "evidence_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evidence Ref"
+    },
+    "first_seen_at": {
+      "format": "date-time",
+      "title": "First Seen At",
+      "type": "string"
+    },
+    "method": {
+      "title": "Method",
+      "type": "string"
+    },
+    "observed_url": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Observed Url",
+      "type": "string"
+    },
+    "path_template": {
+      "title": "Path Template",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "method",
+    "path_template",
+    "observed_url",
+    "first_seen_at"
+  ],
+  "title": "InventoryRoute",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

@@ -106,6 +106,8 @@ class InMemoryWorkflowStore:
         self.tasks: dict[str, Task] = {}
         self.executions: dict[str, ExecutionResult] = {}
         self.evidence: dict[str, Evidence] = {}
+        self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.objects: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.intent_rows: list[Any] = []
@@ -254,6 +256,83 @@ class FakeEvidenceRepository:
         self._store.evidence[evidence.evidence_id] = evidence
         return evidence
 
+    def list(self, assessment_id: str) -> list[Evidence]:
+        return [
+            evidence
+            for evidence in self._store.evidence.values()
+            if evidence.assessment_id == assessment_id
+        ]
+
+
+class FakeRouteRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        method: str,
+        path_template: str,
+        evidence_ref: str,
+        first_seen_at: datetime,
+        observed_url: str,
+    ) -> str:
+        key = (assessment_id, method, path_template)
+        route_id = f"route_{len(self._store.routes) + 1:04d}"
+        self._store.routes[key] = {
+            "route_id": self._store.routes.get(key, {}).get("route_id", route_id),
+            "assessment_id": assessment_id,
+            "method": method,
+            "path_template": path_template,
+            "observed_url": observed_url,
+            "evidence_ref": evidence_ref,
+            "first_seen_at": first_seen_at,
+        }
+        return str(self._store.routes[key]["route_id"])
+
+    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+        return [
+            route
+            for (route_assessment, _, _), route in sorted(self._store.routes.items())
+            if route_assessment == assessment_id
+        ]
+
+
+class FakeObjectRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        object_type: str,
+        object_value: str,
+        owning_profile: str | None,
+        evidence_ref: str | None = None,
+    ) -> str:
+        profile = owning_profile or "anonymous"
+        key = (assessment_id, object_type, object_value, profile)
+        object_id = f"obj_{len(self._store.objects) + 1:04d}"
+        self._store.objects[key] = {
+            "object_id": self._store.objects.get(key, {}).get("object_id", object_id),
+            "assessment_id": assessment_id,
+            "object_type": object_type,
+            "object_value": object_value,
+            "owning_profile": profile,
+            "evidence_ref": evidence_ref,
+            "created_at": UNIT_TEST_NOW,
+        }
+        return str(self._store.objects[key]["object_id"])
+
+    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+        return [
+            item
+            for (item_assessment, _, _, _), item in sorted(self._store.objects.items())
+            if item_assessment == assessment_id
+        ]
+
 
 class FakeAuditRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
@@ -281,14 +360,16 @@ class FakeUnitOfWork:
         self.tasks = FakeTaskRepository(store)
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)
+        self.routes = FakeRouteRepository(store)
+        self.objects = FakeObjectRepository(store)
         self.audit = FakeAuditRepository(store)
         self.outbox = FakeOutboxRepository(store)
 
     def __enter__(self) -> FakeUnitOfWork:
         return self
 
-    def __exit__(self, *exc_info: object) -> bool:
-        return False
+    def __exit__(self, *exc_info: object) -> None:
+        return None
 
 
 class FakeUnitOfWorkFactory:

@@ -25,8 +25,9 @@ AI Hacker  |  Phase-wise Build Plan and Knowledge Ingestion Solution
 > **Current implementation status (29 November 2026).** Phase 0 is complete. Phase 1 has a
 > narrow API-backed walking skeleton: token-authenticated Application API, deterministic
 > `local-durable-runner`, isolated worker and scope-aware egress proxy, hashed evidence,
-> ordered outbox events and a seven-screen Textual shell. This plan remains the statement of
-> the **target** build; [STATUS.md](../STATUS.md) is authoritative for current results and named
+> ordered outbox events, bounded response-driven passive discovery with a route/object inventory,
+> and a seven-screen Textual shell. This plan remains the statement of the **target** build;
+> [STATUS.md](../STATUS.md) is authoritative for current results and named
 > stubs. [ADR 010](adr/010-phase1-local-durable-runner.md) records the temporary deferral of
 > Temporal; do not mark Temporal-specific acceptance criteria green until that ADR is retired.
 

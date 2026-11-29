@@ -253,6 +253,88 @@ class EvidenceListResponse(ContractModel):
     total: int = Field(ge=0)
 
 
+class InventoryRoute(ContractModel):
+    """A normalized route derived only from verified response artifacts."""
+
+    method: str
+    path_template: str
+    observed_url: str = Field(min_length=1, max_length=2000)
+    evidence_ref: str | None = None
+    first_seen_at: datetime
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("path_template")
+    @classmethod
+    def _validate_template(cls, value: str) -> str:
+        return validate_path(value)
+
+    @field_validator("observed_url")
+    @classmethod
+    def _validate_observed_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("observed URL must be an absolute HTTP URL")
+        if any(char in value for char in ("\r", "\n", "\t", " ")):
+            raise ValueError("observed URL must not contain raw whitespace")
+        return value
+
+    @field_validator("evidence_ref")
+    @classmethod
+    def _validate_evidence_ref(cls, value: str | None) -> str | None:
+        return None if value is None else validate_id(value)
+
+    @field_validator("first_seen_at")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+
+class InventoryObject(ContractModel):
+    """An object identifier first observed by a specific role or profile."""
+
+    object_type: str
+    object_value: str = Field(min_length=1, max_length=1000)
+    owning_profile: str
+    evidence_ref: str | None = None
+    created_at: datetime
+
+    @field_validator("object_type")
+    @classmethod
+    def _validate_type(cls, value: str) -> str:
+        return validate_token(value)
+
+    @field_validator("owning_profile")
+    @classmethod
+    def _validate_profile(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("evidence_ref")
+    @classmethod
+    def _validate_evidence_ref(cls, value: str | None) -> str | None:
+        return None if value is None else validate_id(value)
+
+    @field_validator("created_at")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+
+class InventorySnapshot(ContractModel):
+    """Typed read-only view of the evidence-backed discovery inventory."""
+
+    assessment_id: str
+    routes: list[InventoryRoute] = Field(default_factory=list)
+    objects: list[InventoryObject] = Field(default_factory=list)
+
+    @field_validator("assessment_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return validate_id(value)
+
+
 class AuditEventListResponse(ContractModel):
     items: list[AuditEvent] = Field(default_factory=list)
     total: int = Field(ge=0)

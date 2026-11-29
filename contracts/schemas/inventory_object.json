@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "description": "An object identifier first observed by a specific role or profile.",
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "evidence_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evidence Ref"
+    },
+    "object_type": {
+      "title": "Object Type",
+      "type": "string"
+    },
+    "object_value": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Object Value",
+      "type": "string"
+    },
+    "owning_profile": {
+      "title": "Owning Profile",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "object_type",
+    "object_value",
+    "owning_profile",
+    "created_at"
+  ],
+  "title": "InventoryObject",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from evidence.hashing import canonical_json_bytes, sha256_hex
+from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 
 from aihacker_database import AssessmentRow, UnitOfWorkFactory, record_intent
 from contracts.action import ActionIntent, Target
@@ -27,9 +28,18 @@ from contracts.enums import (
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
+from contracts.interfaces import ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
-from orchestrator.discovery import MAX_DISCOVERY_TARGETS, discover_passive_targets
+from orchestrator.discovery import (
+    MAX_DISCOVERY_TARGETS,
+    MAX_OBSERVED_TARGETS,
+    MAX_PASSIVE_TARGETS,
+    ObservedTarget,
+    build_inventory,
+    discover_passive_targets,
+    observed_targets,
+)
 from orchestrator.state_machine import (
     InvalidAssessmentTransition,
     next_phase1_state,
@@ -51,33 +61,40 @@ def deterministic_id(prefix: str, *parts: object) -> str:
     return f"{prefix}_{digest}"
 
 
-def build_intent(assessment_id: str, rules: EngagementRules) -> ActionIntent:
-    """Build the one deterministic, passive probe used by the walking skeleton."""
+def _object_key(ref: str) -> str:
+    prefix = "object://"
+    if not ref.startswith(prefix):
+        raise ValueError(f"not an object reference: {ref!r}")
+    return ref[len(prefix) :]
 
-    concrete = [origin for origin in rules.target.origins if "*" not in origin]
-    if not concrete:
-        raise RunnerError("no explicit origin is available for the Phase 1 probe")
-    origin = sorted(concrete)[0]
-    path = next(
-        (
-            value
-            for value in rules.target.allowed_paths
-            if value != "/" and not value.startswith("/admin")
-        ),
-        "/",
-    )
+
+def _seed_intent(assessment_id: str, target: Target) -> ActionIntent:
     return ActionIntent(
-        action_id=deterministic_id("act", assessment_id, "phase1-probe"),
+        action_id=deterministic_id(
+            "act", assessment_id, "passive", target.origin, target.path, target.method
+        ),
         assessment_id=assessment_id,
-        task_id=deterministic_id("tsk", assessment_id, "phase1-probe"),
+        task_id=deterministic_id(
+            "tsk", assessment_id, "passive", target.origin, target.path, target.method
+        ),
         action_type=ActionType.HTTP_REQUEST,
-        target=Target(origin=origin, path=path, method="GET"),
+        target=target,
         auth_profile="anonymous",
         risk_level=RiskLevel.PASSIVE,
-        purpose="Phase 1 authorized black-box HTTP probe through egress proxy",
+        purpose=f"Authorized passive GET {target.path} through egress proxy",
         expected_evidence=["http_exchange"],
         timeout_seconds=15,
     )
+
+
+def build_intent(assessment_id: str, rules: EngagementRules) -> ActionIntent:
+    """Build the first deterministic passive probe from authorized scope only."""
+
+    targets = discover_passive_targets(rules, limit=MAX_DISCOVERY_TARGETS)
+    if not targets:
+        raise RunnerError("no explicit in-scope origin and path is available")
+    target = next((item for item in targets if item.path != "/"), targets[0])
+    return _seed_intent(assessment_id, target)
 
 
 def build_intents(
@@ -85,31 +102,23 @@ def build_intents(
     rules: EngagementRules,
     *,
     limit: int = MAX_DISCOVERY_TARGETS,
+    observed: Sequence[ObservedTarget] = (),
 ) -> list[ActionIntent]:
-    """Build the deterministic, bounded passive GET set for an assessment."""
+    """Build a deterministic, bounded passive GET set from scope and observations."""
 
     targets = discover_passive_targets(rules, limit=limit)
+    keys = {(target.origin, target.path) for target in targets}
+    for item in observed:
+        if len(targets) >= limit:
+            break
+        key = (item.target.origin, item.target.path)
+        if key in keys:
+            continue
+        keys.add(key)
+        targets.append(item.target)
     if not targets:
         raise RunnerError("no concrete in-scope path is available for passive discovery")
-    return [
-        ActionIntent(
-            action_id=deterministic_id(
-                "act", assessment_id, "passive", target.origin, target.path, target.method
-            ),
-            assessment_id=assessment_id,
-            task_id=deterministic_id(
-                "tsk", assessment_id, "passive", target.origin, target.path, target.method
-            ),
-            action_type=ActionType.HTTP_REQUEST,
-            target=target,
-            auth_profile="anonymous",
-            risk_level=RiskLevel.PASSIVE,
-            purpose=f"Authorized passive GET {target.path} through egress proxy",
-            expected_evidence=["http_exchange"],
-            timeout_seconds=15,
-        )
-        for target in targets
-    ]
+    return [_seed_intent(assessment_id, target) for target in targets]
 
 
 class Phase1Runner:
@@ -121,10 +130,14 @@ class Phase1Runner:
         worker: WorkerClient,
         *,
         clock: Clock | None = None,
+        object_store: ObjectStore | None = None,
+        object_reader: Callable[[str], bytes] | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._worker = worker
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._objects = object_store
+        self._object_reader = object_reader
 
     def run_once(self, *, limit: int = 50) -> int:
         """Process up to ``limit`` assessments once; return the number advanced."""
@@ -161,6 +174,118 @@ class Phase1Runner:
         if state is AssessmentState.EXECUTION:
             return self._execute(row)
         return False
+
+    def _read_object(self, ref: str) -> bytes:
+        key = _object_key(ref)
+        if self._object_reader is not None:
+            return self._object_reader(key)
+        if self._objects is None:
+            raise KeyError("no object store is configured for this runner")
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self._objects.get(key))
+        raise RunnerError(
+            "an async caller must supply object_reader to Phase1Runner for evidence reads"
+        )
+
+    def _observed_targets(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> tuple[ObservedTarget, ...]:
+        if self._object_reader is None and self._objects is None:
+            return ()
+        found: dict[tuple[str, str], ObservedTarget] = {}
+        for evidence in unit.evidence.list(assessment_id):
+            if evidence.assessment_id != assessment_id:
+                continue
+            if evidence.artifacts.response_ref is None:
+                continue
+            try:
+                request_bytes = self._read_object(evidence.artifacts.request_ref)
+                response_bytes = self._read_object(evidence.artifacts.response_ref)
+            except (KeyError, OSError, ValueError):
+                continue
+            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+                continue
+            for item in observed_targets(evidence, response_bytes, rules, now=now):
+                key = (item.target.origin, item.target.path)
+                if key not in found:
+                    found[key] = item
+        return tuple(
+            sorted(
+                found.values(),
+                key=lambda item: (
+                    item.target.origin,
+                    item.target.path,
+                ),
+            )
+        )[:MAX_OBSERVED_TARGETS]
+
+    def _build_intents(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+        *,
+        limit: int = MAX_PASSIVE_TARGETS,
+    ) -> list[ActionIntent]:
+        total_limit = max(0, min(limit, MAX_PASSIVE_TARGETS))
+        if total_limit < 1:
+            return []
+        seeds = discover_passive_targets(rules, limit=min(total_limit, MAX_DISCOVERY_TARGETS))
+        observed = self._observed_targets(unit, assessment_id, rules, now)[
+            : total_limit - len(seeds)
+        ]
+        return build_intents(assessment_id, rules, limit=total_limit, observed=observed)
+
+    def _ensure_intent_tasks(
+        self,
+        unit: Any,
+        assessment_id: str,
+        intents: Sequence[ActionIntent],
+        now: datetime,
+    ) -> None:
+        """Create tasks and intent rows once for every planned passive action."""
+
+        for intent in intents:
+            if unit.tasks.get_by_task_id(intent.task_id) is not None:
+                continue
+            task = Task(
+                task_id=intent.task_id,
+                assessment_id=assessment_id,
+                status=TaskStatus.PENDING,
+                objective=intent.purpose,
+                auth_profile_id=intent.auth_profile,
+                risk_level=intent.risk_level,
+                expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+                created_at=now,
+                updated_at=now,
+            )
+            unit.tasks.create(task)
+            record_intent(unit, intent, now=now)
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "TASK_STATUS_CHANGED",
+                {"task_id": intent.task_id, "from": "NONE", "to": TaskStatus.PENDING.value},
+            )
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "OBSERVED_TARGET_DISCOVERED",
+                {
+                    "task_id": intent.task_id,
+                    "origin": intent.target.origin,
+                    "path": intent.target.path,
+                },
+            )
 
     # ------------------------------------------------------------------ stages
     def _preflight(self, row: AssessmentRow) -> bool:
@@ -275,22 +400,22 @@ class Phase1Runner:
 
     def _execute(self, row: AssessmentRow) -> bool:
         assessment_id = row.assessment.assessment_id
-        with self._uow_factory() as unit:
-            rules = unit.assessments.get_rules(assessment_id)
-        if rules is None:
-            raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
-        intents = build_intents(assessment_id, rules)
         now = self._clock()
         with self._uow_factory() as unit:
+            rules = unit.assessments.get_rules(assessment_id)
+            if rules is None:
+                raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
+            intents = self._build_intents(unit, assessment_id, rules, now)
             current = unit.assessments.get(assessment_id)
             if current is None or current.assessment.state is not AssessmentState.EXECUTION:
                 return False
+            self._ensure_intent_tasks(unit, assessment_id, intents, now)
             stored = [unit.executions.get_by_action_id(intent.action_id) for intent in intents]
             for intent, execution in zip(intents, stored, strict=True):
-                task = unit.tasks.get_by_task_id(intent.task_id)
-                if task is None:
+                stored_task = unit.tasks.get_by_task_id(intent.task_id)
+                if stored_task is None:
                     raise RunnerError("execution state reached without a committed task")
-                if execution is not None and task.status not in TERMINAL_TASK_STATUSES:
+                if execution is not None and stored_task.status not in TERMINAL_TASK_STATUSES:
                     self._record_intent_outcome(
                         unit,
                         assessment_id,
@@ -334,6 +459,7 @@ class Phase1Runner:
             unit.executions.create(execution)
             if evidence is not None:
                 unit.evidence.create(evidence)
+                self._record_inventory(unit, evidence, rules, now)
             self._record_intent_outcome(
                 unit,
                 assessment_id,
@@ -344,10 +470,15 @@ class Phase1Runner:
                 decision,
                 now,
             )
+            # A verified response can reveal new passive targets. Refresh the
+            # plan in the same transaction so the assessment cannot complete
+            # while a newly observed, in-scope target is still unexecuted.
+            current_intents = self._build_intents(unit, assessment_id, rules, now)
+            self._ensure_intent_tasks(unit, assessment_id, current_intents, now)
             all_executions = [
-                unit.executions.get_by_action_id(intent.action_id) for intent in intents
+                unit.executions.get_by_action_id(intent.action_id) for intent in current_intents
             ]
-            self._complete(unit, assessment_id, intents, all_executions, now)
+            self._complete(unit, assessment_id, current_intents, all_executions, now)
         return True
 
     def _record_intent_outcome(
@@ -417,6 +548,69 @@ class Phase1Runner:
                 "EVIDENCE_CAPTURED",
                 {"evidence_id": evidence.evidence_id, "sha256": evidence.integrity.request_hash},
             )
+
+    def _record_inventory(
+        self,
+        unit: Any,
+        evidence: Evidence,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> None:
+        if evidence.artifacts.response_ref is None:
+            return
+        if self._object_reader is None and self._objects is None:
+            return
+        try:
+            request_bytes = self._read_object(evidence.artifacts.request_ref)
+            response_bytes = self._read_object(evidence.artifacts.response_ref)
+        except (KeyError, OSError, ValueError) as exc:
+            self._event(
+                unit,
+                evidence.assessment_id,
+                now,
+                "INVENTORY_REJECTED",
+                {"evidence_id": evidence.evidence_id, "reason": "artifact unavailable"},
+            )
+            logger.warning("inventory skipped for %s: %s", evidence.evidence_id, exc)
+            return
+        if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+            self._event(
+                unit,
+                evidence.assessment_id,
+                now,
+                "INVENTORY_REJECTED",
+                {"evidence_id": evidence.evidence_id, "reason": "integrity mismatch"},
+            )
+            return
+        snapshot = build_inventory(evidence, response_bytes, rules, now=now)
+        for route in snapshot.routes:
+            unit.routes.upsert(
+                assessment_id=evidence.assessment_id,
+                method=route.method,
+                path_template=route.path_template,
+                evidence_ref=route.evidence_ref,
+                first_seen_at=route.first_seen_at,
+                observed_url=route.observed_url,
+            )
+        for item in snapshot.objects:
+            unit.objects.upsert(
+                assessment_id=evidence.assessment_id,
+                object_type=item.object_type,
+                object_value=item.object_value,
+                owning_profile=item.owning_profile,
+                evidence_ref=item.evidence_ref,
+            )
+        self._event(
+            unit,
+            evidence.assessment_id,
+            now,
+            "INVENTORY_UPDATED",
+            {
+                "evidence_id": evidence.evidence_id,
+                "routes": len(snapshot.routes),
+                "objects": len(snapshot.objects),
+            },
+        )
 
     def _complete(
         self,

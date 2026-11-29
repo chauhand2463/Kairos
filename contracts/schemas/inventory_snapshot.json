@@ -1,0 +1,145 @@
+{
+  "$defs": {
+    "InventoryObject": {
+      "additionalProperties": false,
+      "description": "An object identifier first observed by a specific role or profile.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "object_type": {
+          "title": "Object Type",
+          "type": "string"
+        },
+        "object_value": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Object Value",
+          "type": "string"
+        },
+        "owning_profile": {
+          "title": "Owning Profile",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_type",
+        "object_value",
+        "owning_profile",
+        "created_at"
+      ],
+      "title": "InventoryObject",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "InventoryRoute": {
+      "additionalProperties": false,
+      "description": "A normalized route derived only from verified response artifacts.",
+      "properties": {
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "first_seen_at": {
+          "format": "date-time",
+          "title": "First Seen At",
+          "type": "string"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "observed_url": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Observed Url",
+          "type": "string"
+        },
+        "path_template": {
+          "title": "Path Template",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "path_template",
+        "observed_url",
+        "first_seen_at"
+      ],
+      "title": "InventoryRoute",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Typed read-only view of the evidence-backed discovery inventory.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "objects": {
+      "items": {
+        "$ref": "#/$defs/InventoryObject"
+      },
+      "title": "Objects",
+      "type": "array"
+    },
+    "routes": {
+      "items": {
+        "$ref": "#/$defs/InventoryRoute"
+      },
+      "title": "Routes",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "assessment_id"
+  ],
+  "title": "InventorySnapshot",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

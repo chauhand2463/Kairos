@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contracts.action import ActionIntent, Target
+from contracts.api_models import InventoryObject, InventoryRoute, InventorySnapshot
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
@@ -32,4 +33,7 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "ModelRequest": ModelRequest,
     "ModelResponse": ModelResponse,
     "SkillManifest": SkillManifest,
+    "InventoryRoute": InventoryRoute,
+    "InventoryObject": InventoryObject,
+    "InventorySnapshot": InventorySnapshot,
 }
