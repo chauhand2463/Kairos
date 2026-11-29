@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "SCOPE_VIOLATION",
+        "UNAUTHORIZED_ACTION",
+        "AUTHENTICATION_FAILURE",
+        "SESSION_EXPIRED",
+        "MODEL_TIMEOUT",
+        "MODEL_INVALID_OUTPUT",
+        "MODEL_PROVIDER_FAILURE",
+        "SKILL_SCHEMA_FAILURE",
+        "SKILL_DEPENDENCY_FAILURE",
+        "WORKER_FAILURE",
+        "NETWORK_FAILURE",
+        "TARGET_UNAVAILABLE",
+        "EVIDENCE_CAPTURE_FAILURE",
+        "VALIDATION_INCONCLUSIVE",
+        "RESOURCE_LIMIT_EXCEEDED",
+        "ASSESSMENT_INTERRUPTED"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "EvidenceType": {
+      "enum": [
+        "HTTP_EXCHANGE",
+        "BROWSER_TRACE",
+        "SCREENSHOT",
+        "AUTH_CONTEXT",
+        "TOOL_OUTPUT",
+        "VALIDATION_CONTROL",
+        "RESEARCH_REFERENCE",
+        "REPRODUCTION_STEPS"
+      ],
+      "title": "EvidenceType",
+      "type": "string"
+    },
+    "RiskLevel": {
+      "enum": [
+        "PASSIVE",
+        "LOW",
+        "CONTROLLED",
+        "STATE_CHANGING"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "TaskStatus": {
+      "enum": [
+        "PENDING",
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "BLOCKED",
+        "CANCELLED"
+      ],
+      "title": "TaskStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "auth_profile_id": {
+      "title": "Auth Profile Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "dependencies": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Dependencies",
+      "type": "array"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "expected_evidence": {
+      "items": {
+        "$ref": "#/$defs/EvidenceType"
+      },
+      "minItems": 1,
+      "title": "Expected Evidence",
+      "type": "array"
+    },
+    "max_iterations": {
+      "default": 8,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Max Iterations",
+      "type": "integer"
+    },
+    "max_runtime_seconds": {
+      "default": 300,
+      "maximum": 3600,
+      "minimum": 1,
+      "title": "Max Runtime Seconds",
+      "type": "integer"
+    },
+    "objective": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Objective",
+      "type": "string"
+    },
+    "risk_level": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "skill_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Ref"
+    },
+    "status": {
+      "$ref": "#/$defs/TaskStatus"
+    },
+    "task_id": {
+      "title": "Task Id",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "assessment_id",
+    "status",
+    "objective",
+    "auth_profile_id",
+    "risk_level",
+    "expected_evidence",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "Task",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

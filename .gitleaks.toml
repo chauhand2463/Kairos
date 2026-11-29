@@ -1,0 +1,30 @@
+title = "AI Hacker secret scanning policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Lab-only fixtures, documented dev defaults and secret references (never values)"
+paths = [
+    '''labs/.*''',
+    '''docker-compose\.dev\.yml''',
+    '''infrastructure/compose\.dev\.yml''',
+    '''tests/.*''',
+    '''docs/.*''',
+    '''contracts/schemas/.*''',
+    '''\.env\.example''',
+    '''\.venv/.*''',
+    '''node_modules/.*''',
+    '''\.pytest_cache/.*''',
+    '''\.mypy_cache/.*''',
+    '''\.ruff_cache/.*''',
+    '''\.hypothesis/.*''',
+    '''\.import_linter_cache/.*''',
+    '''\.docker-.*\.log''',
+    '''dist/.*''',
+    '''build/.*''',
+]
+regexes = [
+    '''secret://[A-Za-z0-9._/-]+''',
+    '''aihacker_dev_only''',
+]

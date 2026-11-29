@@ -1,0 +1,45 @@
+{
+  "affected": {
+    "method": "GET",
+    "parameter": "id",
+    "schema_version": "1.0",
+    "url": "https://shop.example.test:443/api/orders/ord_001"
+  },
+  "assessment_id": "asmt_001",
+  "classification": {
+    "cwe": "CWE-639",
+    "owasp_category": "API1:2023",
+    "schema_version": "1.0"
+  },
+  "confidence": {
+    "schema_version": "1.0",
+    "score": 80.0,
+    "status": "PROBABLE"
+  },
+  "finding_id": "finding_001",
+  "proof": {
+    "evidence_refs": [
+      "ev_001",
+      "ev_002"
+    ],
+    "reproduction_steps": [
+      "Authenticate as user_a and request the owner order.",
+      "Authenticate as user_b and request the same order id."
+    ],
+    "schema_version": "1.0",
+    "verified": false
+  },
+  "remediation": {
+    "schema_version": "1.0",
+    "summary": "Enforce object ownership checks on every order read."
+  },
+  "schema_version": "1.0",
+  "severity": {
+    "cvss_version": "3.1",
+    "rating": "HIGH",
+    "rationale": "Cross-user read of order records exposes personal data.",
+    "schema_version": "1.0",
+    "score": 7.5
+  },
+  "title": "Object-level authorization bypass on GET /api/orders/{id}"
+}

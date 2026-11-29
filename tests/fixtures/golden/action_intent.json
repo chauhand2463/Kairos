@@ -1,0 +1,24 @@
+{
+  "action_id": "action_001",
+  "action_type": "HTTP_REQUEST",
+  "assessment_id": "asmt_001",
+  "auth_profile": "user_a",
+  "expected_evidence": [
+    "request_response_pair",
+    "ownership_context"
+  ],
+  "max_attempts": 2,
+  "purpose": "Replay the owner request under a second user session.",
+  "risk_level": "LOW",
+  "schema_version": "1.0",
+  "scope_reference": "scope_001",
+  "skill_ref": "web.authz.object-access@1.0.0",
+  "target": {
+    "method": "GET",
+    "origin": "https://shop.example.test:443",
+    "path": "/api/orders/ord_001",
+    "schema_version": "1.0"
+  },
+  "task_id": "task_001",
+  "timeout_seconds": 15
+}

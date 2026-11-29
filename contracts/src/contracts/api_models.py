@@ -1,0 +1,309 @@
+"""Typed HTTP and WebSocket payload contracts shared by the API and Kairos TUI."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Self
+
+from pydantic import Field, JsonValue, field_validator, model_validator
+
+from contracts.action import ActionIntent
+from contracts.assessment import (
+    Assessment,
+    AuthProfile,
+    EngagementConstraints,
+    EngagementRules,
+    EngagementTarget,
+    ScopeEntry,
+)
+from contracts.audit import AuditEvent
+from contracts.base import ContractModel
+from contracts.enums import ErrorCode, LoginType, RiskLevel
+from contracts.evidence import Evidence
+from contracts.execution import ExecutionResult
+from contracts.policy import PolicyDecision
+from contracts.task import Task
+from contracts.validation import (
+    require_aware_datetime,
+    validate_http_method,
+    validate_id,
+    validate_origin_pattern,
+    validate_path,
+    validate_token,
+)
+
+
+class AuthProfileDraft(ContractModel):
+    """Auth profile input used during creation. Plaintext secrets are write-only."""
+
+    profile_id: str
+    name: str = Field(min_length=1, max_length=100)
+    role: str
+    login_type: LoginType
+    login_url: str | None = Field(default=None, max_length=2000)
+    session_probe_path: str | None = None
+    username: str | None = Field(default=None, max_length=500)
+    password: str | None = Field(default=None, max_length=500)
+
+    @field_validator("profile_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("role")
+    @classmethod
+    def _validate_role(cls, value: str) -> str:
+        return validate_token(value)
+
+    @field_validator("session_probe_path")
+    @classmethod
+    def _validate_probe(cls, value: str | None) -> str | None:
+        return None if value is None else validate_path(value)
+
+    @model_validator(mode="after")
+    def _check_credentials(self) -> Self:
+        if self.login_type is LoginType.NONE:
+            if self.username is not None or self.password is not None:
+                raise ValueError("anonymous profiles must not carry credentials")
+        elif self.login_type in (LoginType.UI_FORM, LoginType.API_JSON) and (
+            not self.username or not self.password
+        ):
+            raise ValueError("UI_FORM and API_JSON profiles require username and password")
+        return self
+
+    def __repr__(self) -> str:
+        return (
+            f"AuthProfileDraft(profile_id={self.profile_id!r}, "
+            f"role={self.role!r}, login_type={self.login_type.value!r})"
+        )
+
+
+class CreateAssessmentRequest(ContractModel):
+    """Create a new assessment with authorization grant, scope, and optional profiles."""
+
+    name: str = Field(min_length=1, max_length=200)
+    engagement_id: str | None = None
+    target_origins: list[str] = Field(min_length=1)
+    allowed_paths: list[str] = Field(default_factory=lambda: ["/"])
+    excluded_paths: list[str] = Field(default_factory=list)
+    approved_by: str = Field(min_length=1, max_length=200)
+    expires_at: datetime
+    allow_wildcard_origins: bool = False
+    allow_private_ranges: bool = False
+    allowed_private_cidrs: list[str] = Field(default_factory=list)
+    constraints: EngagementConstraints = Field(
+        default_factory=lambda: EngagementConstraints(
+            allowed_categories=["reconnaissance", "authorization"],
+            prohibited_categories=["denial_of_service", "persistence"],
+        )
+    )
+    permitted_profiles: list[str] = Field(default_factory=lambda: ["anonymous"], min_length=1)
+    auth_profiles: list[AuthProfileDraft] = Field(default_factory=list)
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("engagement_id")
+    @classmethod
+    def _validate_eng_id(cls, value: str | None) -> str | None:
+        return None if value is None else validate_id(value)
+
+    @field_validator("target_origins")
+    @classmethod
+    def _validate_origins(cls, values: list[str]) -> list[str]:
+        return [validate_origin_pattern(value) for value in values]
+
+    @field_validator("allowed_paths", "excluded_paths")
+    @classmethod
+    def _validate_paths(cls, values: list[str]) -> list[str]:
+        return [validate_path(value) for value in values]
+
+    @field_validator("expires_at")
+    @classmethod
+    def _validate_expiry(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+    @field_validator("permitted_profiles")
+    @classmethod
+    def _validate_profiles(cls, values: list[str]) -> list[str]:
+        return [validate_token(value) for value in values]
+
+
+class ScopeUpdateRequest(ContractModel):
+    target: EngagementTarget
+    allow_wildcard_origins: bool = False
+    allow_private_ranges: bool = False
+    allowed_private_cidrs: list[str] = Field(default_factory=list)
+
+
+class CancelAssessmentRequest(ContractModel):
+    reason: str = Field(default="Cancelled by operator", min_length=1, max_length=500)
+
+
+class PreflightCheck(ContractModel):
+    name: str = Field(min_length=1, max_length=100)
+    passed: bool
+    detail: str = Field(min_length=1, max_length=500)
+    error_code: ErrorCode | None = None
+
+
+class PreflightReport(ContractModel):
+    assessment_id: str
+    passed: bool
+    checks: list[PreflightCheck] = Field(min_length=1)
+    checked_at: datetime
+
+    @field_validator("assessment_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("checked_at")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+
+class ProbeActionRequest(ContractModel):
+    origin: str
+    path: str = "/"
+    method: str = "GET"
+    auth_profile: str = "anonymous"
+    risk_level: RiskLevel = RiskLevel.PASSIVE
+    purpose: str = Field(
+        default="Phase 1 authorized HTTP probe through scope-aware egress proxy",
+        min_length=1,
+        max_length=300,
+    )
+
+    @field_validator("origin")
+    @classmethod
+    def _validate_origin(cls, value: str) -> str:
+        return validate_origin_pattern(value)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_path(value)
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("auth_profile")
+    @classmethod
+    def _validate_profile(cls, value: str) -> str:
+        return validate_id(value)
+
+
+class ProbeResponse(ContractModel):
+    intent: ActionIntent
+    decision: PolicyDecision
+    execution: ExecutionResult | None = None
+    evidence: Evidence | None = None
+
+
+class AssessmentSummary(ContractModel):
+    assessment: Assessment
+    origins: list[str]
+    paused: bool = False
+    task_count: int = Field(ge=0)
+    evidence_count: int = Field(ge=0)
+    finding_count: int = Field(ge=0)
+    requests_used: int = Field(ge=0)
+    max_total_requests: int = Field(ge=1)
+
+
+class AssessmentDetail(ContractModel):
+    assessment: Assessment
+    rules: EngagementRules
+    scope_entries: list[ScopeEntry] = Field(default_factory=list)
+    auth_profiles: list[AuthProfile] = Field(default_factory=list)
+    tasks: list[Task] = Field(default_factory=list)
+    executions: list[ExecutionResult] = Field(default_factory=list)
+    evidence: list[Evidence] = Field(default_factory=list)
+    preflight: PreflightReport | None = None
+    paused: bool = False
+    requests_used: int = Field(default=0, ge=0)
+
+
+class AssessmentListResponse(ContractModel):
+    items: list[AssessmentSummary] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class TaskListResponse(ContractModel):
+    items: list[Task] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class EvidenceListResponse(ContractModel):
+    items: list[Evidence] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class AuditEventListResponse(ContractModel):
+    items: list[AuditEvent] = Field(default_factory=list)
+    total: int = Field(ge=0)
+    chain_valid: bool
+
+
+class LifecycleRequest(ContractModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class ApiError(ContractModel):
+    code: str = Field(min_length=1, max_length=100)
+    message: str = Field(min_length=1, max_length=2000)
+    details: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class OutboxMessage(ContractModel):
+    event_id: str
+    assessment_id: str
+    seq: int = Field(ge=0)
+    event_type: str = Field(min_length=1, max_length=100)
+    payload: dict[str, JsonValue] = Field(default_factory=dict)
+    created_at: datetime
+
+    @field_validator("event_id", "assessment_id")
+    @classmethod
+    def _validate_ids(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("created_at")
+    @classmethod
+    def _validate_ts(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+
+class EventPage(ContractModel):
+    items: list[OutboxMessage] = Field(default_factory=list)
+    next_seq: int = Field(ge=0)
+
+
+class AuditVerificationResult(ContractModel):
+    valid: bool
+    total_events: int = Field(ge=0)
+    verified_events: int = Field(ge=0)
+    broken_event_id: str | None = None
+    reason: str | None = None
+
+
+class EvidenceView(ContractModel):
+    evidence: Evidence
+    redacted_request_preview: str | None = None
+    redacted_response_preview: str | None = None
+    integrity_verified: bool = False
+
+
+class SystemHealth(ContractModel):
+    service: str = "kairos-api"
+    status: str
+    database_ok: bool
+    object_store_ok: bool
+    egress_proxy_ok: bool
+    workflow_engine: str
+    audit_chain_valid: bool
+    audit_event_count: int = Field(ge=0)
+    active_assessments: int = Field(ge=0)
+    version: str = "0.1.0"

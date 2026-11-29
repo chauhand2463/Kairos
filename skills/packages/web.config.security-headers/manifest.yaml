@@ -1,0 +1,56 @@
+schema_version: "1.0"
+metadata:
+  skill_id: web.config.security-headers
+  name: Security header baseline review
+  version: 1.0.0
+  category: CONFIGURATION
+  status: APPROVED
+  author: team-a
+target_match:
+  application_types:
+    - WEB
+    - SPA
+  required_features:
+    - html_response
+requirements:
+  tools:
+    - http_client
+  capabilities:
+    - evidence_capture
+  accounts:
+    minimum: 0
+risk:
+  level: PASSIVE
+  active_testing: false
+workflow:
+  procedure: SKILL.md
+  steps:
+    - step_id: observe_root_response
+      op: OBSERVE
+    - step_id: inspect_response_headers
+      op: CHECK_HEADERS
+    - step_id: assert_expected_headers
+      op: ASSERT
+validation:
+  required_evidence:
+    - request_response_pair
+    - response_headers
+  confirmation_rule: >
+    Confirm only when a required security header is absent from a directly observed
+    response, with the raw headers preserved as evidence.
+quality:
+  verification_level: documentation_only
+compatibility:
+  minimum_framework_version: 0.1.0
+provenance:
+  contributor_team: team-a
+  original_sources:
+    - source_id: owasp_secure_headers
+      source_type: STANDARD
+      uri: https://owasp.org/www-project-secure-headers/
+      license_spdx: CC-BY-SA-4.0
+      trust_tier: 1
+signature:
+  algorithm: ed25519
+  key_id: team-a-key-1
+  value: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc

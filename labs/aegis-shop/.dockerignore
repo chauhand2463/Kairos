@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+static/
+ground_truth.yaml
+README.md

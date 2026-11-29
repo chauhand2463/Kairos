@@ -1,0 +1,21 @@
+{
+  "content": "",
+  "finish_reason": "stop",
+  "input_tokens": 512,
+  "latency_ms": 840,
+  "metadata": {},
+  "model_id": "deepseek-flash",
+  "model_profile": "deepseek_fast",
+  "outcome": "SUCCESS",
+  "output_tokens": 96,
+  "request_id": "req_001",
+  "response_id": "resp_001",
+  "schema_version": "1.0",
+  "structured_output": {
+    "confidence": "suspected",
+    "evidence_refs": [
+      "ev_001"
+    ],
+    "statement": "A second user can read another user's order."
+  }
+}

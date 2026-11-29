@@ -1,0 +1,464 @@
+"""Schema v1: the blueprint's 20 tables plus outbox and discovered objects.
+
+Identifiers are opaque strings, timestamps are timezone-aware, flexible
+versioned payloads are JSONB. Append-only enforcement lives in the
+migration's triggers, not in application convention.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from aihacker_database.base import Base
+
+
+class Assessment(Base):
+    __tablename__ = "assessments"
+
+    assessment_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    terminal_reason: Mapped[str | None] = mapped_column(String(500))
+    paused: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    requests_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    rules: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    preflight: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ScopeEntry(Base):
+    __tablename__ = "scope_entries"
+    __table_args__ = (UniqueConstraint("assessment_id", "origin", "path"),)
+
+    scope_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    origin: Mapped[str] = mapped_column(String(500), nullable=False)
+    path: Mapped[str] = mapped_column(String(2000), nullable=False, default="/")
+    methods: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notes: Mapped[str | None] = mapped_column(String(500))
+
+
+class AuthProfile(Base):
+    __tablename__ = "auth_profiles"
+
+    profile_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    role: Mapped[str] = mapped_column(String(100), nullable=False)
+    login_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    username_secret_ref: Mapped[str | None] = mapped_column(String(500))
+    password_secret_ref: Mapped[str | None] = mapped_column(String(500))
+    login_url: Mapped[str | None] = mapped_column(String(2000))
+    session_probe_path: Mapped[str | None] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+    __table_args__ = (UniqueConstraint("assessment_id", "kind", "value"),)
+
+    asset_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    value: Mapped[str] = mapped_column(String(2000), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+
+
+class Route(Base):
+    __tablename__ = "routes"
+    __table_args__ = (UniqueConstraint("assessment_id", "method", "path_template"),)
+
+    route_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    asset_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assets.asset_id", ondelete="SET NULL"), index=True
+    )
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    path_template: Mapped[str] = mapped_column(String(2000), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    task_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    objective: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_ref: Mapped[str | None] = mapped_column(String(300))
+    auth_profile_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    dependencies: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    max_iterations: Mapped[int] = mapped_column(Integer, nullable=False, default=8)
+    max_runtime_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
+    expected_evidence: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+
+    run_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_role: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_profile: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    run_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict
+    )
+
+
+class ActionIntent(Base):
+    __tablename__ = "action_intents"
+
+    action_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    origin: Mapped[str] = mapped_column(String(500), nullable=False)
+    path: Mapped[str] = mapped_column(String(2000), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    auth_profile: Mapped[str] = mapped_column(String(128), nullable=False)
+    skill_ref: Mapped[str | None] = mapped_column(String(300))
+    risk_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    expected_evidence: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    scope_reference: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Execution(Base):
+    __tablename__ = "executions"
+
+    execution_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    action_id: Mapped[str] = mapped_column(
+        ForeignKey("action_intents.action_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    request_ref: Mapped[str | None] = mapped_column(String(500))
+    response_ref: Mapped[str | None] = mapped_column(String(500))
+    evidence_refs: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    worker_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    execution_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict
+    )
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+
+    skill_id: Mapped[str] = mapped_column(String(150), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    current_version: Mapped[str | None] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class SkillVersion(Base):
+    __tablename__ = "skill_versions"
+
+    skill_id: Mapped[str] = mapped_column(
+        ForeignKey("skills.skill_id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[str] = mapped_column(String(50), primary_key=True)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    verification_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    signature: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SkillSource(Base):
+    __tablename__ = "skill_sources"
+
+    source_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    skill_id: Mapped[str] = mapped_column(
+        ForeignKey("skills.skill_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[str | None] = mapped_column(String(50))
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    uri: Mapped[str] = mapped_column(String(2000), nullable=False)
+    license_spdx: Mapped[str] = mapped_column(String(100), nullable=False)
+    trust_tier: Mapped[int] = mapped_column(Integer, nullable=False)
+    retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_ids: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    __table_args__ = (CheckConstraint("trust_tier BETWEEN 1 AND 5", name="trust_tier_range"),)
+
+
+class CveRecord(Base):
+    __tablename__ = "cve_records"
+
+    cve_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    vendor: Mapped[str | None] = mapped_column(String(200))
+    product: Mapped[str | None] = mapped_column(String(200))
+    affected_versions: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    fixed_versions: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    root_cause: Mapped[str | None] = mapped_column(Text)
+    preconditions: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    references: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    verification: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EvidenceRecord(Base):
+    __tablename__ = "evidence"
+
+    evidence_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    evidence_type: Mapped[str] = mapped_column("type", String(50), nullable=False)
+    target: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    artifacts: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    integrity: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    redacted_ref: Mapped[str | None] = mapped_column(String(500))
+
+
+class HypothesisRecord(Base):
+    __tablename__ = "hypotheses"
+
+    hypothesis_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    statement: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    evidence_refs: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    skill_ref: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class FindingRecord(Base):
+    __tablename__ = "findings"
+
+    finding_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    classification: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    severity: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    confidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    affected: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    proof: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    remediation: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class FindingEvidence(Base):
+    __tablename__ = "finding_evidence"
+
+    finding_id: Mapped[str] = mapped_column(
+        ForeignKey("findings.finding_id", ondelete="CASCADE"), primary_key=True
+    )
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("evidence.evidence_id", ondelete="CASCADE"), primary_key=True
+    )
+    relationship: Mapped[str] = mapped_column(String(50), nullable=False, default="supports")
+
+
+class ModelCall(Base):
+    __tablename__ = "model_calls"
+
+    call_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    request_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    response_id: Mapped[str | None] = mapped_column(String(128))
+    agent_role: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_profile: Mapped[str] = mapped_column(String(100), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AuditEventRecord(Base):
+    __tablename__ = "audit_events"
+
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    assessment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="RESTRICT"), index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    actor: Mapped[str] = mapped_column(String(200), nullable=False)
+    action: Mapped[str] = mapped_column(String(200), nullable=False)
+    decision: Mapped[str | None] = mapped_column(String(100))
+    policy_version: Mapped[str | None] = mapped_column(String(100))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ReportArtifact(Base):
+    __tablename__ = "report_artifacts"
+
+    report_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    format: Mapped[str] = mapped_column(String(32), nullable=False)
+    object_ref: Mapped[str] = mapped_column(String(500), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class OutboxEvent(Base):
+    __tablename__ = "outbox"
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "seq"),
+        CheckConstraint("seq >= 0", name="seq_non_negative"),
+        Index("ix_outbox_pending", "published_at", "assessment_id", "seq"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False
+    )
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    type: Mapped[str] = mapped_column(String(100), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(20), nullable=False, default="1.0")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DiscoveredObject(Base):
+    __tablename__ = "objects"
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "object_type", "object_value", "owning_profile"),
+    )
+
+    object_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    object_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    object_value: Mapped[str] = mapped_column(String(1000), nullable=False)
+    owning_profile: Mapped[str | None] = mapped_column(String(128))
+    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

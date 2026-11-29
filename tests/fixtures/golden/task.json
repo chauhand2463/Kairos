@@ -1,0 +1,20 @@
+{
+  "assessment_id": "asmt_001",
+  "auth_profile_id": "user_a",
+  "created_at": "2026-11-28T12:00:00Z",
+  "dependencies": [],
+  "error_code": null,
+  "expected_evidence": [
+    "HTTP_EXCHANGE",
+    "VALIDATION_CONTROL"
+  ],
+  "max_iterations": 8,
+  "max_runtime_seconds": 300,
+  "objective": "Test object-level authorization on the orders API.",
+  "risk_level": "CONTROLLED",
+  "schema_version": "1.0",
+  "skill_ref": "web.authz.object-access@1.0.0",
+  "status": "QUEUED",
+  "task_id": "task_001",
+  "updated_at": "2026-11-28T12:00:00Z"
+}

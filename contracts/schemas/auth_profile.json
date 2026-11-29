@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "LoginType": {
+      "enum": [
+        "UI_FORM",
+        "API_JSON",
+        "OAUTH_REDIRECT",
+        "NONE"
+      ],
+      "title": "LoginType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An isolated session identity. Credentials are references, never values.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "login_type": {
+      "$ref": "#/$defs/LoginType"
+    },
+    "login_url": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Login Url"
+    },
+    "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "password_secret_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Password Secret Ref"
+    },
+    "profile_id": {
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "role": {
+      "title": "Role",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_probe_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Probe Path"
+    },
+    "username_secret_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Username Secret Ref"
+    }
+  },
+  "required": [
+    "profile_id",
+    "assessment_id",
+    "name",
+    "role",
+    "login_type"
+  ],
+  "title": "AuthProfile",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

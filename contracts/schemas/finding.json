@@ -1,0 +1,303 @@
+{
+  "$defs": {
+    "ConfidenceStatus": {
+      "enum": [
+        "CONFIRMED",
+        "PROBABLE",
+        "SUSPECTED",
+        "INCONCLUSIVE"
+      ],
+      "title": "ConfidenceStatus",
+      "type": "string"
+    },
+    "FindingAffected": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "parameter": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parameter"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "FindingAffected",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingClassification": {
+      "additionalProperties": false,
+      "properties": {
+        "cwe": {
+          "pattern": "^CWE-[1-9]\\d{0,5}$",
+          "title": "Cwe",
+          "type": "string"
+        },
+        "owasp_category": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Owasp Category",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwe",
+        "owasp_category"
+      ],
+      "title": "FindingClassification",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingConfidence": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "status": {
+          "$ref": "#/$defs/ConfidenceStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "FindingConfidence",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingProof": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "reproduction_steps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reproduction Steps",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence_refs"
+      ],
+      "title": "FindingProof",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingRemediation": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "FindingRemediation",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingSeverity": {
+      "additionalProperties": false,
+      "properties": {
+        "cvss_version": {
+          "anyOf": [
+            {
+              "maxLength": 20,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cvss Version"
+        },
+        "rating": {
+          "$ref": "#/$defs/SeverityRating"
+        },
+        "rationale": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        }
+      },
+      "required": [
+        "rating",
+        "rationale"
+      ],
+      "title": "FindingSeverity",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SeverityRating": {
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "INFO"
+      ],
+      "title": "SeverityRating",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "affected": {
+      "$ref": "#/$defs/FindingAffected"
+    },
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "classification": {
+      "$ref": "#/$defs/FindingClassification"
+    },
+    "confidence": {
+      "$ref": "#/$defs/FindingConfidence"
+    },
+    "finding_id": {
+      "title": "Finding Id",
+      "type": "string"
+    },
+    "proof": {
+      "$ref": "#/$defs/FindingProof"
+    },
+    "remediation": {
+      "$ref": "#/$defs/FindingRemediation"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "severity": {
+      "$ref": "#/$defs/FindingSeverity"
+    },
+    "title": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "finding_id",
+    "assessment_id",
+    "title",
+    "classification",
+    "severity",
+    "confidence",
+    "affected",
+    "proof",
+    "remediation"
+  ],
+  "title": "Finding",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

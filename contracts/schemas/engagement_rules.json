@@ -1,0 +1,233 @@
+{
+  "$defs": {
+    "ActionType": {
+      "enum": [
+        "HTTP_REQUEST",
+        "BROWSER_NAVIGATE",
+        "BROWSER_INTERACT",
+        "TOOL_RUN"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "AuthorizationGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "approved": {
+          "title": "Approved",
+          "type": "boolean"
+        },
+        "approved_by": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Approved By",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approved",
+        "approved_by",
+        "expires_at"
+      ],
+      "title": "AuthorizationGrant",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EngagementConstraints": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_categories": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Categories",
+          "type": "array"
+        },
+        "destructive_testing": {
+          "default": false,
+          "title": "Destructive Testing",
+          "type": "boolean"
+        },
+        "max_concurrent_requests": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Concurrent Requests",
+          "type": "integer"
+        },
+        "max_requests_per_second": {
+          "default": 3.0,
+          "exclusiveMinimum": 0,
+          "maximum": 1000,
+          "title": "Max Requests Per Second",
+          "type": "number"
+        },
+        "max_total_requests": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Total Requests",
+          "type": "integer"
+        },
+        "prohibited_categories": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Prohibited Categories",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "state_modification": {
+          "default": false,
+          "title": "State Modification",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "allowed_categories"
+      ],
+      "title": "EngagementConstraints",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EngagementTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Paths",
+          "type": "array"
+        },
+        "excluded_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Paths",
+          "type": "array"
+        },
+        "origins": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Origins",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origins",
+        "allowed_paths"
+      ],
+      "title": "EngagementTarget",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Recorded authorization and limits for one engagement.",
+  "properties": {
+    "allow_private_ranges": {
+      "default": false,
+      "title": "Allow Private Ranges",
+      "type": "boolean"
+    },
+    "allow_wildcard_origins": {
+      "default": false,
+      "title": "Allow Wildcard Origins",
+      "type": "boolean"
+    },
+    "allowed_action_types": {
+      "items": {
+        "$ref": "#/$defs/ActionType"
+      },
+      "title": "Allowed Action Types",
+      "type": "array"
+    },
+    "allowed_private_cidrs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Private Cidrs",
+      "type": "array"
+    },
+    "authorization": {
+      "$ref": "#/$defs/AuthorizationGrant"
+    },
+    "constraints": {
+      "$ref": "#/$defs/EngagementConstraints"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notes"
+    },
+    "permitted_profiles": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Permitted Profiles",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/EngagementTarget"
+    }
+  },
+  "required": [
+    "engagement_id",
+    "target",
+    "authorization",
+    "constraints"
+  ],
+  "title": "EngagementRules",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

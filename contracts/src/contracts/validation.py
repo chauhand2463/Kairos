@@ -1,0 +1,172 @@
+"""Pure validation helpers shared by contracts and the policy engine.
+
+These functions do no I/O. They are deliberately small so the policy
+engine can reuse them without importing service code.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
+
+ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+SECRET_REF_PATTERN = re.compile(r"^secret://[A-Za-z0-9][A-Za-z0-9._/-]*$")
+EVIDENCE_REQUIREMENT_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+SKILL_REF_PATTERN = re.compile(
+    r"^[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$"
+)
+SEMVER_PATTERN = re.compile(
+    r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+    r"(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+    r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?"
+    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
+)
+
+ALLOWED_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
+ALLOWED_SCHEMES = frozenset({"http", "https"})
+
+
+def validate_id(value: str) -> str:
+    if not ID_PATTERN.fullmatch(value):
+        raise ValueError("identifier must match [A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+    return value
+
+
+def validate_secret_ref(value: str) -> str:
+    if not SECRET_REF_PATTERN.fullmatch(value):
+        raise ValueError("credential values are forbidden; use a secret:// reference")
+    return value
+
+
+def validate_skill_ref(value: str) -> str:
+    if not SKILL_REF_PATTERN.fullmatch(value):
+        raise ValueError("skill reference must be skill_id@major.minor.patch")
+    return value
+
+
+def validate_semver(value: str) -> str:
+    if not SEMVER_PATTERN.fullmatch(value):
+        raise ValueError("version must be valid semantic versioning (major.minor.patch)")
+    return value
+
+
+def validate_evidence_requirement(value: str) -> str:
+    if not EVIDENCE_REQUIREMENT_PATTERN.fullmatch(value):
+        raise ValueError("evidence requirement must be a lowercase snake_case token")
+    return value
+
+
+def validate_token(value: str) -> str:
+    if not TOKEN_PATTERN.fullmatch(value):
+        raise ValueError("value must be a lowercase snake_case token")
+    return value
+
+
+def require_aware_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def _parse_origin(value: str, *, allow_wildcard: bool) -> str:
+    if not value or value != value.strip():
+        raise ValueError("origin must be a non-empty, untrimmed scheme://host:port")
+    try:
+        parts = urlsplit(value)
+    except ValueError as exc:  # pragma: no cover - urlsplit rarely raises directly
+        raise ValueError("origin is not a valid URL") from exc
+    if parts.scheme.lower() not in ALLOWED_SCHEMES:
+        raise ValueError("origin scheme must be http or https")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("origin must not contain credentials")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("origin must not contain a path, query or fragment")
+    host = parts.hostname
+    if host is None or not host:
+        raise ValueError("origin must contain a host")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("origin port is not a valid integer") from exc
+    if port is None:
+        raise ValueError("origin must include an explicit port, e.g. https://example.test:443")
+    if not 1 <= port <= 65535:
+        raise ValueError("origin port must be between 1 and 65535")
+    if "*" in host:
+        if not allow_wildcard:
+            raise ValueError("wildcard origins require an explicit opt-in")
+        if host != "*" and not host.startswith("*."):
+            raise ValueError("wildcard is only allowed as '*' or '*.suffix'")
+        if host.count("*") != 1:
+            raise ValueError("origin may contain at most one wildcard")
+    return value
+
+
+def validate_explicit_origin(value: str) -> str:
+    """Validate ``scheme://host:port`` with no wildcard and no path."""
+
+    return _parse_origin(value, allow_wildcard=False)
+
+
+def validate_origin_pattern(value: str) -> str:
+    """Validate an engagement origin, permitting a wildcard host."""
+
+    return _parse_origin(value, allow_wildcard=True)
+
+
+def validate_path(value: str) -> str:
+    if not value.startswith("/"):
+        raise ValueError("path must be absolute and start with '/'")
+    if "://" in value or "#" in value:
+        raise ValueError("path must not contain a scheme or fragment")
+    if any(character in value for character in ("\r", "\n", "\t", " ")):
+        raise ValueError("path must not contain raw whitespace")
+    return value
+
+
+def validate_http_method(value: str) -> str:
+    method = value.upper()
+    if method not in ALLOWED_HTTP_METHODS:
+        raise ValueError(f"HTTP method must be one of {sorted(ALLOWED_HTTP_METHODS)}")
+    return method
+
+
+def validate_http_url(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+    except ValueError as exc:  # pragma: no cover - urlsplit rarely raises directly
+        raise ValueError("URL is not valid") from exc
+    if parts.scheme.lower() not in ALLOWED_SCHEMES:
+        raise ValueError("URL scheme must be http or https")
+    if not parts.hostname:
+        raise ValueError("URL must contain a host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("URL must not contain credentials")
+    return value
+
+
+def origin_matches(candidate: str, pattern: str) -> bool:
+    """Match a concrete origin against an exact or wildcard engagement origin.
+
+    Wildcards match subdomains only: ``*.example.test`` matches
+    ``a.example.test`` but not ``example.test``.
+    """
+
+    if candidate == pattern:
+        return True
+    candidate_parts = urlsplit(candidate)
+    pattern_parts = urlsplit(pattern)
+    if candidate_parts.scheme.lower() != pattern_parts.scheme.lower():
+        return False
+    if candidate_parts.port != pattern_parts.port:
+        return False
+    candidate_host = (candidate_parts.hostname or "").lower()
+    pattern_host = (pattern_parts.hostname or "").lower()
+    if pattern_host == "*":
+        return bool(candidate_host)
+    if pattern_host.startswith("*."):
+        suffix = pattern_host[1:]
+        return candidate_host.endswith(suffix) and candidate_host != suffix[1:]
+    return False

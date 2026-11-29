@@ -1,0 +1,31 @@
+{
+  "artifacts": {
+    "request_ref": "object://assessments/asmt_001/requests/req_001",
+    "response_ref": "object://assessments/asmt_001/responses/resp_001",
+    "schema_version": "1.0"
+  },
+  "assessment_id": "asmt_001",
+  "context": {
+    "auth_profile": "user_b",
+    "schema_version": "1.0",
+    "skill_id": "web.authz.object-access",
+    "skill_version": "1.0.0"
+  },
+  "evidence_id": "ev_001",
+  "integrity": {
+    "algorithm": "sha256",
+    "request_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "response_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "schema_version": "1.0"
+  },
+  "observed_at": "2026-11-28T12:00:00Z",
+  "redacted_ref": "object://assessments/asmt_001/redacted/req_001",
+  "schema_version": "1.0",
+  "target": {
+    "method": "GET",
+    "schema_version": "1.0",
+    "url": "https://shop.example.test:443/api/orders/ord_001"
+  },
+  "task_id": "task_001",
+  "type": "HTTP_EXCHANGE"
+}

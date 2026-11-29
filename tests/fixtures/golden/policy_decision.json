@@ -1,0 +1,14 @@
+{
+  "assessment_id": "asmt_001",
+  "decided_at": "2026-11-28T12:00:00Z",
+  "decision": "ALLOW",
+  "decision_id": "decision_001",
+  "intent_id": "action_001",
+  "policy_version": "policy-1.0",
+  "reasons": [
+    "origin is in scope",
+    "path is allowed",
+    "authorization is current"
+  ],
+  "schema_version": "1.0"
+}

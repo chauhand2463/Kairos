@@ -1,0 +1,10 @@
+{
+  "assessment_id": "asmt_001",
+  "created_at": "2026-11-28T12:00:00Z",
+  "engagement_id": "eng_001",
+  "name": "Aegis Shop baseline",
+  "schema_version": "1.0",
+  "state": "AUTHORIZED",
+  "terminal_reason": null,
+  "updated_at": "2026-11-28T12:00:00Z"
+}

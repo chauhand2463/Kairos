@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "AssessmentState": {
+      "enum": [
+        "CREATED",
+        "PREFLIGHT",
+        "AUTHORIZED",
+        "DISCOVERY",
+        "AUTHENTICATION",
+        "CONTEXT_BUILD",
+        "PLANNING",
+        "EXECUTION",
+        "VALIDATION",
+        "CORRELATION",
+        "REPORTING",
+        "COMPLETED",
+        "COMPLETED_WITH_LIMITATIONS",
+        "PARTIAL_FAILURE",
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "AssessmentState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/AssessmentState"
+    },
+    "terminal_reason": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Terminal Reason"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "assessment_id",
+    "name",
+    "state",
+    "engagement_id",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "Assessment",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

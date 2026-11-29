@@ -1,0 +1,55 @@
+{
+  "allow_private_ranges": false,
+  "allow_wildcard_origins": false,
+  "allowed_action_types": [
+    "HTTP_REQUEST",
+    "BROWSER_NAVIGATE",
+    "BROWSER_INTERACT",
+    "TOOL_RUN"
+  ],
+  "allowed_private_cidrs": [],
+  "authorization": {
+    "approved": true,
+    "approved_by": "security-owner",
+    "expires_at": "2026-12-31T23:59:00Z",
+    "schema_version": "1.0"
+  },
+  "constraints": {
+    "allowed_categories": [
+      "reconnaissance",
+      "authorization"
+    ],
+    "destructive_testing": false,
+    "max_concurrent_requests": 5,
+    "max_requests_per_second": 3.0,
+    "max_total_requests": 10000,
+    "prohibited_categories": [
+      "denial_of_service",
+      "persistence"
+    ],
+    "schema_version": "1.0",
+    "state_modification": false
+  },
+  "engagement_id": "eng_001",
+  "notes": "Lab engagement only.",
+  "permitted_profiles": [
+    "anonymous",
+    "user_a",
+    "user_b"
+  ],
+  "schema_version": "1.0",
+  "target": {
+    "allowed_paths": [
+      "/",
+      "/api/"
+    ],
+    "excluded_paths": [
+      "/admin",
+      "/api/billing/live"
+    ],
+    "origins": [
+      "https://shop.example.test:443"
+    ],
+    "schema_version": "1.0"
+  }
+}

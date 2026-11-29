@@ -1,0 +1,412 @@
+"""Canonical sample contracts used by golden-file and round-trip tests."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from contracts.action import ActionIntent, Target
+from contracts.assessment import (
+    Assessment,
+    AuthorizationGrant,
+    AuthProfile,
+    EngagementConstraints,
+    EngagementRules,
+    EngagementTarget,
+    ScopeEntry,
+)
+from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.base import ContractModel
+from contracts.enums import (
+    ActionType,
+    AgentRole,
+    ApplicationType,
+    AssessmentState,
+    ConfidenceStatus,
+    Decision,
+    EvidenceType,
+    ExecutionStatus,
+    LoginType,
+    ModelOutcome,
+    RiskLevel,
+    SeverityRating,
+    SkillCategory,
+    SkillStatus,
+    SourceType,
+    StepOp,
+    TaskStatus,
+    VerificationLevel,
+)
+from contracts.evidence import Evidence
+from contracts.execution import ExecutionResult
+from contracts.finding import (
+    Finding,
+    FindingAffected,
+    FindingClassification,
+    FindingConfidence,
+    FindingProof,
+    FindingRemediation,
+    FindingSeverity,
+    Hypothesis,
+    ValidationResult,
+)
+from contracts.model import ModelRequest, ModelResponse
+from contracts.policy import PolicyDecision
+from contracts.skill import (
+    SkillAccounts,
+    SkillManifest,
+    SkillMetadata,
+    SkillProvenance,
+    SkillQuality,
+    SkillRequirements,
+    SkillRisk,
+    SkillSignature,
+    SkillStep,
+    SkillValidation,
+    SkillWorkflow,
+    SourceRef,
+    TargetMatch,
+)
+from contracts.task import Task
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+LATER = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
+ORIGIN = "https://shop.example.test:443"
+HASH_A = "a" * 64
+HASH_B = "b" * 64
+
+
+def sample_assessment() -> Assessment:
+    return Assessment(
+        assessment_id="asmt_001",
+        name="Aegis Shop baseline",
+        state=AssessmentState.AUTHORIZED,
+        engagement_id="eng_001",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+def sample_engagement_rules() -> EngagementRules:
+    return EngagementRules(
+        engagement_id="eng_001",
+        target=EngagementTarget(
+            origins=[ORIGIN],
+            allowed_paths=["/", "/api/"],
+            excluded_paths=["/admin", "/api/billing/live"],
+        ),
+        authorization=AuthorizationGrant(
+            approved=True,
+            approved_by="security-owner",
+            expires_at=LATER,
+        ),
+        constraints=EngagementConstraints(
+            max_requests_per_second=3,
+            max_concurrent_requests=5,
+            max_total_requests=10_000,
+            destructive_testing=False,
+            state_modification=False,
+            allowed_categories=["reconnaissance", "authorization"],
+            prohibited_categories=["denial_of_service", "persistence"],
+        ),
+        permitted_profiles=["anonymous", "user_a", "user_b"],
+        notes="Lab engagement only.",
+    )
+
+
+def sample_scope_entry() -> ScopeEntry:
+    return ScopeEntry(
+        scope_id="scope_001",
+        assessment_id="asmt_001",
+        origin=ORIGIN,
+        path="/api/",
+        methods=["GET", "POST"],
+    )
+
+
+def sample_auth_profile() -> AuthProfile:
+    return AuthProfile(
+        profile_id="user_a",
+        assessment_id="asmt_001",
+        name="Primary test user",
+        role="user",
+        login_type=LoginType.UI_FORM,
+        username_secret_ref="secret://assessments/asmt_001/user_a/username",
+        password_secret_ref="secret://assessments/asmt_001/user_a/password",
+        login_url=f"{ORIGIN}/login",
+        session_probe_path="/api/me",
+    )
+
+
+def sample_task() -> Task:
+    return Task(
+        task_id="task_001",
+        assessment_id="asmt_001",
+        status=TaskStatus.QUEUED,
+        objective="Test object-level authorization on the orders API.",
+        skill_ref="web.authz.object-access@1.0.0",
+        auth_profile_id="user_a",
+        risk_level=RiskLevel.CONTROLLED,
+        expected_evidence=[EvidenceType.HTTP_EXCHANGE, EvidenceType.VALIDATION_CONTROL],
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+def sample_target() -> Target:
+    return Target(origin=ORIGIN, path="/api/orders/ord_001", method="GET")
+
+
+def sample_action_intent() -> ActionIntent:
+    return ActionIntent(
+        action_id="action_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        action_type=ActionType.HTTP_REQUEST,
+        target=sample_target(),
+        auth_profile="user_a",
+        skill_ref="web.authz.object-access@1.0.0",
+        risk_level=RiskLevel.LOW,
+        purpose="Replay the owner request under a second user session.",
+        expected_evidence=["request_response_pair", "ownership_context"],
+        max_attempts=2,
+        timeout_seconds=15,
+        scope_reference="scope_001",
+    )
+
+
+def sample_policy_decision() -> PolicyDecision:
+    return PolicyDecision(
+        decision_id="decision_001",
+        intent_id="action_001",
+        assessment_id="asmt_001",
+        decision=Decision.ALLOW,
+        reasons=["origin is in scope", "path is allowed", "authorization is current"],
+        policy_version="policy-1.0",
+        decided_at=NOW,
+    )
+
+
+def sample_execution_result() -> ExecutionResult:
+    return ExecutionResult(
+        execution_id="exec_001",
+        action_id="action_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        status=ExecutionStatus.SUCCEEDED,
+        started_at=NOW,
+        finished_at=NOW,
+        http_status=200,
+        request_ref="object://assessments/asmt_001/requests/req_001",
+        response_ref="object://assessments/asmt_001/responses/resp_001",
+        evidence_refs=["ev_001"],
+        worker_id="worker_http_1",
+        metadata={"headers": {"content_type": "application/json"}, "attempt": 1},
+    )
+
+
+def sample_evidence() -> Evidence:
+    return Evidence(
+        evidence_id="ev_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        type=EvidenceType.HTTP_EXCHANGE,
+        target={"url": f"{ORIGIN}/api/orders/ord_001", "method": "GET"},
+        context={
+            "auth_profile": "user_b",
+            "skill_id": "web.authz.object-access",
+            "skill_version": "1.0.0",
+        },
+        artifacts={
+            "request_ref": "object://assessments/asmt_001/requests/req_001",
+            "response_ref": "object://assessments/asmt_001/responses/resp_001",
+        },
+        integrity={"request_hash": HASH_A, "response_hash": HASH_B},
+        observed_at=NOW,
+        redacted_ref="object://assessments/asmt_001/redacted/req_001",
+    )
+
+
+def sample_hypothesis() -> Hypothesis:
+    return Hypothesis(
+        hypothesis_id="hyp_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        statement="A second user can read another user's order by changing the order id.",
+        status=ConfidenceStatus.SUSPECTED,
+        evidence_refs=["ev_001"],
+        skill_ref="web.authz.object-access@1.0.0",
+        created_at=NOW,
+    )
+
+
+def sample_finding() -> Finding:
+    return Finding(
+        finding_id="finding_001",
+        assessment_id="asmt_001",
+        title="Object-level authorization bypass on GET /api/orders/{id}",
+        classification=FindingClassification(cwe="CWE-639", owasp_category="API1:2023"),
+        severity=FindingSeverity(
+            rating=SeverityRating.HIGH,
+            cvss_version="3.1",
+            score=7.5,
+            rationale="Cross-user read of order records exposes personal data.",
+        ),
+        confidence=FindingConfidence(status=ConfidenceStatus.PROBABLE, score=80),
+        affected=FindingAffected(
+            url=f"{ORIGIN}/api/orders/ord_001",
+            method="GET",
+            parameter="id",
+        ),
+        proof=FindingProof(
+            evidence_refs=["ev_001", "ev_002"],
+            reproduction_steps=[
+                "Authenticate as user_a and request the owner order.",
+                "Authenticate as user_b and request the same order id.",
+            ],
+            verified=False,
+        ),
+        remediation=FindingRemediation(
+            summary="Enforce object ownership checks on every order read.",
+        ),
+    )
+
+
+def sample_validation_result() -> ValidationResult:
+    return ValidationResult(
+        candidate_id="hyp_001",
+        validator="authz-validator@1.0.0",
+        checks={"owner_baseline": True, "unauthorized_access": True, "repeatable": True},
+        markers_matched=["order_id", "email"],
+        evidence_refs=["ev_001", "ev_002"],
+        verdict=ConfidenceStatus.PROBABLE,
+        reasons=["differential reproduced with two isolated sessions"],
+    )
+
+
+def sample_audit_event() -> AuditEvent:
+    return AuditEvent(
+        event_id="audit_001",
+        assessment_id="asmt_001",
+        event_type="POLICY_APPROVED",
+        actor="policy_engine",
+        action="evaluate_action",
+        decision="ALLOW",
+        policy_version="policy-1.0",
+        payload={"intent_id": "action_001", "reasons": ["origin in scope", "path allowed"]},
+        timestamp=NOW,
+        prev_hash=GENESIS_HASH,
+        hash=HASH_A,
+    )
+
+
+def sample_model_request() -> ModelRequest:
+    return ModelRequest(
+        request_id="req_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        agent_role=AgentRole.TESTER,
+        prompt_id="authz_analysis",
+        prompt_version="1.0.0",
+        capability_requirements=["structured_output", "reasoning"],
+        system_context_ref="object://prompts/authz_analysis/system.md",
+        untrusted_context_refs=["object://evidence/ev_001/redacted.txt"],
+        response_schema_name="Hypothesis",
+        metadata={"trace_id": "trace_001"},
+    )
+
+
+def sample_model_response() -> ModelResponse:
+    return ModelResponse(
+        response_id="resp_001",
+        request_id="req_001",
+        model_profile="deepseek_fast",
+        model_id="deepseek-flash",
+        structured_output={
+            "statement": "A second user can read another user's order.",
+            "confidence": "suspected",
+            "evidence_refs": ["ev_001"],
+        },
+        input_tokens=512,
+        output_tokens=96,
+        latency_ms=840,
+        finish_reason="stop",
+        outcome=ModelOutcome.SUCCESS,
+    )
+
+
+def sample_skill_manifest() -> SkillManifest:
+    return SkillManifest(
+        metadata=SkillMetadata(
+            skill_id="web.authz.object-access",
+            name="Object-level authorization testing",
+            version="1.0.0",
+            category=SkillCategory.AUTHORIZATION,
+            status=SkillStatus.APPROVED,
+            author="team-a",
+        ),
+        target_match=TargetMatch(
+            application_types=[ApplicationType.WEB, ApplicationType.API],
+            required_features=["authenticated_access"],
+        ),
+        requirements=SkillRequirements(
+            tools=["http_client", "browser"],
+            capabilities=["authenticated_session", "evidence_capture"],
+            accounts=SkillAccounts(minimum=2, roles=["owner", "second_user"]),
+        ),
+        risk=SkillRisk(level=RiskLevel.CONTROLLED, active_testing=True),
+        workflow=SkillWorkflow(
+            procedure="SKILL.md",
+            steps=[
+                SkillStep(step_id="observe_owner_request", op=StepOp.OBSERVE),
+                SkillStep(step_id="replay_as_second_user", op=StepOp.REPLAY_AS),
+                SkillStep(step_id="compare_responses", op=StepOp.COMPARE),
+            ],
+        ),
+        validation=SkillValidation(
+            required_evidence=["request_response_pair", "ownership_context", "access_differential"],
+            confirmation_rule=(
+                "Confirm only when an unauthorized account demonstrates an access violation "
+                "on an explicitly controlled test object."
+            ),
+        ),
+        quality=SkillQuality(
+            verification_level=VerificationLevel.LAB_VERIFIED,
+            reliability_score=0.9,
+            lab_run_ids=["lab_run_001"],
+        ),
+        provenance=SkillProvenance(
+            contributor_team="team-a",
+            original_sources=[
+                SourceRef(
+                    source_id="owasp_wstg",
+                    source_type=SourceType.STANDARD,
+                    uri="https://owasp.org/www-project-web-security-testing-guide/",
+                    license_spdx="CC-BY-SA-4.0",
+                    trust_tier=1,
+                )
+            ],
+        ),
+        signature=SkillSignature(key_id="team-a-key-1", value="s" * 64),
+    )
+
+
+def sample_contracts() -> dict[str, ContractModel]:
+    return {
+        "assessment": sample_assessment(),
+        "engagement_rules": sample_engagement_rules(),
+        "scope_entry": sample_scope_entry(),
+        "auth_profile": sample_auth_profile(),
+        "task": sample_task(),
+        "target": sample_target(),
+        "action_intent": sample_action_intent(),
+        "policy_decision": sample_policy_decision(),
+        "execution_result": sample_execution_result(),
+        "evidence": sample_evidence(),
+        "hypothesis": sample_hypothesis(),
+        "finding": sample_finding(),
+        "validation_result": sample_validation_result(),
+        "audit_event": sample_audit_event(),
+        "model_request": sample_model_request(),
+        "model_response": sample_model_response(),
+        "skill_manifest": sample_skill_manifest(),
+    }

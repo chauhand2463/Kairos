@@ -1,0 +1,35 @@
+"""Canonical registry of exported contracts."""
+
+from __future__ import annotations
+
+from contracts.action import ActionIntent, Target
+from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
+from contracts.audit import AuditEvent
+from contracts.base import ContractModel
+from contracts.evidence import Evidence
+from contracts.execution import ExecutionResult
+from contracts.finding import Finding, Hypothesis, ValidationResult
+from contracts.model import ModelRequest, ModelResponse
+from contracts.policy import PolicyDecision
+from contracts.skill import SkillManifest
+from contracts.task import Task
+
+SCHEMA_MODELS: dict[str, type[ContractModel]] = {
+    "Assessment": Assessment,
+    "EngagementRules": EngagementRules,
+    "ScopeEntry": ScopeEntry,
+    "AuthProfile": AuthProfile,
+    "Task": Task,
+    "Target": Target,
+    "ActionIntent": ActionIntent,
+    "PolicyDecision": PolicyDecision,
+    "ExecutionResult": ExecutionResult,
+    "Evidence": Evidence,
+    "Hypothesis": Hypothesis,
+    "Finding": Finding,
+    "ValidationResult": ValidationResult,
+    "AuditEvent": AuditEvent,
+    "ModelRequest": ModelRequest,
+    "ModelResponse": ModelResponse,
+    "SkillManifest": SkillManifest,
+}

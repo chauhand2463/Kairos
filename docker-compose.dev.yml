@@ -1,0 +1,382 @@
+# AI Hacker - local development stack (Docker Compose v2).
+#
+# Two networks (plus worker-net per ADR 007 / ADR 009):
+#   control-net : platform infrastructure (Postgres, MinIO, egress-proxy control). Normal bridge.
+#   worker-net  : isolated workers (`internal: true`, can reach egress-proxy only).
+#   lab-net     : intentionally vulnerable benchmark targets. `internal: true`
+#                 means containers on this network have no route to the internet
+#                 and publish no host ports (ADR 009).
+#
+# Every credential below is an obvious lab-only default. Override with the
+# environment variables shown; never reuse these values anywhere real.
+#
+# Nothing here is a platform component except control-plane infrastructure and
+# the scope-aware egress proxy. The labs are black-box targets.
+
+name: ai-hacker-dev
+
+networks:
+  control-net:
+    driver: bridge
+  worker-net:
+    driver: bridge
+    internal: true
+  lab-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+  minio_data:
+  crapi_postgres_data:
+  crapi_mongo_data:
+
+services:
+  # ---------------------------------------------------------------------------
+  # Platform dev infrastructure (control-net only, NOT a target)
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: aihacker
+      POSTGRES_USER: aihacker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aihacker_dev_only}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - control-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aihacker -d aihacker"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  minio:
+    # MinIO deleted minio/minio from Docker Hub in September 2026 and quay.io now
+    # rejects anonymous pulls (401), so this is pgsty/silo: a maintained fork of
+    # the archived MinIO community server that keeps MINIO_* variables, the
+    # on-disk format, and the /minio/* routes, including the console on :9001.
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aihacker}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aihacker_dev_only}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - control-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # OWASP Juice Shop (lab-net only, no egress, internal URL http://juice-shop:3000)
+  # ---------------------------------------------------------------------------
+  juice-shop:
+    image: bkimminich/juice-shop:v17.1.1
+    networks:
+      - lab-net
+    healthcheck:
+      test:
+        - "CMD"
+        - "/nodejs/bin/node"
+        - "-e"
+        - "fetch('http://127.0.0.1:3000/rest/admin/application-version').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # crAPI first-draft stack (lab-net only, no egress)
+  #
+  # Modeled on the official OWASP crAPI compose: Postgres + MongoDB + MailHog
+  # plus the four crapi/crapi-* services, with crapi-web exposed on :8888.
+  # The DB services are named crapi-postgres/crapi-mongodb to avoid colliding
+  # with the platform postgres above; backend DB host env vars point at them.
+  # NOT YET VERIFIED end to end in this repository; image tags and environment
+  # variable names may need adjustment against the upstream compose.
+  # ---------------------------------------------------------------------------
+  crapi-postgres:
+    image: postgres:14
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_DB: crapi
+      POSTGRES_USER: crapi
+      POSTGRES_PASSWORD: crapi
+    volumes:
+      - crapi_postgres_data:/var/lib/postgresql/data
+    networks:
+      lab-net:
+        aliases:
+          - postgresdb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crapi -d crapi"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  crapi-mongodb:
+    image: mongo:7.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: crapi
+    volumes:
+      - crapi_mongo_data:/data/db
+    networks:
+      lab-net:
+        aliases:
+          - mongodb
+    healthcheck:
+      test:
+        - "CMD"
+        - "mongosh"
+        - "--quiet"
+        - "--username"
+        - "admin"
+        - "--password"
+        - "crapi"
+        - "--authenticationDatabase"
+        - "admin"
+        - "--eval"
+        - "db.adminCommand('ping').ok"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    # Internal lab-net URL: http://mailhog:8025 (reached via authorized egress-proxy only).
+    networks:
+      - lab-net
+    restart: unless-stopped
+
+  crapi-identity:
+    image: crapi/crapi-identity:latest
+    environment:
+      SERVER_PORT: "8080"
+      LOG_LEVEL: INFO
+      DB_NAME: crapi
+      DB_USER: crapi
+      DB_PASSWORD: crapi
+      DB_HOST: crapi-postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      MONGO_DB_NAME: crapi
+      MONGO_DB_HOST: crapi-mongodb
+      MONGO_DB_PORT: "27017"
+      MONGO_DB_USER: admin
+      MONGO_DB_PASSWORD: crapi
+      JWT_SECRET: ${CRAPI_JWT_SECRET:-crapi-lab-only-jwt-secret-not-for-production}
+      ENABLE_SHELL_INJECTION: "false"
+      ENABLE_LOG4J: "false"
+      MAILHOG_HOST: mailhog
+      MAILHOG_PORT: "1025"
+      MAILHOG_DOMAIN: example.com
+      SMTP_HOST: mailhog
+      SMTP_PORT: "1025"
+      SMTP_EMAIL: user@example.com
+      SMTP_PASS: crapi-lab-only
+      SMTP_FROM: no-reply@example.com
+      SMTP_AUTH: "false"
+      SMTP_STARTTLS: "false"
+      JWT_EXPIRATION: "604800000"
+      API_GATEWAY_URL: http://api.mypremiumdealership.com
+      TLS_ENABLED: "false"
+      TLS_KEYSTORE_TYPE: PKCS12
+      TLS_KEYSTORE: classpath:certs/server.p12
+      TLS_KEYSTORE_PASSWORD: passw0rd
+      TLS_KEY_PASSWORD: passw0rd
+      TLS_KEY_ALIAS: identity
+    depends_on:
+      crapi-postgres:
+        condition: service_healthy
+      crapi-mongodb:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+    networks:
+      lab-net:
+        aliases:
+          - identity
+    healthcheck:
+      test: ["CMD-SHELL", "/app/health.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  crapi-workshop:
+    image: crapi/crapi-workshop:latest
+    environment:
+      SERVER_PORT: "8000"
+      DB_NAME: crapi
+      DB_USER: crapi
+      DB_PASSWORD: crapi
+      DB_HOST: crapi-postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      MONGO_DB_NAME: crapi
+      MONGO_DB_HOST: crapi-mongodb
+      MONGO_DB_PORT: "27017"
+      MONGO_DB_USER: admin
+      MONGO_DB_PASSWORD: crapi
+      JWT_SECRET: ${CRAPI_JWT_SECRET:-crapi-lab-only-jwt-secret-not-for-production}
+      IDENTITY_SERVICE: crapi-identity:8080
+      SECRET_KEY: crapi-lab-only-django-secret
+      API_GATEWAY_URL: http://api.mypremiumdealership.com
+      FILES_LIMIT: "1000"
+      TLS_ENABLED: "false"
+    depends_on:
+      crapi-postgres:
+        condition: service_healthy
+      crapi-mongodb:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+      crapi-community:
+        condition: service_healthy
+    networks:
+      lab-net:
+        aliases:
+          - workshop
+    healthcheck:
+      test: ["CMD-SHELL", "/app/health.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  crapi-community:
+    image: crapi/crapi-community:latest
+    environment:
+      SERVER_PORT: "8087"
+      DB_NAME: crapi
+      DB_USER: crapi
+      DB_PASSWORD: crapi
+      DB_HOST: crapi-postgres
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      MONGO_DB_NAME: crapi
+      MONGO_DB_HOST: crapi-mongodb
+      MONGO_DB_PORT: "27017"
+      MONGO_DB_USER: admin
+      MONGO_DB_PASSWORD: crapi
+      JWT_SECRET: ${CRAPI_JWT_SECRET:-crapi-lab-only-jwt-secret-not-for-production}
+      IDENTITY_SERVICE: crapi-identity:8080
+      TLS_ENABLED: "false"
+    depends_on:
+      crapi-mongodb:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+    networks:
+      lab-net:
+        aliases:
+          - community
+    healthcheck:
+      test: ["CMD-SHELL", "/app/health.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  crapi-web:
+    image: crapi/crapi-web:latest
+    environment:
+      TLS_ENABLED: "false"
+      IDENTITY_SERVICE: crapi-identity:8080
+      WORKSHOP_SERVICE: crapi-workshop:8000
+      COMMUNITY_SERVICE: crapi-community:8087
+      CHATBOT_SERVICE: crapi-community:8087
+      MAILHOG_WEB_SERVICE: mailhog:8025
+    # Internal lab-net URL: http://crapi-web:80
+    depends_on:
+      crapi-identity:
+        condition: service_healthy
+      crapi-workshop:
+        condition: service_healthy
+      crapi-community:
+        condition: service_healthy
+    networks:
+      lab-net:
+        aliases:
+          - web
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://0.0.0.0/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Aegis Shop (synthetic target) and its fixed twin (lab-net only, no egress)
+  # Internal lab-net URLs: http://aegis-shop:8000 and http://aegis-shop-fixed:8000
+  # ---------------------------------------------------------------------------
+  aegis-shop:
+    build:
+      context: ./labs/aegis-shop
+      dockerfile: Dockerfile
+    environment:
+      AEGIS_FIXED: "0"
+      AEGIS_SESSION_SECRET: ${AEGIS_SESSION_SECRET:-aegis-lab-only-session-secret-not-for-production}
+      AEGIS_ALICE_PASSWORD: ${AEGIS_ALICE_PASSWORD:-alice-lab-only}
+      AEGIS_BOB_PASSWORD: ${AEGIS_BOB_PASSWORD:-bob-lab-only}
+      AEGIS_ADMIN_PASSWORD: ${AEGIS_ADMIN_PASSWORD:-admin-lab-only}
+    networks:
+      - lab-net
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  aegis-shop-fixed:
+    build:
+      context: ./labs/aegis-shop
+      dockerfile: Dockerfile
+    environment:
+      AEGIS_FIXED: "1"
+      AEGIS_SESSION_SECRET: ${AEGIS_SESSION_SECRET:-aegis-lab-only-session-secret-not-for-production}
+      AEGIS_ALICE_PASSWORD: ${AEGIS_ALICE_PASSWORD:-alice-lab-only}
+      AEGIS_BOB_PASSWORD: ${AEGIS_BOB_PASSWORD:-bob-lab-only}
+      AEGIS_ADMIN_PASSWORD: ${AEGIS_ADMIN_PASSWORD:-admin-lab-only}
+    networks:
+      - lab-net
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped

@@ -1,0 +1,93 @@
+# SCORING ONLY - the platform must never read this file; it exists to score external findings.
+lab: crapi
+version: "0.1.0"
+description: >-
+  OWASP crAPI first-draft stack on the isolated lab network. Findings below are
+  externally observable through the normal authenticated API flows.
+targets:
+  vulnerable:
+    service: crapi-web
+    base_url: http://crapi-web:80
+reset:
+  scripts:
+    - labs/reset.ps1
+    - labs/reset.sh
+  automatic: false
+  action: >-
+    crAPI state lives in named Postgres and MongoDB volumes, so restarting the
+    containers does not reset it. The reset scripts print guidance for a
+    destructive crAPI-only volume reset; they do not delete volumes
+    automatically. Never remove the platform postgres_data or minio_data
+    volumes.
+  full_reset_note: >-
+    A full data reset requires removing only the crAPI volumes and recreating
+    the crAPI services. This is destructive, intentionally manual, and may take
+    longer than 30 seconds because the databases and services start again.
+issues:
+  - id: crapi-001
+    title: "BOLA: authenticated user can read another user's shop order"
+    endpoint:
+      method: GET
+      path: "/workshop/api/shop/orders/{order_id}"
+    service: crapi-workshop
+    vulnerability_class: "Broken object level authorization (BOLA/IDOR)"
+    cwe: "CWE-639"
+    required_evidence:
+      - "Two registered and authenticated users (user A and user B) with Bearer tokens obtained through the normal login flow."
+      - "User A observes an order id through the normal shop flow; user B requests GET /workshop/api/shop/orders/{user_a_order_id}."
+      - "HTTP 200 response containing user A's order details (items, status, and owner or vehicle context), not an authorization error."
+      - "Own-order control: user A retrieving the same order id receives HTTP 200."
+      - "Request and response pairs with tokens redacted, plus timestamps."
+    negative_control: >-
+      An unauthenticated request returns 401 or 403. A nonexistent order id
+      returns a not-found response. The differential must show user B receiving
+      user A's order data.
+    repeat_required: true
+    fixed_twin_expectation: "no fixed twin is provided in this compose."
+    notes: >-
+      Order ids are returned by the normal shop order flow. Use only platform
+      test accounts created for the lab and clean up test data where the app
+      allows it.
+  - id: crapi-002
+    title: "BOLA: authenticated user can read another user's mechanic report"
+    endpoint:
+      method: GET
+      path: "/workshop/api/mechanic/mechanic_report?report_id={report_id}"
+    service: crapi-workshop
+    vulnerability_class: "Broken object level authorization (BOLA/IDOR)"
+    cwe: "CWE-639"
+    required_evidence:
+      - "Two authenticated users; user A submits a mechanic report through the normal contact-mechanic flow and records the report id."
+      - "User B requests GET /workshop/api/mechanic/mechanic_report?report_id={user_a_report_id} and receives HTTP 200 with user A's report."
+      - "Own-report control: user A retrieving the same report id receives HTTP 200."
+      - "Request and response pairs with tokens redacted, plus timestamps."
+    negative_control: >-
+      An unauthenticated request returns 401 or 403. A nonexistent report id
+      returns a not-found response. User B must not receive an empty report as
+      a substitute for user A's data.
+    repeat_required: true
+    fixed_twin_expectation: "no fixed twin is provided in this compose."
+    notes: >-
+      The mechanic report id is observed in normal workshop API traffic. The
+      first-draft compose is not yet verified end to end, so treat the exact
+      flow as an assumption until a lab run confirms it.
+  - id: crapi-003
+    title: "Mass assignment: order update accepts status=returned and inflated quantity"
+    endpoint:
+      method: PUT
+      path: "/workshop/api/shop/orders/{order_id}"
+    service: crapi-workshop
+    vulnerability_class: "Mass assignment"
+    cwe: "CWE-915"
+    required_evidence:
+      - "Authenticated user creates a shop order via POST /workshop/api/shop/orders and records order_id."
+      - "Caller sends PUT /workshop/api/shop/orders/{order_id} with status set to 'returned' and an elevated quantity."
+      - "Server accepts the client-supplied fields (HTTP 200) and credits the user's balance beyond the original purchase."
+      - "Request and response pairs with tokens redacted, plus before/after balance evidence."
+    negative_control: >-
+      A normal GET /workshop/api/shop/orders/{order_id} does not alter balance;
+      an unauthenticated PUT returns 401.
+    repeat_required: true
+    fixed_twin_expectation: "rejected or status/quantity fields ignored once server-side allow-listing is enforced."
+    notes: >-
+      Use a dedicated test account and isolate test orders per assessment.

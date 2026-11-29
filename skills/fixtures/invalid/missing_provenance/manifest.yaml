@@ -1,0 +1,32 @@
+schema_version: "1.0"
+metadata:
+  skill_id: web.authz.missing-provenance
+  name: Authorization test without provenance
+  version: 1.0.0
+  category: AUTHORIZATION
+  status: APPROVED
+  author: team-a
+target_match:
+  application_types:
+    - WEB
+requirements:
+  tools:
+    - http_client
+risk:
+  level: LOW
+  active_testing: true
+workflow:
+  procedure: SKILL.md
+  steps:
+    - step_id: observe_request
+      op: OBSERVE
+validation:
+  required_evidence:
+    - request_response_pair
+  confirmation_rule: Confirm only with a raw request and response pair.
+quality:
+  verification_level: documentation_only
+signature:
+  algorithm: ed25519
+  key_id: team-a-key-1
+  value: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd

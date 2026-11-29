@@ -1,0 +1,12 @@
+# Thin wrapper so both commands work:
+#   docker compose -f docker-compose.dev.yml up -d
+#   docker compose -f infrastructure/compose.dev.yml up -d
+#
+# The real development stack lives at the repository root. Paths in `include`
+# are resolved relative to this file. The brief said ../../docker-compose.dev.yml,
+# but from infrastructure/ that resolves outside the repository; the working
+# path is ../docker-compose.dev.yml. The project name is pinned here too so
+# both entry points share the same containers and named volumes.
+name: ai-hacker-dev
+include:
+  - ../docker-compose.dev.yml

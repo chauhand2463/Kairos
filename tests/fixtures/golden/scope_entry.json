@@ -1,0 +1,13 @@
+{
+  "assessment_id": "asmt_001",
+  "excluded": false,
+  "methods": [
+    "GET",
+    "POST"
+  ],
+  "notes": null,
+  "origin": "https://shop.example.test:443",
+  "path": "/api/",
+  "schema_version": "1.0",
+  "scope_id": "scope_001"
+}

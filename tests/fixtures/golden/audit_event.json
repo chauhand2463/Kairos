@@ -1,0 +1,20 @@
+{
+  "action": "evaluate_action",
+  "actor": "policy_engine",
+  "assessment_id": "asmt_001",
+  "decision": "ALLOW",
+  "event_id": "audit_001",
+  "event_type": "POLICY_APPROVED",
+  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "payload": {
+    "intent_id": "action_001",
+    "reasons": [
+      "origin in scope",
+      "path allowed"
+    ]
+  },
+  "policy_version": "policy-1.0",
+  "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "schema_version": "1.0",
+  "timestamp": "2026-11-28T12:00:00Z"
+}

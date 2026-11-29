@@ -1,0 +1,158 @@
+{
+  "$defs": {
+    "ActionType": {
+      "enum": [
+        "HTTP_REQUEST",
+        "BROWSER_NAVIGATE",
+        "BROWSER_INTERACT",
+        "TOOL_RUN"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "RiskLevel": {
+      "enum": [
+        "PASSIVE",
+        "LOW",
+        "CONTROLLED",
+        "STATE_CHANGING"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Explicit scheme://host:port",
+          "title": "Origin",
+          "type": "string"
+        },
+        "path": {
+          "default": "/",
+          "title": "Path",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin"
+      ],
+      "title": "Target",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "action_id": {
+      "title": "Action Id",
+      "type": "string"
+    },
+    "action_type": {
+      "$ref": "#/$defs/ActionType"
+    },
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "auth_profile": {
+      "title": "Auth Profile",
+      "type": "string"
+    },
+    "expected_evidence": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Expected Evidence",
+      "type": "array"
+    },
+    "max_attempts": {
+      "default": 1,
+      "maximum": 5,
+      "minimum": 1,
+      "title": "Max Attempts",
+      "type": "integer"
+    },
+    "purpose": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Purpose",
+      "type": "string"
+    },
+    "risk_level": {
+      "$ref": "#/$defs/RiskLevel"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope_reference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scope Reference"
+    },
+    "skill_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Ref"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "task_id": {
+      "title": "Task Id",
+      "type": "string"
+    },
+    "timeout_seconds": {
+      "default": 15,
+      "maximum": 120,
+      "minimum": 1,
+      "title": "Timeout Seconds",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "action_id",
+    "assessment_id",
+    "task_id",
+    "action_type",
+    "target",
+    "auth_profile",
+    "risk_level",
+    "purpose",
+    "expected_evidence"
+  ],
+  "title": "ActionIntent",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

@@ -1,0 +1,232 @@
+"""Rules-of-engagement validator tests, including property tests."""
+
+from __future__ import annotations
+
+import ipaddress
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+from policy_engine.validators import (
+    Violation,
+    address_allowed,
+    engagement_violations,
+    intent_violations,
+    path_allowed,
+)
+from tests.fixtures.samples import NOW, sample_action_intent, sample_engagement_rules
+
+from contracts.assessment import EngagementConstraints, EngagementRules, EngagementTarget
+from contracts.enums import ActionType, ErrorCode, RiskLevel
+from contracts.validation import (
+    origin_matches,
+    validate_explicit_origin,
+    validate_origin_pattern,
+)
+
+EXPIRES = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
+
+
+def rules_with(**overrides: Any) -> EngagementRules:
+    return sample_engagement_rules().model_copy(update=overrides)
+
+
+def codes(violations: tuple[Violation, ...]) -> set[ErrorCode]:
+    return {violation.code for violation in violations}
+
+
+def messages(violations: tuple[Violation, ...]) -> str:
+    return " | ".join(violation.message for violation in violations)
+
+
+def test_valid_engagement_has_no_violations() -> None:
+    assert engagement_violations(sample_engagement_rules(), now=NOW) == ()
+
+
+def test_unapproved_engagement_is_denied() -> None:
+    rules = sample_engagement_rules()
+    rules = rules.model_copy(
+        update={
+            "authorization": rules.authorization.model_copy(update={"approved": False}),
+        }
+    )
+    violations = engagement_violations(rules, now=NOW)
+    assert ErrorCode.UNAUTHORIZED_ACTION in codes(violations)
+    assert "not approved" in messages(violations)
+
+
+@given(delta_seconds=st.integers(min_value=-10_000_000, max_value=10_000_000))
+@settings(max_examples=50, deadline=None)
+def test_expiry_boundary(delta_seconds: int) -> None:
+    now = EXPIRES + timedelta(seconds=delta_seconds)
+    violations = engagement_violations(sample_engagement_rules(), now=now)
+    expired = "expired" in messages(violations)
+    assert expired is (delta_seconds >= 0)
+
+
+def test_wildcard_origin_requires_explicit_opt_in() -> None:
+    target = EngagementTarget(
+        origins=["https://*.example.test:443"],
+        allowed_paths=["/"],
+        excluded_paths=[],
+    )
+    without_flag = rules_with(target=target)
+    assert "wildcard" in messages(engagement_violations(without_flag, now=NOW))
+
+    with_flag = rules_with(target=target, allow_wildcard_origins=True)
+    assert engagement_violations(with_flag, now=NOW) == ()
+
+
+@given(
+    label=st.from_regex(r"[a-z][a-z0-9-]{0,20}", fullmatch=True),
+    scheme=st.sampled_from(["http", "https"]),
+)
+@settings(max_examples=50, deadline=None)
+def test_wildcard_matches_subdomains_only(label: str, scheme: str) -> None:
+    pattern = f"{scheme}://*.example.test:443"
+    assert origin_matches(f"{scheme}://{label}.example.test:443", pattern)
+    assert not origin_matches(f"{scheme}://example.test:443", pattern)
+    other_scheme = "http" if scheme == "https" else "https"
+    assert not origin_matches(f"{other_scheme}://{label}.example.test:443", pattern)
+
+
+def test_origin_matching_is_scheme_and_port_strict() -> None:
+    pattern = "https://shop.example.test:443"
+    assert origin_matches(pattern, pattern)
+    assert not origin_matches("http://shop.example.test:443", pattern)
+    assert not origin_matches("https://shop.example.test:8443", pattern)
+    assert not origin_matches("https://other.example.test:443", pattern)
+
+
+@given(
+    suffix=st.lists(st.from_regex(r"[a-z][a-z0-9]{0,7}", fullmatch=True), min_size=0, max_size=3)
+)
+@settings(max_examples=50, deadline=None)
+def test_excluded_paths_win_over_allowed_paths(suffix: list[str]) -> None:
+    rules = sample_engagement_rules()
+    path = "/api/billing/live" + ("/" + "/".join(suffix) if suffix else "")
+    assert not path_allowed(rules, path)
+    allowed = "/api/orders" + ("/" + "/".join(suffix) if suffix else "")
+    assert path_allowed(rules, allowed)
+
+
+def test_excluded_path_beats_root_allow() -> None:
+    rules = sample_engagement_rules()
+    assert path_allowed(rules, "/")
+    assert not path_allowed(rules, "/admin")
+    assert not path_allowed(rules, "/admin/settings")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "10.0.0.5",
+        "172.16.4.4",
+        "192.168.1.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "::1",
+        "fd00::1",
+    ],
+)
+def test_private_addresses_denied_by_default(address: str) -> None:
+    assert not address_allowed(sample_engagement_rules(), address)
+
+
+def test_private_addresses_require_cidr_allow_list() -> None:
+    rules = rules_with(
+        allow_private_ranges=True,
+        allowed_private_cidrs=["10.0.0.0/8", "fd00::/8"],
+    )
+    assert address_allowed(rules, "10.1.2.3")
+    assert address_allowed(rules, "fd00::1")
+    assert not address_allowed(rules, "192.168.1.1")
+    assert address_allowed(rules, "93.184.216.34")
+
+
+def test_allow_private_ranges_without_cidrs_permits_all_private() -> None:
+    rules = rules_with(allow_private_ranges=True)
+    assert address_allowed(rules, "192.168.1.1")
+    assert address_allowed(rules, "10.0.0.5")
+
+
+@given(address=st.ip_addresses(v=4))
+@settings(max_examples=100, deadline=None)
+def test_non_public_address_property(address: ipaddress.IPv4Address) -> None:
+    assume(not address.is_global)
+    assert not address_allowed(sample_engagement_rules(), str(address))
+    permissive = rules_with(allow_private_ranges=True)
+    assert address_allowed(permissive, str(address))
+
+
+def test_intent_rejects_resolved_private_address() -> None:
+    intent = sample_action_intent()
+    violations = intent_violations(
+        sample_engagement_rules(), intent, now=NOW, resolved_address="10.0.0.5"
+    )
+    assert ErrorCode.SCOPE_VIOLATION in codes(violations)
+    assert "resolved address" in messages(violations)
+
+
+def test_intent_rejects_excluded_path() -> None:
+    intent = sample_action_intent().model_copy(
+        update={"target": sample_action_intent().target.model_copy(update={"path": "/admin"})}
+    )
+    violations = intent_violations(sample_engagement_rules(), intent, now=NOW)
+    assert ErrorCode.SCOPE_VIOLATION in codes(violations)
+
+
+def test_state_changing_action_requires_engagement_opt_in() -> None:
+    intent = sample_action_intent().model_copy(update={"risk_level": RiskLevel.STATE_CHANGING})
+    violations = intent_violations(sample_engagement_rules(), intent, now=NOW)
+    assert ErrorCode.UNAUTHORIZED_ACTION in codes(violations)
+
+    constraints = EngagementConstraints(
+        allowed_categories=["authorization"],
+        state_modification=True,
+    )
+    permitted = rules_with(constraints=constraints)
+    assert intent_violations(permitted, intent, now=NOW) == ()
+
+
+def test_intent_rejects_unpermitted_profile_and_action_type() -> None:
+    rules = rules_with(allowed_action_types=[ActionType.BROWSER_NAVIGATE])
+    intent = sample_action_intent().model_copy(update={"auth_profile": "user_c"})
+    violations = intent_violations(rules, intent, now=NOW)
+    assert ErrorCode.SCOPE_VIOLATION in codes(violations)
+    assert ErrorCode.UNAUTHORIZED_ACTION in codes(violations)
+
+
+def test_intent_request_budget() -> None:
+    violations = intent_violations(
+        sample_engagement_rules(),
+        sample_action_intent(),
+        now=NOW,
+        requests_used=10_000,
+    )
+    assert ErrorCode.RESOURCE_LIMIT_EXCEEDED in codes(violations)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://example.test",
+        "https://*.example.test:443",
+        "https://example.test:443/path",
+        "https://example.test:443?q=1",
+        "ftp://example.test:21",
+        "https://user:pass@example.test:443",
+        "https://example.test:99999",
+    ],
+)
+def test_explicit_origin_rejects_bad_shapes(origin: str) -> None:
+    with pytest.raises(ValueError, match="origin"):
+        validate_explicit_origin(origin)
+
+
+def test_origin_pattern_permits_opt_in_wildcards() -> None:
+    assert validate_origin_pattern("https://*.example.test:443") == "https://*.example.test:443"
+    with pytest.raises(ValueError, match="wildcard origins"):
+        validate_explicit_origin("https://*.example.test:443")

@@ -1,0 +1,55 @@
+schema_version: "1.0"
+metadata:
+  skill_id: web.session.cookie-flags
+  name: Session cookie flag review
+  version: 1.0.0
+  category: SESSION
+  status: APPROVED
+  author: team-a
+target_match:
+  application_types:
+    - WEB
+  required_features:
+    - session_cookie
+requirements:
+  tools:
+    - http_client
+  capabilities:
+    - evidence_capture
+  accounts:
+    minimum: 0
+risk:
+  level: PASSIVE
+  active_testing: false
+workflow:
+  procedure: SKILL.md
+  steps:
+    - step_id: observe_login_response
+      op: OBSERVE
+    - step_id: inspect_set_cookie
+      op: CHECK_COOKIE_FLAGS
+    - step_id: assert_expected_flags
+      op: ASSERT
+validation:
+  required_evidence:
+    - request_response_pair
+    - set_cookie_header
+  confirmation_rule: >
+    Confirm only when a session cookie observed in a real login response lacks a
+    required flag, with the raw Set-Cookie header preserved as evidence.
+quality:
+  verification_level: documentation_only
+compatibility:
+  minimum_framework_version: 0.1.0
+provenance:
+  contributor_team: team-a
+  original_sources:
+    - source_id: owasp_wstg
+      source_type: STANDARD
+      uri: https://owasp.org/www-project-web-security-testing-guide/
+      license_spdx: CC-BY-SA-4.0
+      trust_tier: 1
+signature:
+  algorithm: ed25519
+  key_id: team-a-key-1
+  value: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

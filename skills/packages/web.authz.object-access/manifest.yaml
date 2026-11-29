@@ -1,0 +1,73 @@
+schema_version: "1.0"
+metadata:
+  skill_id: web.authz.object-access
+  name: Object-level authorization testing
+  version: 1.0.0
+  category: AUTHORIZATION
+  status: APPROVED
+  author: team-a
+target_match:
+  application_types:
+    - WEB
+    - API
+  required_features:
+    - authenticated_access
+requirements:
+  tools:
+    - http_client
+    - browser
+  capabilities:
+    - authenticated_session
+    - evidence_capture
+  accounts:
+    minimum: 2
+    roles:
+      - owner
+      - second_user
+risk:
+  level: CONTROLLED
+  active_testing: true
+  destructive_actions: false
+  approval_required: false
+workflow:
+  procedure: SKILL.md
+  max_iterations: 8
+  max_runtime_seconds: 300
+  steps:
+    - step_id: observe_owner_request
+      op: OBSERVE
+    - step_id: replay_as_second_user
+      op: REPLAY_AS
+    - step_id: compare_responses
+      op: COMPARE
+    - step_id: assert_access_differential
+      op: ASSERT
+validation:
+  required_evidence:
+    - request_response_pair
+    - ownership_context
+    - access_differential
+  negative_controls_required: true
+  repeat_required: true
+  confirmation_rule: >
+    Confirm only when an unauthorized account demonstrates an access violation on an
+    explicitly controlled test object, with an owner baseline and a repeat run.
+quality:
+  verification_level: lab_verified
+  reliability_score: 0.9
+  lab_run_ids:
+    - lab_run_001
+compatibility:
+  minimum_framework_version: 0.1.0
+provenance:
+  contributor_team: team-a
+  original_sources:
+    - source_id: owasp_wstg
+      source_type: STANDARD
+      uri: https://owasp.org/www-project-web-security-testing-guide/
+      license_spdx: CC-BY-SA-4.0
+      trust_tier: 1
+signature:
+  algorithm: ed25519
+  key_id: team-a-key-1
+  value: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

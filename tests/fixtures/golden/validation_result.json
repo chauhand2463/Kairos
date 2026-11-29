@@ -1,0 +1,22 @@
+{
+  "candidate_id": "hyp_001",
+  "checks": {
+    "owner_baseline": true,
+    "repeatable": true,
+    "unauthorized_access": true
+  },
+  "evidence_refs": [
+    "ev_001",
+    "ev_002"
+  ],
+  "markers_matched": [
+    "order_id",
+    "email"
+  ],
+  "reasons": [
+    "differential reproduced with two isolated sessions"
+  ],
+  "schema_version": "1.0",
+  "validator": "authz-validator@1.0.0",
+  "verdict": "PROBABLE"
+}

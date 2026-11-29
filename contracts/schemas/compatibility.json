@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "schemas": {
+    "action_intent": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "751c8470b79cc4943c17d684bc2ee5292ec190e4a7aeff8ba4e84dce99734680"
+    },
+    "assessment": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "376c9ef9b10ba1670e9a23f77a3ee3ec14c32e798b18d760ccd999cbdc05a41e"
+    },
+    "audit_event": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "ed6987cb34bbe8187752461638fbf6e6e3477151f61439308c1010a98342ed8e"
+    },
+    "auth_profile": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "a08d26db5bc304968b0a0d258da46fdad5fb5788435ddecdba2ef0e9d47911cd"
+    },
+    "engagement_rules": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "de1264302211e2e6a497812f32e0fe49a8dad622c0e424071ab5221d37d42e92"
+    },
+    "enums": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "7fb9b9849dcf5c0efde67220a90e4c6f83224e0280ea35bca1a7af9401331e98"
+    },
+    "evidence": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "86cdbb6c5fc310b5b0563772ab72e3e4bc53b948e70cd9de41dadded18460cdd"
+    },
+    "execution_result": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "f4b88672985b99c788877e5c6caf07801910e868badea65c953012c7be2b36b7"
+    },
+    "finding": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "caf7bf6871e74c1423f987244e9e3099042d5050ef93ecd498602e8b8defa8b0"
+    },
+    "hypothesis": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "763d25d7dc6f4507d2983cb8bf5887b07ba735f5347744f22feaf7d01072f00f"
+    },
+    "model_request": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "19bcffbd76aeb35adde35948ea923cd1d3a5dd3b96b76faa24abf2185605e18d"
+    },
+    "model_response": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "e88923cf256d5823951bbb1dc26b4cf2a8d96d8982d6ee637be4017383c538af"
+    },
+    "policy_decision": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "a596fcca20a38d3af19a9298f411f41f7d42fb06fe5b257bbba0e9de3dd39bfd"
+    },
+    "scope_entry": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "3cca3597ccafc9432023ba1ff7b646ba29c28299130d669cb839d3be3759a7a9"
+    },
+    "skill_manifest": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "529562c2a0d3c98c6eeb1244addb9fa6a4fdd816eb11aae5fb0cf8d65721526e"
+    },
+    "target": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "5bec96c0dc8adec4d35b70ee6a4d6e06730d13cad94a4cf03af63ad5583dedbb"
+    },
+    "task": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "b4d497c22593eaa97a8d9af543d67beaf0a6252afbbb7bf5b5c4df4eedc59fc9"
+    },
+    "validation_result": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "7cf28ca12bab3ec08ad8e8c6fe7a3ac9bfeb1cd9d0a34578678b827c7fda065d"
+    }
+  }
+}

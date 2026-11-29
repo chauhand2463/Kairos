@@ -1,0 +1,106 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+      - name: Import boundaries
+        run: uv run lint-imports
+      - name: Secret scan (gitleaks)
+        run: uv run python scripts/run_gitleaks.py
+
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Mypy strict on trust-critical packages
+        run: uv run mypy contracts/src services/policy_engine/src services/evidence/src
+
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    needs: types
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Unit and property tests
+        run: uv run pytest -q tests/unit
+      - name: TUI headless check
+        run: uv run kairos --check
+
+  integration:
+    name: integration (compose)
+    runs-on: ubuntu-latest
+    needs: unit
+    env:
+      AIHACKER_TEST_DATABASE_URL: postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker
+      POSTGRES_PASSWORD: aihacker_dev_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Start PostgreSQL from compose
+        run: docker compose -f docker-compose.dev.yml up -d --wait postgres
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Integration tests (migrations, append-only triggers)
+        run: uv run pytest -q tests/integration
+      - name: Stop compose
+        if: always()
+        run: docker compose -f docker-compose.dev.yml down -v
+
+  schema:
+    name: schema compatibility
+    runs-on: ubuntu-latest
+    needs: integration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Exported schemas are current
+        run: uv run python scripts/export_schemas.py --check
+      - name: Compatibility gate
+        run: uv run python scripts/check_schema_compat.py

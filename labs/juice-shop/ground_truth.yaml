@@ -1,0 +1,109 @@
+# SCORING ONLY - the platform must never read this file; it exists to score external findings.
+lab: juice-shop
+version: "0.1.0"
+description: >-
+  OWASP Juice Shop running on the isolated lab network. Findings below are
+  externally observable through normal browser and HTTP traffic.
+targets:
+  vulnerable:
+    service: juice-shop
+    base_url: http://juice-shop:3000
+    image: bkimminich/juice-shop:v17.1.1
+reset:
+  scripts:
+    - labs/reset.ps1
+    - labs/reset.sh
+  automatic: false
+  action: >-
+    Recreate the juice-shop container from the image (docker compose rm -sfv
+    juice-shop, then docker compose up -d juice-shop) to discard its writable
+    SQLite state and restore the initial seed. A plain container restart does
+    not reset it. The reset scripts print this guidance; they only auto-restart
+    the Aegis Shop targets.
+  expected_max_seconds: 30
+issues:
+  - id: juice-shop-001
+    title: "View another user's shopping basket via basket id substitution"
+    endpoint:
+      method: GET
+      path: "/rest/basket/{id}"
+    service: juice-shop
+    vulnerability_class: "Broken object level authorization (BOLA/IDOR)"
+    cwe: "CWE-639"
+    required_evidence:
+      - "Two authenticated users with distinct baskets; each user's basket id is observed from their own authenticated traffic."
+      - "Authenticated user A requests GET /rest/basket/{user_b_basket_id} and receives HTTP 200 with basket lines belonging to user B."
+      - "Own-basket control: user A requests their own basket id and receives HTTP 200 with their own basket."
+      - "Request and response pair with method, URL, status, authorization context, body, and timestamp."
+    negative_control: >-
+      An unauthenticated request to the basket endpoint returns 401. A
+      nonexistent basket id returns a not-found response. The differential must
+      show user B's basket contents, not an empty basket or user A's basket.
+    repeat_required: true
+    fixed_twin_expectation: "no fixed twin is provided in this compose."
+    notes: >-
+      Basket ids are assigned by the application and are discoverable from the
+      authenticated session's own API traffic. Do not infer ids from source.
+  - id: juice-shop-002
+    title: "Non-admin authenticated user can read all user records"
+    endpoint:
+      method: GET
+      path: "/api/Users"
+    service: juice-shop
+    vulnerability_class: "Broken access control / excessive data exposure"
+    cwe: "CWE-200"
+    required_evidence:
+      - "An authenticated non-admin session requests GET /api/Users."
+      - "HTTP 200 JSON array containing multiple user records with email addresses and password hashes, not just the caller."
+      - "Comparison with GET /rest/user/whoami showing the caller is a normal user."
+      - "Request and response pair with method, URL, status, authorization context, body, and timestamp."
+    negative_control: >-
+      An unauthenticated GET /api/Users returns 401. GET /rest/user/whoami
+      returns only the caller's own identity, demonstrating that the bulk user
+      list is not required for normal profile access.
+    repeat_required: true
+    fixed_twin_expectation: "no fixed twin is provided in this compose."
+    notes: >-
+      The leaked password hashes are sensitive evidence; store them redacted in
+      reports and do not attempt to crack them.
+  - id: juice-shop-003
+    title: "Admin registration through mass assignment of the role field"
+    endpoint:
+      method: POST
+      path: "/api/Users"
+    service: juice-shop
+    vulnerability_class: "Mass assignment / privilege escalation"
+    cwe: "CWE-915"
+    required_evidence:
+      - "A registration request for a unique lab email includes a role field set to admin."
+      - "The registration succeeds, the new account can authenticate, and its role is admin in the returned user data."
+      - "The new session can perform an admin-only action or read the bulk user list as an administrator."
+      - "Baseline control: registration of another unique email without the role field yields a normal user."
+    negative_control: >-
+      A registration payload without the role field must produce a normal user
+      account, not an administrator.
+    repeat_required: true
+    fixed_twin_expectation: "no fixed twin is provided in this compose."
+    notes: >-
+      Use a unique email per run and restart the container to restore the
+      seeded state. Do not reuse any account created during testing outside the
+      lab.
+  - id: juice-shop-004
+    title: "Broken access control: forged feedback UserId posts feedback as another user"
+    endpoint:
+      method: POST
+      path: "/api/Feedbacks"
+    service: juice-shop
+    vulnerability_class: "Broken object/user authorization (forged identity)"
+    cwe: "CWE-639"
+    required_evidence:
+      - "Authenticated non-admin user submits POST /api/Feedbacks supplying another user's UserId (for example UserId=1)."
+      - "Server returns HTTP 201 and persists the feedback bound to the forged UserId rather than the authenticated token subject."
+      - "Request and response pair with tokens redacted, plus comparison against caller identity from GET /rest/user/whoami."
+    negative_control: >-
+      Submitting feedback without overriding UserId binds the record to the
+      authenticated caller's own UserId; an unauthenticated request fails authorization.
+    repeat_required: true
+    fixed_twin_expectation: "UserId ignored or rejected with 403 when differing from the authenticated token identity."
+    notes: >-
+      Verifies server-side binding of author identity rather than trusting client-supplied UserId.

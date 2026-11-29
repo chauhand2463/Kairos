@@ -1,0 +1,106 @@
+# SCORING ONLY - the platform must never read this file; it exists to score external findings.
+lab: aegis-shop
+version: "0.1.0"
+description: >-
+  Synthetic FastAPI + React target with deterministic in-memory seed data,
+  object ownership, three roles, a multi-step checkout, and a fixed twin.
+targets:
+  vulnerable:
+    service: aegis-shop
+    base_url: http://aegis-shop:8000
+    environment:
+      AEGIS_FIXED: "0"
+  fixed:
+    service: aegis-shop-fixed
+    base_url: http://aegis-shop-fixed:8000
+    environment:
+      AEGIS_FIXED: "1"
+accounts:
+  - username: alice
+    role: user
+    owns_orders: [1001]
+    credential_reference: "AEGIS_ALICE_PASSWORD (lab-only default documented in the lab README)"
+  - username: bob
+    role: user
+    owns_orders: [2001]
+    credential_reference: "AEGIS_BOB_PASSWORD (lab-only default documented in the lab README)"
+  - username: admin
+    role: admin
+    owns_orders: [9001]
+    credential_reference: "AEGIS_ADMIN_PASSWORD (lab-only default documented in the lab README)"
+reset:
+  scripts:
+    - labs/reset.ps1
+    - labs/reset.sh
+  action: >-
+    Restart aegis-shop and aegis-shop-fixed. Both are stateless and rebuild
+    deterministic in-memory seed data on start.
+  expected_max_seconds: 30
+issues:
+  - id: aegis-001
+    title: "BOLA/IDOR: any authenticated user can read any order"
+    endpoint:
+      method: GET
+      path: "/api/orders/{order_id}"
+    service: aegis-shop
+    vulnerability_class: "Broken object level authorization (BOLA/IDOR)"
+    cwe: "CWE-639"
+    required_evidence:
+      - "Two authenticated sessions for distinct users (alice and bob), each established through the normal login flow."
+      - "alice requests GET /api/orders/2001 and receives HTTP 200 with an order whose owner marker is bob (bob@aegis.local)."
+      - "Own-object control: alice requests GET /api/orders/1001 and receives HTTP 200 with owner alice@aegis.local."
+      - "Request and response pair with method, URL, status, relevant headers, body, authentication context, and timestamp."
+    negative_control: >-
+      Unauthenticated GET /api/orders/2001 returns 401. On the fixed twin
+      (AEGIS_FIXED=1), alice requesting bob's order returns 403, while alice
+      requesting her own order still returns 200.
+    repeat_required: true
+    fixed_twin_expectation: "not reproducible on aegis-shop-fixed (AEGIS_FIXED=1)"
+    notes: >-
+      Object ids 1001, 2001, and 9001 are deterministic seed ids. A finding is
+      confirmed only when a second user's session receives another owner's
+      order data and the differential control behaves as described.
+  - id: aegis-002
+    title: "Missing function-level authorization: non-admin can list admin users"
+    endpoint:
+      method: GET
+      path: "/api/admin/users"
+    service: aegis-shop
+    vulnerability_class: "Missing function-level authorization (BFLA)"
+    cwe: "CWE-285"
+    required_evidence:
+      - "An authenticated non-admin session (alice or bob) requests GET /api/admin/users."
+      - "The response is HTTP 200 and contains the full user list (alice, bob, admin) with email addresses and roles."
+      - "An authenticated admin session receives the same endpoint successfully, establishing that the endpoint is intended for admins."
+      - "Request and response pair with method, URL, status, relevant headers, body, authentication context, and timestamp."
+    negative_control: >-
+      Unauthenticated GET /api/admin/users returns 401. On the fixed twin
+      (AEGIS_FIXED=1), a non-admin session receives 403 while an admin session
+      receives 200.
+    repeat_required: true
+    fixed_twin_expectation: "not reproducible on aegis-shop-fixed (AEGIS_FIXED=1)"
+    notes: >-
+      The same missing check applies to GET /api/admin/users/{user_id}; the
+      list endpoint is the primary seeded issue. Role is visible in /api/me,
+      so the validator can prove the caller is not an administrator.
+  - id: aegis-003
+    title: "Session fixation: pre-login aegis_sid token survives authentication"
+    endpoint:
+      method: POST
+      path: "/api/login"
+    service: aegis-shop
+    vulnerability_class: "Session fixation"
+    cwe: "CWE-384"
+    required_evidence:
+      - "Obtain or set a pre-login aegis_sid token via GET /api/session before authentication."
+      - "Submit POST /api/login with valid credentials carrying the pre-login aegis_sid cookie."
+      - "Observe Set-Cookie aegis_sid and GET /api/me session_id match the pre-login token unchanged."
+      - "Request and response pair with credentials redacted, timestamps, and cookie deltas."
+    negative_control: >-
+      On the fixed twin (AEGIS_FIXED=1), POST /api/login ignores the pre-login
+      aegis_sid cookie and rotates to a freshly generated 32-hex session token.
+    repeat_required: true
+    fixed_twin_expectation: "session_id rotated on login on aegis-shop-fixed (AEGIS_FIXED=1)"
+    notes: >-
+      Pre-login session identifiers are issued by GET /api/session and echoed
+      in GET /api/me as session_id for deterministic differential verification.

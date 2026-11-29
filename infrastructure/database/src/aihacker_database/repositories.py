@@ -1,0 +1,891 @@
+"""SQLAlchemy repositories for the Phase 1 application core.
+
+The repositories translate between the frozen Pydantic contracts and the
+database rows. They never perform network I/O and never resolve secrets.
+All state changes that must be visible to the event stream are made through
+``UnitOfWork`` so the caller can append the outbox row in the same
+transaction.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from evidence.audit import build_audit_event, verify_audit_chain
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from aihacker_database import models
+from contracts.action import ActionIntent
+from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
+from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.enums import (
+    AssessmentState,
+    ErrorCode,
+    EvidenceType,
+    ExecutionStatus,
+    RiskLevel,
+    TaskStatus,
+)
+from contracts.evidence import Evidence
+from contracts.execution import ExecutionResult
+from contracts.task import Task
+
+_UNSET: Any = object()
+
+
+class RecordNotFound(LookupError):
+    """Raised when an identifier does not exist."""
+
+
+class InvalidTransition(RuntimeError):
+    """Raised when a state transition is not allowed from the current state."""
+
+
+@dataclass(frozen=True, slots=True)
+class AssessmentRow:
+    """An assessment plus Phase 1 workflow fields not present in the contract."""
+
+    assessment: Assessment
+    paused: bool = False
+    requests_used: int = 0
+    preflight: dict[str, Any] | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+def _assessment_contract(row: models.Assessment) -> Assessment:
+    return Assessment(
+        assessment_id=row.assessment_id,
+        name=row.name,
+        state=AssessmentState(row.state),
+        engagement_id=row.engagement_id,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        terminal_reason=row.terminal_reason,
+    )
+
+
+def _assessment_row(row: models.Assessment) -> AssessmentRow:
+    return AssessmentRow(
+        assessment=_assessment_contract(row),
+        paused=row.paused,
+        requests_used=row.requests_used,
+        preflight=row.preflight,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
+def _scope_contract(row: models.ScopeEntry) -> ScopeEntry:
+    return ScopeEntry(
+        scope_id=row.scope_id,
+        assessment_id=row.assessment_id,
+        origin=row.origin,
+        path=row.path,
+        methods=list(row.methods),
+        excluded=row.excluded,
+        notes=row.notes,
+    )
+
+
+def _profile_contract(row: models.AuthProfile) -> AuthProfile:
+    return AuthProfile(
+        profile_id=row.profile_id,
+        assessment_id=row.assessment_id,
+        name=row.name,
+        role=row.role,
+        login_type=row.login_type,
+        username_secret_ref=row.username_secret_ref,
+        password_secret_ref=row.password_secret_ref,
+        login_url=row.login_url,
+        session_probe_path=row.session_probe_path,
+    )
+
+
+def _task_contract(row: models.Task) -> Task:
+    return Task(
+        task_id=row.task_id,
+        assessment_id=row.assessment_id,
+        status=TaskStatus(row.status),
+        objective=row.objective,
+        skill_ref=row.skill_ref,
+        auth_profile_id=row.auth_profile_id,
+        risk_level=RiskLevel(row.risk_level),
+        dependencies=list(row.dependencies),
+        max_iterations=row.max_iterations,
+        max_runtime_seconds=row.max_runtime_seconds,
+        expected_evidence=[EvidenceType(value) for value in row.expected_evidence],
+        error_code=ErrorCode(row.error_code) if row.error_code else None,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _execution_contract(row: models.Execution) -> ExecutionResult:
+    return ExecutionResult(
+        execution_id=row.execution_id,
+        action_id=row.action_id,
+        assessment_id=row.assessment_id,
+        task_id=row.task_id,
+        status=ExecutionStatus(row.status),
+        error_code=ErrorCode(row.error_code) if row.error_code else None,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        http_status=row.http_status,
+        request_ref=row.request_ref,
+        response_ref=row.response_ref,
+        evidence_refs=list(row.evidence_refs),
+        worker_id=row.worker_id,
+        metadata=dict(row.execution_metadata),
+    )
+
+
+def _evidence_contract(row: models.EvidenceRecord) -> Evidence:
+    return Evidence.model_validate(
+        {
+            "evidence_id": row.evidence_id,
+            "assessment_id": row.assessment_id,
+            "task_id": row.task_id,
+            "type": row.evidence_type,
+            "target": row.target,
+            "context": row.context,
+            "artifacts": row.artifacts,
+            "integrity": row.integrity,
+            "observed_at": row.observed_at,
+            "redacted_ref": row.redacted_ref,
+        }
+    )
+
+
+class AssessmentRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, assessment: Assessment, rules: EngagementRules) -> AssessmentRow:
+        row = models.Assessment(
+            assessment_id=assessment.assessment_id,
+            name=assessment.name,
+            state=assessment.state.value,
+            engagement_id=assessment.engagement_id,
+            created_at=assessment.created_at,
+            updated_at=assessment.updated_at,
+            terminal_reason=assessment.terminal_reason,
+            rules=rules.model_dump(mode="json"),
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _assessment_row(row)
+
+    def get(self, assessment_id: str) -> AssessmentRow | None:
+        row = self._session.get(models.Assessment, assessment_id)
+        return None if row is None else _assessment_row(row)
+
+    def get_for_update(self, assessment_id: str) -> AssessmentRow | None:
+        row = self._session.execute(
+            select(models.Assessment)
+            .where(models.Assessment.assessment_id == assessment_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        return None if row is None else _assessment_row(row)
+
+    def list(self, *, limit: int = 50, offset: int = 0) -> list[AssessmentRow]:
+        rows = (
+            self._session.execute(
+                select(models.Assessment)
+                .order_by(models.Assessment.created_at.desc(), models.Assessment.assessment_id)
+                .limit(limit)
+                .offset(offset)
+            )
+            .scalars()
+            .all()
+        )
+        return [_assessment_row(row) for row in rows]
+
+    def count(self) -> int:
+        return int(self._session.scalar(select(func.count()).select_from(models.Assessment)) or 0)
+
+    def count_by_state(self, state: AssessmentState) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.Assessment)
+                .where(models.Assessment.state == state.value)
+            )
+            or 0
+        )
+
+    def get_rules(self, assessment_id: str) -> EngagementRules | None:
+        row = self._session.get(models.Assessment, assessment_id)
+        if row is None or row.rules is None:
+            return None
+        return EngagementRules.model_validate(row.rules)
+
+    def transition(
+        self,
+        assessment_id: str,
+        *,
+        expected: Sequence[AssessmentState],
+        new_state: AssessmentState,
+        terminal_reason: str | None = None,
+        paused: bool | None = None,
+        started_at: datetime | object | None = _UNSET,
+        finished_at: datetime | object | None = _UNSET,
+    ) -> AssessmentRow:
+        values: dict[str, Any] = {
+            "state": new_state.value,
+            "updated_at": datetime.now(UTC),
+            "terminal_reason": terminal_reason,
+        }
+        if paused is not None:
+            values["paused"] = paused
+        if started_at is not _UNSET:
+            values["started_at"] = started_at
+        if finished_at is not _UNSET:
+            values["finished_at"] = finished_at
+        result = self._session.execute(
+            update(models.Assessment)
+            .where(
+                models.Assessment.assessment_id == assessment_id,
+                models.Assessment.state.in_([state.value for state in expected]),
+            )
+            .values(**values)
+            .returning(models.Assessment)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise InvalidTransition(
+                f"assessment {assessment_id!r} is not in one of "
+                f"{[state.value for state in expected]}"
+            )
+        return _assessment_row(row)
+
+    def set_paused(self, assessment_id: str, paused: bool) -> AssessmentRow:
+        result = self._session.execute(
+            update(models.Assessment)
+            .where(models.Assessment.assessment_id == assessment_id)
+            .values(paused=paused, updated_at=datetime.now(UTC))
+            .returning(models.Assessment)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
+        return _assessment_row(row)
+
+    def set_preflight(self, assessment_id: str, report: dict[str, Any]) -> None:
+        result = self._session.execute(
+            update(models.Assessment)
+            .where(models.Assessment.assessment_id == assessment_id)
+            .values(preflight=report, updated_at=datetime.now(UTC))
+            .returning(models.Assessment.assessment_id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
+
+    def increment_requests(self, assessment_id: str, *, max_total: int) -> int | None:
+        """Atomically consume one request slot; ``None`` means the budget is exhausted."""
+
+        result = self._session.execute(
+            update(models.Assessment)
+            .where(
+                models.Assessment.assessment_id == assessment_id,
+                models.Assessment.requests_used < max_total,
+            )
+            .values(requests_used=models.Assessment.requests_used + 1)
+            .returning(models.Assessment.requests_used)
+        )
+        return result.scalar_one_or_none()
+
+
+class ScopeRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def replace(self, assessment_id: str, entries: Sequence[ScopeEntry]) -> list[ScopeEntry]:
+        self._session.execute(
+            delete(models.ScopeEntry).where(models.ScopeEntry.assessment_id == assessment_id)
+        )
+        rows = [
+            models.ScopeEntry(
+                scope_id=entry.scope_id,
+                assessment_id=assessment_id,
+                origin=entry.origin,
+                path=entry.path,
+                methods=list(entry.methods),
+                excluded=entry.excluded,
+                notes=entry.notes,
+            )
+            for entry in entries
+        ]
+        self._session.add_all(rows)
+        self._session.flush()
+        return [_scope_contract(row) for row in rows]
+
+    def list(self, assessment_id: str) -> list[ScopeEntry]:
+        rows = (
+            self._session.execute(
+                select(models.ScopeEntry)
+                .where(models.ScopeEntry.assessment_id == assessment_id)
+                .order_by(models.ScopeEntry.origin, models.ScopeEntry.path)
+            )
+            .scalars()
+            .all()
+        )
+        return [_scope_contract(row) for row in rows]
+
+
+class AuthProfileRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, profile: AuthProfile) -> AuthProfile:
+        row = models.AuthProfile(
+            profile_id=profile.profile_id,
+            assessment_id=profile.assessment_id,
+            name=profile.name,
+            role=profile.role,
+            login_type=profile.login_type.value,
+            username_secret_ref=profile.username_secret_ref,
+            password_secret_ref=profile.password_secret_ref,
+            login_url=profile.login_url,
+            session_probe_path=profile.session_probe_path,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _profile_contract(row)
+
+    def get(self, profile_id: str) -> AuthProfile | None:
+        row = self._session.get(models.AuthProfile, profile_id)
+        return None if row is None else _profile_contract(row)
+
+    def list(self, assessment_id: str) -> list[AuthProfile]:
+        rows = (
+            self._session.execute(
+                select(models.AuthProfile)
+                .where(models.AuthProfile.assessment_id == assessment_id)
+                .order_by(models.AuthProfile.created_at, models.AuthProfile.profile_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_profile_contract(row) for row in rows]
+
+
+class TaskRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, task: Task) -> Task:
+        row = models.Task(
+            task_id=task.task_id,
+            assessment_id=task.assessment_id,
+            status=task.status.value,
+            objective=task.objective,
+            skill_ref=task.skill_ref,
+            auth_profile_id=task.auth_profile_id,
+            risk_level=task.risk_level.value,
+            dependencies=list(task.dependencies),
+            max_iterations=task.max_iterations,
+            max_runtime_seconds=task.max_runtime_seconds,
+            expected_evidence=[value.value for value in task.expected_evidence],
+            error_code=task.error_code.value if task.error_code else None,
+            created_at=task.created_at,
+            updated_at=task.updated_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _task_contract(row)
+
+    def get(self, task_id: str) -> Task | None:
+        row = self._session.get(models.Task, task_id)
+        return None if row is None else _task_contract(row)
+
+    def list(self, assessment_id: str) -> list[Task]:
+        rows = (
+            self._session.execute(
+                select(models.Task)
+                .where(models.Task.assessment_id == assessment_id)
+                .order_by(models.Task.created_at, models.Task.task_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_task_contract(row) for row in rows]
+
+    def update_status(
+        self,
+        task_id: str,
+        status: TaskStatus,
+        *,
+        error_code: ErrorCode | None = None,
+    ) -> Task:
+        result = self._session.execute(
+            update(models.Task)
+            .where(models.Task.task_id == task_id)
+            .values(
+                status=status.value,
+                error_code=error_code.value if error_code else None,
+                updated_at=datetime.now(UTC),
+            )
+            .returning(models.Task)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise RecordNotFound(f"task {task_id!r} does not exist")
+        return _task_contract(row)
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.Task)
+                .where(models.Task.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+
+class ExecutionRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, result: ExecutionResult) -> ExecutionResult:
+        row = models.Execution(
+            execution_id=result.execution_id,
+            action_id=result.action_id,
+            assessment_id=result.assessment_id,
+            task_id=result.task_id,
+            status=result.status.value,
+            error_code=result.error_code.value if result.error_code else None,
+            started_at=result.started_at,
+            finished_at=result.finished_at,
+            http_status=result.http_status,
+            request_ref=result.request_ref,
+            response_ref=result.response_ref,
+            evidence_refs=list(result.evidence_refs),
+            worker_id=result.worker_id,
+            execution_metadata=dict(result.metadata),
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _execution_contract(row)
+
+    def list(self, assessment_id: str) -> list[ExecutionResult]:
+        rows = (
+            self._session.execute(
+                select(models.Execution)
+                .where(models.Execution.assessment_id == assessment_id)
+                .order_by(models.Execution.started_at, models.Execution.execution_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_execution_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.Execution)
+                .where(models.Execution.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+
+class EvidenceRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, evidence: Evidence) -> Evidence:
+        row = models.EvidenceRecord(
+            evidence_id=evidence.evidence_id,
+            assessment_id=evidence.assessment_id,
+            task_id=evidence.task_id,
+            evidence_type=evidence.type.value,
+            target=evidence.target.model_dump(mode="json"),
+            context=evidence.context.model_dump(mode="json"),
+            artifacts=evidence.artifacts.model_dump(mode="json"),
+            integrity=evidence.integrity.model_dump(mode="json"),
+            observed_at=evidence.observed_at,
+            redacted_ref=evidence.redacted_ref,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _evidence_contract(row)
+
+    def get(self, evidence_id: str) -> Evidence | None:
+        row = self._session.get(models.EvidenceRecord, evidence_id)
+        return None if row is None else _evidence_contract(row)
+
+    def list(self, assessment_id: str) -> list[Evidence]:
+        rows = (
+            self._session.execute(
+                select(models.EvidenceRecord)
+                .where(models.EvidenceRecord.assessment_id == assessment_id)
+                .order_by(models.EvidenceRecord.observed_at, models.EvidenceRecord.evidence_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_evidence_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.EvidenceRecord)
+                .where(models.EvidenceRecord.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+
+class AuditRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def append(
+        self,
+        *,
+        event_type: str,
+        actor: str,
+        action: str,
+        timestamp: datetime,
+        assessment_id: str | None = None,
+        decision: str | None = None,
+        policy_version: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        # Serialize chain appends across every API/runner process.
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('aihacker.audit_chain'))")
+        )
+        last = (
+            self._session.execute(
+                select(models.AuditEventRecord)
+                .order_by(models.AuditEventRecord.seq.desc())
+                .limit(1)
+            )
+            .scalars()
+            .first()
+        )
+        seq = 0 if last is None else last.seq + 1
+        prev_hash = GENESIS_HASH if last is None else last.hash
+        event = build_audit_event(
+            prev_hash=prev_hash,
+            event_id=f"aud_{uuid.uuid4().hex[:24]}",
+            assessment_id=assessment_id,
+            event_type=event_type,
+            actor=actor,
+            action=action,
+            decision=decision,
+            policy_version=policy_version,
+            payload=payload or {},
+            timestamp=timestamp,
+        )
+        self._session.add(
+            models.AuditEventRecord(
+                event_id=event.event_id,
+                seq=seq,
+                assessment_id=event.assessment_id,
+                event_type=event.event_type,
+                actor=event.actor,
+                action=event.action,
+                decision=event.decision,
+                policy_version=event.policy_version,
+                payload=dict(event.payload),
+                timestamp=event.timestamp,
+                prev_hash=event.prev_hash,
+                hash=event.hash,
+            )
+        )
+        self._session.flush()
+        return event
+
+    def list(
+        self,
+        *,
+        assessment_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[AuditEvent]:
+        statement = select(models.AuditEventRecord).order_by(models.AuditEventRecord.seq)
+        if assessment_id is not None:
+            statement = statement.where(models.AuditEventRecord.assessment_id == assessment_id)
+        rows = self._session.execute(statement.limit(limit).offset(offset)).scalars().all()
+        return [
+            AuditEvent(
+                event_id=row.event_id,
+                assessment_id=row.assessment_id,
+                event_type=row.event_type,
+                actor=row.actor,
+                action=row.action,
+                decision=row.decision,
+                policy_version=row.policy_version,
+                payload=dict(row.payload),
+                timestamp=row.timestamp,
+                prev_hash=row.prev_hash,
+                hash=row.hash,
+            )
+            for row in rows
+        ]
+
+    def count(self, *, assessment_id: str | None = None) -> int:
+        statement = select(func.count()).select_from(models.AuditEventRecord)
+        if assessment_id is not None:
+            statement = statement.where(models.AuditEventRecord.assessment_id == assessment_id)
+        return int(self._session.scalar(statement) or 0)
+
+    def verify(self) -> tuple[bool, int, str | None, str | None]:
+        rows = (
+            self._session.execute(
+                select(models.AuditEventRecord).order_by(models.AuditEventRecord.seq)
+            )
+            .scalars()
+            .all()
+        )
+        events = [
+            AuditEvent(
+                event_id=row.event_id,
+                assessment_id=row.assessment_id,
+                event_type=row.event_type,
+                actor=row.actor,
+                action=row.action,
+                decision=row.decision,
+                policy_version=row.policy_version,
+                payload=dict(row.payload),
+                timestamp=row.timestamp,
+                prev_hash=row.prev_hash,
+                hash=row.hash,
+            )
+            for row in rows
+        ]
+        valid, broken_event_id, reason = verify_audit_chain(events)
+        return valid, len(events), broken_event_id, reason
+
+
+class OutboxRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def append(
+        self,
+        *,
+        assessment_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        created_at: datetime,
+    ) -> dict[str, Any]:
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"aihacker.outbox:{assessment_id}"},
+        )
+        max_seq = self._session.scalar(
+            select(func.coalesce(func.max(models.OutboxEvent.seq), 0)).where(
+                models.OutboxEvent.assessment_id == assessment_id
+            )
+        )
+        seq = int(max_seq or 0) + 1
+        event_id = f"evt_{uuid.uuid4().hex[:24]}"
+        row = models.OutboxEvent(
+            event_id=event_id,
+            assessment_id=assessment_id,
+            seq=seq,
+            type=event_type,
+            payload=payload,
+            created_at=created_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return {
+            "event_id": event_id,
+            "assessment_id": assessment_id,
+            "seq": seq,
+            "event_type": event_type,
+            "payload": payload,
+            "created_at": created_at,
+        }
+
+    def list_since(
+        self, assessment_id: str, *, since_seq: int = 0, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        rows = (
+            self._session.execute(
+                select(models.OutboxEvent)
+                .where(
+                    models.OutboxEvent.assessment_id == assessment_id,
+                    models.OutboxEvent.seq > since_seq,
+                )
+                .order_by(models.OutboxEvent.seq)
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        return [self._message(row) for row in rows]
+
+    def pending(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        rows = (
+            self._session.execute(
+                select(models.OutboxEvent)
+                .where(models.OutboxEvent.published_at.is_(None))
+                .order_by(models.OutboxEvent.created_at, models.OutboxEvent.seq)
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        return [self._message(row) for row in rows]
+
+    def mark_published(self, event_ids: Sequence[str], *, published_at: datetime) -> None:
+        if not event_ids:
+            return
+        self._session.execute(
+            update(models.OutboxEvent)
+            .where(models.OutboxEvent.event_id.in_(event_ids))
+            .values(published_at=published_at)
+        )
+
+    def max_seq(self, assessment_id: str) -> int:
+        value = self._session.scalar(
+            select(func.coalesce(func.max(models.OutboxEvent.seq), 0)).where(
+                models.OutboxEvent.assessment_id == assessment_id
+            )
+        )
+        return int(value or 0)
+
+    @staticmethod
+    def _message(row: models.OutboxEvent) -> dict[str, Any]:
+        return {
+            "event_id": row.event_id,
+            "assessment_id": row.assessment_id,
+            "seq": row.seq,
+            "event_type": row.type,
+            "payload": dict(row.payload),
+            "created_at": row.created_at,
+        }
+
+
+class ObjectRepository:
+    """Discovered object identifiers and the auth profile that observed them."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        object_type: str,
+        object_value: str,
+        owning_profile: str | None,
+        evidence_ref: str | None = None,
+    ) -> str:
+        existing = self._session.scalar(
+            select(models.DiscoveredObject).where(
+                models.DiscoveredObject.assessment_id == assessment_id,
+                models.DiscoveredObject.object_type == object_type,
+                models.DiscoveredObject.object_value == object_value,
+                models.DiscoveredObject.owning_profile == owning_profile,
+            )
+        )
+        if existing is not None:
+            if evidence_ref is not None:
+                existing.evidence_ref = evidence_ref
+            self._session.flush()
+            return existing.object_id
+        object_id = f"obj_{uuid.uuid4().hex[:24]}"
+        self._session.add(
+            models.DiscoveredObject(
+                object_id=object_id,
+                assessment_id=assessment_id,
+                object_type=object_type,
+                object_value=object_value,
+                owning_profile=owning_profile,
+                evidence_ref=evidence_ref,
+            )
+        )
+        self._session.flush()
+        return object_id
+
+
+class UnitOfWork:
+    """One transaction with every repository the Phase 1 core needs."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.assessments = AssessmentRepository(session)
+        self.scope = ScopeRepository(session)
+        self.auth_profiles = AuthProfileRepository(session)
+        self.tasks = TaskRepository(session)
+        self.executions = ExecutionRepository(session)
+        self.evidence = EvidenceRepository(session)
+        self.audit = AuditRepository(session)
+        self.outbox = OutboxRepository(session)
+        self.objects = ObjectRepository(session)
+
+    def commit(self) -> None:
+        self.session.commit()
+
+    def rollback(self) -> None:
+        self.session.rollback()
+
+    def __enter__(self) -> UnitOfWork:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        if exc_type is None:
+            self.commit()
+        else:
+            self.rollback()
+
+
+class UnitOfWorkFactory:
+    """Callable factory used by the API and the workflow runner."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    @contextmanager
+    def __call__(self) -> Iterator[UnitOfWork]:
+        session = self._session_factory()
+        unit = UnitOfWork(session)
+        try:
+            yield unit
+            unit.commit()
+        except Exception:
+            unit.rollback()
+            raise
+        finally:
+            session.close()
+
+
+def record_intent(unit: UnitOfWork, intent: ActionIntent, *, now: datetime) -> None:
+    """Persist an ActionIntent row before it is sent to a worker."""
+
+    unit.session.add(
+        models.ActionIntent(
+            action_id=intent.action_id,
+            assessment_id=intent.assessment_id,
+            task_id=intent.task_id,
+            action_type=intent.action_type.value,
+            origin=intent.target.origin,
+            path=intent.target.path,
+            method=intent.target.method,
+            auth_profile=intent.auth_profile,
+            skill_ref=intent.skill_ref,
+            risk_level=intent.risk_level.value,
+            purpose=intent.purpose,
+            expected_evidence=list(intent.expected_evidence),
+            max_attempts=intent.max_attempts,
+            timeout_seconds=intent.timeout_seconds,
+            scope_reference=intent.scope_reference,
+        )
+    )
+    unit.session.flush()

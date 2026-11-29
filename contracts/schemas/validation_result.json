@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "ConfidenceStatus": {
+      "enum": [
+        "CONFIRMED",
+        "PROBABLE",
+        "SUSPECTED",
+        "INCONCLUSIVE"
+      ],
+      "title": "ConfidenceStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "candidate_id": {
+      "title": "Candidate Id",
+      "type": "string"
+    },
+    "checks": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "minProperties": 1,
+      "title": "Checks",
+      "type": "object"
+    },
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "markers_matched": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Markers Matched",
+      "type": "array"
+    },
+    "reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "validator": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Validator",
+      "type": "string"
+    },
+    "verdict": {
+      "$ref": "#/$defs/ConfidenceStatus"
+    }
+  },
+  "required": [
+    "candidate_id",
+    "validator",
+    "checks",
+    "verdict"
+  ],
+  "title": "ValidationResult",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

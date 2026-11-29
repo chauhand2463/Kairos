@@ -1,0 +1,122 @@
+{
+  "compatibility": {
+    "minimum_framework_version": "0.1.0",
+    "schema_version": "1.0"
+  },
+  "metadata": {
+    "author": "team-a",
+    "category": "AUTHORIZATION",
+    "name": "Object-level authorization testing",
+    "schema_version": "1.0",
+    "skill_id": "web.authz.object-access",
+    "status": "APPROVED",
+    "version": "1.0.0"
+  },
+  "provenance": {
+    "contributor_team": "team-a",
+    "notes": null,
+    "original_sources": [
+      {
+        "claim_ids": [],
+        "license_spdx": "CC-BY-SA-4.0",
+        "retrieved_at": null,
+        "schema_version": "1.0",
+        "source_id": "owasp_wstg",
+        "source_type": "STANDARD",
+        "trust_tier": 1,
+        "uri": "https://owasp.org/www-project-web-security-testing-guide/"
+      }
+    ],
+    "schema_version": "1.0"
+  },
+  "quality": {
+    "lab_run_ids": [
+      "lab_run_001"
+    ],
+    "regression_run_ids": [],
+    "reliability_score": 0.9,
+    "schema_version": "1.0",
+    "target_verification_ids": [],
+    "verification_level": "lab_verified"
+  },
+  "requirements": {
+    "accounts": {
+      "minimum": 2,
+      "roles": [
+        "owner",
+        "second_user"
+      ],
+      "schema_version": "1.0"
+    },
+    "capabilities": [
+      "authenticated_session",
+      "evidence_capture"
+    ],
+    "schema_version": "1.0",
+    "tools": [
+      "http_client",
+      "browser"
+    ]
+  },
+  "risk": {
+    "active_testing": true,
+    "approval_required": false,
+    "destructive_actions": false,
+    "level": "CONTROLLED",
+    "schema_version": "1.0"
+  },
+  "schema_version": "1.0",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "team-a-key-1",
+    "schema_version": "1.0",
+    "value": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+  },
+  "target_match": {
+    "application_types": [
+      "WEB",
+      "API"
+    ],
+    "required_features": [
+      "authenticated_access"
+    ],
+    "schema_version": "1.0"
+  },
+  "validation": {
+    "confirmation_rule": "Confirm only when an unauthorized account demonstrates an access violation on an explicitly controlled test object.",
+    "negative_controls_required": true,
+    "repeat_required": true,
+    "required_evidence": [
+      "request_response_pair",
+      "ownership_context",
+      "access_differential"
+    ],
+    "schema_version": "1.0"
+  },
+  "workflow": {
+    "max_iterations": 8,
+    "max_runtime_seconds": 300,
+    "procedure": "SKILL.md",
+    "schema_version": "1.0",
+    "steps": [
+      {
+        "op": "OBSERVE",
+        "parameters": {},
+        "schema_version": "1.0",
+        "step_id": "observe_owner_request"
+      },
+      {
+        "op": "REPLAY_AS",
+        "parameters": {},
+        "schema_version": "1.0",
+        "step_id": "replay_as_second_user"
+      },
+      {
+        "op": "COMPARE",
+        "parameters": {},
+        "schema_version": "1.0",
+        "step_id": "compare_responses"
+      }
+    ]
+  }
+}

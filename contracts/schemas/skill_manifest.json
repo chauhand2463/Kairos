@@ -1,0 +1,701 @@
+{
+  "$defs": {
+    "ApplicationType": {
+      "enum": [
+        "WEB",
+        "API",
+        "SPA"
+      ],
+      "title": "ApplicationType",
+      "type": "string"
+    },
+    "RiskLevel": {
+      "enum": [
+        "PASSIVE",
+        "LOW",
+        "CONTROLLED",
+        "STATE_CHANGING"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "SkillAccounts": {
+      "additionalProperties": false,
+      "properties": {
+        "minimum": {
+          "default": 0,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Minimum",
+          "type": "integer"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "title": "SkillAccounts",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillCategory": {
+      "enum": [
+        "AUTHORIZATION",
+        "AUTHENTICATION",
+        "SESSION",
+        "INJECTION",
+        "CLIENT_SIDE",
+        "CONFIGURATION",
+        "INFORMATION_DISCLOSURE",
+        "BUSINESS_LOGIC",
+        "API",
+        "CVE",
+        "OTHER"
+      ],
+      "title": "SkillCategory",
+      "type": "string"
+    },
+    "SkillCompatibility": {
+      "additionalProperties": false,
+      "properties": {
+        "minimum_framework_version": {
+          "default": "0.1.0",
+          "title": "Minimum Framework Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "title": "SkillCompatibility",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Author",
+          "type": "string"
+        },
+        "category": {
+          "$ref": "#/$defs/SkillCategory"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "skill_id": {
+          "maxLength": 150,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SkillStatus"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill_id",
+        "name",
+        "version",
+        "category",
+        "status",
+        "author"
+      ],
+      "title": "SkillMetadata",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "contributor_team": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Contributor Team",
+          "type": "string"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        },
+        "original_sources": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "minItems": 1,
+          "title": "Original Sources",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contributor_team",
+        "original_sources"
+      ],
+      "title": "SkillProvenance",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillQuality": {
+      "additionalProperties": false,
+      "properties": {
+        "lab_run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lab Run Ids",
+          "type": "array"
+        },
+        "regression_run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Regression Run Ids",
+          "type": "array"
+        },
+        "reliability_score": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reliability Score"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target_verification_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Verification Ids",
+          "type": "array"
+        },
+        "verification_level": {
+          "$ref": "#/$defs/VerificationLevel"
+        }
+      },
+      "required": [
+        "verification_level"
+      ],
+      "title": "SkillQuality",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillRequirements": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "$ref": "#/$defs/SkillAccounts"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "title": "SkillRequirements",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillRisk": {
+      "additionalProperties": false,
+      "properties": {
+        "active_testing": {
+          "title": "Active Testing",
+          "type": "boolean"
+        },
+        "approval_required": {
+          "default": false,
+          "title": "Approval Required",
+          "type": "boolean"
+        },
+        "destructive_actions": {
+          "default": false,
+          "title": "Destructive Actions",
+          "type": "boolean"
+        },
+        "level": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "active_testing"
+      ],
+      "title": "SkillRisk",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillSignature": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "ed25519",
+          "default": "ed25519",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "key_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Key Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 2048,
+          "minLength": 32,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "value"
+      ],
+      "title": "SkillSignature",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillStatus": {
+      "enum": [
+        "DRAFT",
+        "CANDIDATE",
+        "APPROVED",
+        "STALE",
+        "DEPRECATED",
+        "REVOKED"
+      ],
+      "title": "SkillStatus",
+      "type": "string"
+    },
+    "SkillStep": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/StepOp"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "title": "Parameters",
+          "type": "object"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "step_id": {
+          "maxLength": 100,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Step Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step_id",
+        "op"
+      ],
+      "title": "SkillStep",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillValidation": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation_rule": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Confirmation Rule",
+          "type": "string"
+        },
+        "negative_controls_required": {
+          "default": true,
+          "title": "Negative Controls Required",
+          "type": "boolean"
+        },
+        "repeat_required": {
+          "default": true,
+          "title": "Repeat Required",
+          "type": "boolean"
+        },
+        "required_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Required Evidence",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "required_evidence",
+        "confirmation_rule"
+      ],
+      "title": "SkillValidation",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SkillWorkflow": {
+      "additionalProperties": false,
+      "properties": {
+        "max_iterations": {
+          "default": 8,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "max_runtime_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Max Runtime Seconds",
+          "type": "integer"
+        },
+        "procedure": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Procedure",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/SkillStep"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "procedure",
+        "steps"
+      ],
+      "title": "SkillWorkflow",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Claim Ids",
+          "type": "array"
+        },
+        "license_spdx": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "License Spdx",
+          "type": "string"
+        },
+        "retrieved_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retrieved At"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "source_type": {
+          "$ref": "#/$defs/SourceType"
+        },
+        "trust_tier": {
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Trust Tier",
+          "type": "integer"
+        },
+        "uri": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_type",
+        "uri",
+        "license_spdx",
+        "trust_tier"
+      ],
+      "title": "SourceRef",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SourceType": {
+      "enum": [
+        "VENDOR_ADVISORY",
+        "STANDARD",
+        "RESEARCH",
+        "COMMUNITY",
+        "INTERNAL"
+      ],
+      "title": "SourceType",
+      "type": "string"
+    },
+    "StepOp": {
+      "description": "The closed skill step language. No shell, code or raw socket operations.",
+      "enum": [
+        "OBSERVE",
+        "REPLAY_AS",
+        "STRIP_CREDENTIAL",
+        "SWAP_OBJECT_ID",
+        "CHECK_HEADERS",
+        "CHECK_COOKIE_FLAGS",
+        "CHECK_TLS",
+        "PROBE_PARAM",
+        "CREATE_CANARY",
+        "COMPARE",
+        "ASSERT",
+        "REPEAT",
+        "WAIT"
+      ],
+      "title": "StepOp",
+      "type": "string"
+    },
+    "TargetMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "application_types": {
+          "items": {
+            "$ref": "#/$defs/ApplicationType"
+          },
+          "minItems": 1,
+          "title": "Application Types",
+          "type": "array"
+        },
+        "required_features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Features",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "application_types"
+      ],
+      "title": "TargetMatch",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "VerificationLevel": {
+      "enum": [
+        "documentation_only",
+        "poc_reviewed",
+        "lab_verified",
+        "regression_verified",
+        "target_verified"
+      ],
+      "title": "VerificationLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "compatibility": {
+      "$ref": "#/$defs/SkillCompatibility"
+    },
+    "metadata": {
+      "$ref": "#/$defs/SkillMetadata"
+    },
+    "provenance": {
+      "$ref": "#/$defs/SkillProvenance"
+    },
+    "quality": {
+      "$ref": "#/$defs/SkillQuality"
+    },
+    "requirements": {
+      "$ref": "#/$defs/SkillRequirements"
+    },
+    "risk": {
+      "$ref": "#/$defs/SkillRisk"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillSignature"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "target_match": {
+      "$ref": "#/$defs/TargetMatch"
+    },
+    "validation": {
+      "$ref": "#/$defs/SkillValidation"
+    },
+    "workflow": {
+      "$ref": "#/$defs/SkillWorkflow"
+    }
+  },
+  "required": [
+    "metadata",
+    "target_match",
+    "requirements",
+    "risk",
+    "workflow",
+    "validation",
+    "quality",
+    "provenance"
+  ],
+  "title": "SkillManifest",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

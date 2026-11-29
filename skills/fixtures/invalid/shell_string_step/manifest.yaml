@@ -1,0 +1,39 @@
+schema_version: "1.0"
+metadata:
+  skill_id: web.authz.shell-step
+  name: Authorization test with a shell step
+  version: 1.0.0
+  category: AUTHORIZATION
+  status: APPROVED
+  author: team-a
+target_match:
+  application_types:
+    - WEB
+requirements:
+  tools:
+    - http_client
+risk:
+  level: LOW
+  active_testing: true
+workflow:
+  procedure: SKILL.md
+  steps:
+    - curl -s https://shop.example.test:443/api/orders/ord_001
+validation:
+  required_evidence:
+    - request_response_pair
+  confirmation_rule: Confirm only with a raw request and response pair.
+quality:
+  verification_level: documentation_only
+provenance:
+  contributor_team: team-a
+  original_sources:
+    - source_id: owasp_wstg
+      source_type: STANDARD
+      uri: https://owasp.org/www-project-web-security-testing-guide/
+      license_spdx: CC-BY-SA-4.0
+      trust_tier: 1
+signature:
+  algorithm: ed25519
+  key_id: team-a-key-1
+  value: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee

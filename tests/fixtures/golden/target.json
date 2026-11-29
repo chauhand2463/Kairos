@@ -1,0 +1,6 @@
+{
+  "method": "GET",
+  "origin": "https://shop.example.test:443",
+  "path": "/api/orders/ord_001",
+  "schema_version": "1.0"
+}

@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "AgentRole": {
+      "enum": [
+        "PLANNER",
+        "RECON",
+        "RESEARCHER",
+        "TESTER",
+        "VALIDATOR",
+        "REPORTER"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agent_role": {
+      "$ref": "#/$defs/AgentRole"
+    },
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "capability_requirements": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Capability Requirements",
+      "type": "array"
+    },
+    "max_output_tokens": {
+      "default": 4096,
+      "maximum": 200000,
+      "minimum": 1,
+      "title": "Max Output Tokens",
+      "type": "integer"
+    },
+    "metadata": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Metadata",
+      "type": "object"
+    },
+    "prompt_id": {
+      "title": "Prompt Id",
+      "type": "string"
+    },
+    "prompt_version": {
+      "maxLength": 50,
+      "minLength": 1,
+      "title": "Prompt Version",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "response_schema_name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Response Schema Name",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "system_context_ref": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "System Context Ref"
+    },
+    "task_id": {
+      "title": "Task Id",
+      "type": "string"
+    },
+    "untrusted_context_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Untrusted Context Refs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "request_id",
+    "assessment_id",
+    "task_id",
+    "agent_role",
+    "prompt_id",
+    "prompt_version",
+    "capability_requirements",
+    "response_schema_name"
+  ],
+  "title": "ModelRequest",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

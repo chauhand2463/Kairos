@@ -1,0 +1,173 @@
+{
+  "enums": {
+    "ActionType": [
+      "HTTP_REQUEST",
+      "BROWSER_NAVIGATE",
+      "BROWSER_INTERACT",
+      "TOOL_RUN"
+    ],
+    "AgentRole": [
+      "PLANNER",
+      "RECON",
+      "RESEARCHER",
+      "TESTER",
+      "VALIDATOR",
+      "REPORTER"
+    ],
+    "ApplicationType": [
+      "WEB",
+      "API",
+      "SPA"
+    ],
+    "AssessmentState": [
+      "CREATED",
+      "PREFLIGHT",
+      "AUTHORIZED",
+      "DISCOVERY",
+      "AUTHENTICATION",
+      "CONTEXT_BUILD",
+      "PLANNING",
+      "EXECUTION",
+      "VALIDATION",
+      "CORRELATION",
+      "REPORTING",
+      "COMPLETED",
+      "COMPLETED_WITH_LIMITATIONS",
+      "PARTIAL_FAILURE",
+      "BLOCKED",
+      "FAILED",
+      "CANCELLED"
+    ],
+    "ConfidenceStatus": [
+      "CONFIRMED",
+      "PROBABLE",
+      "SUSPECTED",
+      "INCONCLUSIVE"
+    ],
+    "Decision": [
+      "ALLOW",
+      "DENY",
+      "NEEDS_APPROVAL"
+    ],
+    "ErrorCode": [
+      "SCOPE_VIOLATION",
+      "UNAUTHORIZED_ACTION",
+      "AUTHENTICATION_FAILURE",
+      "SESSION_EXPIRED",
+      "MODEL_TIMEOUT",
+      "MODEL_INVALID_OUTPUT",
+      "MODEL_PROVIDER_FAILURE",
+      "SKILL_SCHEMA_FAILURE",
+      "SKILL_DEPENDENCY_FAILURE",
+      "WORKER_FAILURE",
+      "NETWORK_FAILURE",
+      "TARGET_UNAVAILABLE",
+      "EVIDENCE_CAPTURE_FAILURE",
+      "VALIDATION_INCONCLUSIVE",
+      "RESOURCE_LIMIT_EXCEEDED",
+      "ASSESSMENT_INTERRUPTED"
+    ],
+    "EvidenceType": [
+      "HTTP_EXCHANGE",
+      "BROWSER_TRACE",
+      "SCREENSHOT",
+      "AUTH_CONTEXT",
+      "TOOL_OUTPUT",
+      "VALIDATION_CONTROL",
+      "RESEARCH_REFERENCE",
+      "REPRODUCTION_STEPS"
+    ],
+    "ExecutionStatus": [
+      "SUCCEEDED",
+      "FAILED",
+      "BLOCKED",
+      "CANCELLED"
+    ],
+    "LoginType": [
+      "UI_FORM",
+      "API_JSON",
+      "OAUTH_REDIRECT",
+      "NONE"
+    ],
+    "ModelOutcome": [
+      "SUCCESS",
+      "TIMEOUT",
+      "INVALID_OUTPUT",
+      "PROVIDER_FAILURE",
+      "BLOCKED"
+    ],
+    "RiskLevel": [
+      "PASSIVE",
+      "LOW",
+      "CONTROLLED",
+      "STATE_CHANGING"
+    ],
+    "SeverityRating": [
+      "CRITICAL",
+      "HIGH",
+      "MEDIUM",
+      "LOW",
+      "INFO"
+    ],
+    "SkillCategory": [
+      "AUTHORIZATION",
+      "AUTHENTICATION",
+      "SESSION",
+      "INJECTION",
+      "CLIENT_SIDE",
+      "CONFIGURATION",
+      "INFORMATION_DISCLOSURE",
+      "BUSINESS_LOGIC",
+      "API",
+      "CVE",
+      "OTHER"
+    ],
+    "SkillStatus": [
+      "DRAFT",
+      "CANDIDATE",
+      "APPROVED",
+      "STALE",
+      "DEPRECATED",
+      "REVOKED"
+    ],
+    "SourceType": [
+      "VENDOR_ADVISORY",
+      "STANDARD",
+      "RESEARCH",
+      "COMMUNITY",
+      "INTERNAL"
+    ],
+    "StepOp": [
+      "OBSERVE",
+      "REPLAY_AS",
+      "STRIP_CREDENTIAL",
+      "SWAP_OBJECT_ID",
+      "CHECK_HEADERS",
+      "CHECK_COOKIE_FLAGS",
+      "CHECK_TLS",
+      "PROBE_PARAM",
+      "CREATE_CANARY",
+      "COMPARE",
+      "ASSERT",
+      "REPEAT",
+      "WAIT"
+    ],
+    "TaskStatus": [
+      "PENDING",
+      "QUEUED",
+      "RUNNING",
+      "SUCCEEDED",
+      "FAILED",
+      "BLOCKED",
+      "CANCELLED"
+    ],
+    "VerificationLevel": [
+      "documentation_only",
+      "poc_reviewed",
+      "lab_verified",
+      "regression_verified",
+      "target_verified"
+    ]
+  },
+  "x-schema-version": "1.0"
+}

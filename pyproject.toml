@@ -1,0 +1,252 @@
+[project]
+name = "ai-hacker"
+version = "0.1.0"
+description = "Evidence-driven, policy-controlled black-box security assessment platform"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+dependencies = [
+    "aihacker-contracts",
+    "aihacker-policy-engine",
+    "aihacker-evidence",
+    "aihacker-database",
+    "aihacker-tui",
+    "aihacker-agents",
+    "aihacker-workers",
+    "aihacker-skills",
+    "aihacker-api",
+    "aihacker-orchestrator",
+    "aihacker-agent-scheduler",
+    "aihacker-model-gateway",
+    "aihacker-skill-registry",
+    "aihacker-knowledge-ingestion",
+    "aihacker-cve-intelligence",
+    "aihacker-verification",
+    "aihacker-correlation",
+    "aihacker-reporting",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "hypothesis>=6.112",
+    "ruff>=0.9",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+    "pre-commit>=4.0",
+    "pip-audit>=2.7",
+    "pyyaml>=6.0",
+    "types-pyyaml>=6.0",
+    "pg8000>=1.31.6",
+]
+
+[tool.uv.workspace]
+members = [
+    "contracts",
+    "apps/tui",
+    "services/*",
+    "agents",
+    "workers",
+    "skills",
+    "infrastructure/database",
+]
+
+[tool.uv.sources]
+aihacker-contracts = { workspace = true }
+aihacker-policy-engine = { workspace = true }
+aihacker-evidence = { workspace = true }
+aihacker-database = { workspace = true }
+aihacker-tui = { workspace = true }
+aihacker-agents = { workspace = true }
+aihacker-workers = { workspace = true }
+aihacker-skills = { workspace = true }
+aihacker-api = { workspace = true }
+aihacker-orchestrator = { workspace = true }
+aihacker-agent-scheduler = { workspace = true }
+aihacker-model-gateway = { workspace = true }
+aihacker-skill-registry = { workspace = true }
+aihacker-knowledge-ingestion = { workspace = true }
+aihacker-cve-intelligence = { workspace = true }
+aihacker-verification = { workspace = true }
+aihacker-correlation = { workspace = true }
+aihacker-reporting = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = [
+    "contracts/src",
+    "apps",
+    "services",
+    "agents/src",
+    "workers/src",
+    "skills/src",
+    "infrastructure/database/src",
+    "scripts",
+    "tests",
+    "labs",
+]
+exclude = [".venv", ".git", "__pycache__", "contracts/schemas"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM", "RUF", "S", "TID", "PT"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S311", "TID251"]
+"labs/**" = ["B008", "S101", "S105", "S106", "S311", "S608", "TID251"]
+"workers/**" = ["TID251"]
+"scripts/**" = ["S101"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"urllib.request" = { msg = "Only workers open raw HTTP connections, through the scope-aware egress proxy." }
+"http.client" = { msg = "Only workers open raw HTTP connections, through the scope-aware egress proxy." }
+"http.server" = { msg = "No service in the platform may accept inbound HTTP outside the API service." }
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+exclude = ["^\\.venv/", "^labs/"]
+
+[[tool.mypy.overrides]]
+module = [
+    "contracts",
+    "contracts.*",
+    "policy_engine",
+    "policy_engine.*",
+    "evidence",
+    "evidence.*",
+]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*", "scripts.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: requires a reachable PostgreSQL instance",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["contracts", "policy_engine", "evidence", "skills", "aihacker_database"]
+
+[tool.importlinter]
+root_packages = [
+    "contracts",
+    "policy_engine",
+    "evidence",
+    "tui",
+    "agents",
+    "workers",
+    "skills",
+    "aihacker_database",
+    "api",
+    "orchestrator",
+    "agent_scheduler",
+    "model_gateway",
+    "skill_registry",
+    "knowledge_ingestion",
+    "cve_intelligence",
+    "verification",
+    "correlation",
+    "reporting",
+]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "TUI is a client of the platform, never the platform"
+type = "forbidden"
+source_modules = ["tui"]
+forbidden_modules = [
+    "api",
+    "orchestrator",
+    "policy_engine",
+    "agent_scheduler",
+    "model_gateway",
+    "skill_registry",
+    "knowledge_ingestion",
+    "cve_intelligence",
+    "evidence",
+    "verification",
+    "correlation",
+    "reporting",
+    "agents",
+    "workers",
+    "skills",
+    "aihacker_database",
+]
+
+[[tool.importlinter.contracts]]
+name = "Agents propose but never execute"
+type = "forbidden"
+source_modules = ["agents"]
+forbidden_modules = ["workers", "socket", "socketserver", "http"]
+
+[[tool.importlinter.contracts]]
+name = "Contracts sit at the bottom of the dependency graph"
+type = "forbidden"
+source_modules = ["contracts"]
+forbidden_modules = [
+    "api",
+    "orchestrator",
+    "policy_engine",
+    "agent_scheduler",
+    "model_gateway",
+    "skill_registry",
+    "knowledge_ingestion",
+    "cve_intelligence",
+    "evidence",
+    "verification",
+    "correlation",
+    "reporting",
+    "agents",
+    "workers",
+    "skills",
+    "tui",
+    "aihacker_database",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only workers open sockets or raw HTTP connections"
+type = "forbidden"
+source_modules = [
+    "contracts",
+    "policy_engine",
+    "evidence",
+    "tui",
+    "agents",
+    "skills",
+    "aihacker_database",
+    "api",
+    "orchestrator",
+    "agent_scheduler",
+    "model_gateway",
+    "skill_registry",
+    "knowledge_ingestion",
+    "cve_intelligence",
+    "verification",
+    "correlation",
+    "reporting",
+]
+forbidden_modules = ["socket", "socketserver", "http"]

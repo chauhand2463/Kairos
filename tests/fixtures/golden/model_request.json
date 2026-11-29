@@ -1,0 +1,22 @@
+{
+  "agent_role": "TESTER",
+  "assessment_id": "asmt_001",
+  "capability_requirements": [
+    "structured_output",
+    "reasoning"
+  ],
+  "max_output_tokens": 4096,
+  "metadata": {
+    "trace_id": "trace_001"
+  },
+  "prompt_id": "authz_analysis",
+  "prompt_version": "1.0.0",
+  "request_id": "req_001",
+  "response_schema_name": "Hypothesis",
+  "schema_version": "1.0",
+  "system_context_ref": "object://prompts/authz_analysis/system.md",
+  "task_id": "task_001",
+  "untrusted_context_refs": [
+    "object://evidence/ev_001/redacted.txt"
+  ]
+}

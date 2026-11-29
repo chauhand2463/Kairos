@@ -1,0 +1,34 @@
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.6
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks secret scan (pinned container)
+        entry: uv run python scripts/run_gitleaks.py
+        language: system
+        pass_filenames: false
+      - id: mypy-trust-critical
+        name: mypy --strict (trust-critical packages)
+        entry: uv run mypy contracts/src services/policy_engine/src services/evidence/src services/orchestrator/src services/api/src workers/src apps/tui/src
+        language: system
+        pass_filenames: false
+        files: ^(contracts|services/(policy_engine|evidence|orchestrator|api)|workers|apps/tui)/.*\.py$
