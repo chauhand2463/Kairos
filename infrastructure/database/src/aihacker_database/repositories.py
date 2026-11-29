@@ -9,6 +9,7 @@ transaction.
 
 from __future__ import annotations
 
+import builtins
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from contracts.action import ActionIntent
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import GENESIS_HASH, AuditEvent
 from contracts.enums import (
+    TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
     ErrorCode,
     EvidenceType,
@@ -37,6 +39,9 @@ from contracts.execution import ExecutionResult
 from contracts.task import Task
 
 _UNSET: Any = object()
+_ACTIVE_STATES: tuple[str, ...] = tuple(
+    state.value for state in AssessmentState if state not in TERMINAL_ASSESSMENT_STATES
+)
 
 
 class RecordNotFound(LookupError):
@@ -194,7 +199,7 @@ class AssessmentRepository:
         ).scalar_one_or_none()
         return None if row is None else _assessment_row(row)
 
-    def list(self, *, limit: int = 50, offset: int = 0) -> list[AssessmentRow]:
+    def list(self, *, limit: int = 50, offset: int = 0) -> builtins.list[AssessmentRow]:
         rows = (
             self._session.execute(
                 select(models.Assessment)
@@ -219,6 +224,21 @@ class AssessmentRepository:
             )
             or 0
         )
+
+    def list_active(self, *, limit: int = 100) -> builtins.list[AssessmentRow]:
+        """Return non-terminal assessments ordered for deterministic processing."""
+
+        rows = (
+            self._session.execute(
+                select(models.Assessment)
+                .where(models.Assessment.state.in_(_ACTIVE_STATES))
+                .order_by(models.Assessment.created_at, models.Assessment.assessment_id)
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        return [_assessment_row(row) for row in rows]
 
     def get_rules(self, assessment_id: str) -> EngagementRules | None:
         row = self._session.get(models.Assessment, assessment_id)
@@ -277,6 +297,16 @@ class AssessmentRepository:
             raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
         return _assessment_row(row)
 
+    def set_rules(self, assessment_id: str, rules: EngagementRules) -> None:
+        result = self._session.execute(
+            update(models.Assessment)
+            .where(models.Assessment.assessment_id == assessment_id)
+            .values(rules=rules.model_dump(mode="json"), updated_at=datetime.now(UTC))
+            .returning(models.Assessment.assessment_id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
+
     def set_preflight(self, assessment_id: str, report: dict[str, Any]) -> None:
         result = self._session.execute(
             update(models.Assessment)
@@ -326,7 +356,7 @@ class ScopeRepository:
         self._session.flush()
         return [_scope_contract(row) for row in rows]
 
-    def list(self, assessment_id: str) -> list[ScopeEntry]:
+    def list(self, assessment_id: str) -> builtins.list[ScopeEntry]:
         rows = (
             self._session.execute(
                 select(models.ScopeEntry)
@@ -363,7 +393,7 @@ class AuthProfileRepository:
         row = self._session.get(models.AuthProfile, profile_id)
         return None if row is None else _profile_contract(row)
 
-    def list(self, assessment_id: str) -> list[AuthProfile]:
+    def list(self, assessment_id: str) -> builtins.list[AuthProfile]:
         rows = (
             self._session.execute(
                 select(models.AuthProfile)
@@ -405,7 +435,7 @@ class TaskRepository:
         row = self._session.get(models.Task, task_id)
         return None if row is None else _task_contract(row)
 
-    def list(self, assessment_id: str) -> list[Task]:
+    def list(self, assessment_id: str) -> builtins.list[Task]:
         rows = (
             self._session.execute(
                 select(models.Task)
@@ -449,6 +479,10 @@ class TaskRepository:
             or 0
         )
 
+    def get_by_task_id(self, task_id: str) -> Task | None:
+        row = self._session.scalar(select(models.Task).where(models.Task.task_id == task_id))
+        return None if row is None else _task_contract(row)
+
 
 class ExecutionRepository:
     def __init__(self, session: Session) -> None:
@@ -475,7 +509,7 @@ class ExecutionRepository:
         self._session.flush()
         return _execution_contract(row)
 
-    def list(self, assessment_id: str) -> list[ExecutionResult]:
+    def list(self, assessment_id: str) -> builtins.list[ExecutionResult]:
         rows = (
             self._session.execute(
                 select(models.Execution)
@@ -496,6 +530,12 @@ class ExecutionRepository:
             )
             or 0
         )
+
+    def get_by_action_id(self, action_id: str) -> ExecutionResult | None:
+        row = self._session.scalar(
+            select(models.Execution).where(models.Execution.action_id == action_id)
+        )
+        return None if row is None else _execution_contract(row)
 
 
 class EvidenceRepository:
@@ -523,7 +563,7 @@ class EvidenceRepository:
         row = self._session.get(models.EvidenceRecord, evidence_id)
         return None if row is None else _evidence_contract(row)
 
-    def list(self, assessment_id: str) -> list[Evidence]:
+    def list(self, assessment_id: str) -> builtins.list[Evidence]:
         rows = (
             self._session.execute(
                 select(models.EvidenceRecord)
@@ -614,7 +654,7 @@ class AuditRepository:
         assessment_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
-    ) -> list[AuditEvent]:
+    ) -> builtins.list[AuditEvent]:
         statement = select(models.AuditEventRecord).order_by(models.AuditEventRecord.seq)
         if assessment_id is not None:
             statement = statement.where(models.AuditEventRecord.assessment_id == assessment_id)

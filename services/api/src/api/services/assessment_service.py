@@ -1,0 +1,586 @@
+"""Application-core lifecycle logic. No sockets, no agents, no target access."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+from evidence.hashing import verify_integrity
+from policy_engine.evaluator import NetFacts, UsageState, evaluate
+from policy_engine.redaction import redact_bytes
+from policy_engine.secrets import EncryptedLocalSecretStore
+from policy_engine.validators import engagement_violations
+
+from aihacker_database import InvalidTransition, RecordNotFound, UnitOfWorkFactory
+from contracts.action import ActionIntent, Target
+from contracts.api_models import (
+    AssessmentDetail,
+    AssessmentListResponse,
+    AssessmentSummary,
+    AuditEventListResponse,
+    AuditVerificationResult,
+    AuthProfileDraft,
+    CancelAssessmentRequest,
+    CreateAssessmentRequest,
+    EvidenceListResponse,
+    EvidenceView,
+    LifecycleRequest,
+    OutboxMessage,
+    PreflightReport,
+    ProbeActionRequest,
+    ProbeResponse,
+    ScopeUpdateRequest,
+    TaskListResponse,
+)
+from contracts.assessment import (
+    Assessment,
+    AuthorizationGrant,
+    AuthProfile,
+    EngagementRules,
+    EngagementTarget,
+    ScopeEntry,
+)
+from contracts.enums import (
+    TERMINAL_ASSESSMENT_STATES,
+    ActionType,
+    AssessmentState,
+)
+from contracts.interfaces import ObjectStore
+
+Clock = Callable[[], datetime]
+
+
+def _object_key(ref: str) -> str:
+    prefix = "object://"
+    if not ref.startswith(prefix):
+        raise ValueError(f"not an object reference: {ref!r}")
+    return ref[len(prefix) :]
+
+
+class AssessmentService:
+    """Deterministic lifecycle transitions with audit and outbox in one transaction."""
+
+    def __init__(
+        self,
+        uow_factory: UnitOfWorkFactory,
+        secret_store: EncryptedLocalSecretStore,
+        object_store: ObjectStore,
+        *,
+        clock: Clock | None = None,
+    ) -> None:
+        self._uow_factory = uow_factory
+        self._secrets = secret_store
+        self._objects = object_store
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    # ------------------------------------------------------------------ reads
+    def list_assessments(self, *, limit: int = 50, offset: int = 0) -> AssessmentListResponse:
+        with self._uow_factory() as unit:
+            rows = unit.assessments.list(limit=limit, offset=offset)
+            items = [self._summary(unit, row) for row in rows]
+            return AssessmentListResponse(items=items, total=unit.assessments.count())
+
+    def get_detail(self, assessment_id: str) -> AssessmentDetail:
+        with self._uow_factory() as unit:
+            return self._detail(unit, assessment_id)
+
+    def list_tasks(self, assessment_id: str) -> TaskListResponse:
+        with self._uow_factory() as unit:
+            items = unit.tasks.list(assessment_id)
+            return TaskListResponse(items=items, total=len(items))
+
+    def list_events(self, assessment_id: str, *, since_seq: int = 0) -> list[OutboxMessage]:
+        with self._uow_factory() as unit:
+            return [
+                OutboxMessage.model_validate(message)
+                for message in unit.outbox.list_since(assessment_id, since_seq=since_seq)
+            ]
+
+    def list_evidence(self, assessment_id: str) -> EvidenceListResponse:
+        with self._uow_factory() as unit:
+            items = unit.evidence.list(assessment_id)
+            return EvidenceListResponse(items=items, total=len(items))
+
+    def list_audit(
+        self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0
+    ) -> AuditEventListResponse:
+        with self._uow_factory() as unit:
+            valid, _, _, _ = unit.audit.verify()
+            return AuditEventListResponse(
+                items=unit.audit.list(assessment_id=assessment_id, limit=limit, offset=offset),
+                total=unit.audit.count(assessment_id=assessment_id),
+                chain_valid=valid,
+            )
+
+    def verify_audit(self) -> AuditVerificationResult:
+        with self._uow_factory() as unit:
+            valid, total, broken_event_id, reason = unit.audit.verify()
+            return AuditVerificationResult(
+                valid=valid,
+                total_events=total,
+                verified_events=total if valid else 0,
+                broken_event_id=broken_event_id,
+                reason=reason,
+            )
+
+    def evidence_view(self, evidence_id: str) -> EvidenceView:
+        with self._uow_factory() as unit:
+            evidence = unit.evidence.get(evidence_id)
+        if evidence is None:
+            raise RecordNotFound(f"evidence {evidence_id!r} does not exist")
+
+        request_bytes = asyncio.run(self._objects.get(_object_key(evidence.artifacts.request_ref)))
+        response_bytes: bytes | None = None
+        if evidence.artifacts.response_ref is not None:
+            response_bytes = asyncio.run(
+                self._objects.get(_object_key(evidence.artifacts.response_ref))
+            )
+        verified = verify_integrity(evidence.integrity, request_bytes, response_bytes)
+        preview = ""
+        if evidence.redacted_ref is not None:
+            preview = asyncio.run(self._objects.get(_object_key(evidence.redacted_ref))).decode(
+                "utf-8", errors="replace"
+            )
+        else:
+            preview = redact_bytes(request_bytes).decode("utf-8", errors="replace")
+        return EvidenceView(
+            evidence=evidence,
+            redacted_request_preview=preview[:4000],
+            redacted_response_preview=(
+                redact_bytes(response_bytes).decode("utf-8", errors="replace")[:4000]
+                if response_bytes is not None
+                else None
+            ),
+            integrity_verified=verified,
+        )
+
+    # ---------------------------------------------------------------- writes
+    def create(self, request: CreateAssessmentRequest) -> AssessmentDetail:
+        now = self._clock()
+        suffix = uuid.uuid4().hex[:12]
+        assessment_id = f"asmt_{suffix}"
+        engagement_id = request.engagement_id or f"eng_{suffix}"
+        profile_ids = [profile.profile_id for profile in request.auth_profiles]
+        permitted = list(dict.fromkeys([*request.permitted_profiles, *profile_ids]))
+        rules = EngagementRules(
+            engagement_id=engagement_id,
+            target=EngagementTarget(
+                origins=request.target_origins,
+                allowed_paths=request.allowed_paths,
+                excluded_paths=request.excluded_paths,
+            ),
+            authorization=AuthorizationGrant(
+                approved=True,
+                approved_by=request.approved_by,
+                expires_at=request.expires_at,
+            ),
+            constraints=request.constraints,
+            allowed_action_types=list(ActionType),
+            permitted_profiles=permitted,
+            allow_wildcard_origins=request.allow_wildcard_origins,
+            allow_private_ranges=request.allow_private_ranges,
+            allowed_private_cidrs=request.allowed_private_cidrs,
+            notes=request.notes,
+        )
+        assessment = Assessment(
+            assessment_id=assessment_id,
+            name=request.name,
+            state=AssessmentState.CREATED,
+            engagement_id=engagement_id,
+            created_at=now,
+            updated_at=now,
+        )
+        with self._uow_factory() as unit:
+            unit.assessments.create(assessment, rules)
+            self._replace_scope(unit, assessment_id, rules.target, now)
+            for profile in request.auth_profiles:
+                self._create_profile(unit, assessment_id, profile, now)
+            unit.audit.append(
+                event_type="ASSESSMENT_CREATED",
+                actor="operator",
+                action="create_assessment",
+                timestamp=now,
+                assessment_id=assessment_id,
+                payload={
+                    "name": request.name,
+                    "engagement_id": engagement_id,
+                    "origins": list(request.target_origins),
+                    "expires_at": request.expires_at.isoformat(),
+                },
+            )
+            unit.outbox.append(
+                assessment_id=assessment_id,
+                event_type="ASSESSMENT_CREATED",
+                payload={
+                    "state": AssessmentState.CREATED.value,
+                    "name": request.name,
+                    "origins": list(request.target_origins),
+                },
+                created_at=now,
+            )
+            return self._detail(unit, assessment_id)
+
+    def update_scope(self, assessment_id: str, request: ScopeUpdateRequest) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state is not AssessmentState.CREATED:
+                raise InvalidTransition("scope can only be changed while CREATED")
+            rules = self._rules(unit, assessment_id)
+            violations = engagement_violations(rules, now=now)
+            if violations:
+                raise ValueError("; ".join(item.message for item in violations))
+            updated = rules.model_copy(
+                update={
+                    "target": request.target,
+                    "allow_wildcard_origins": request.allow_wildcard_origins,
+                    "allow_private_ranges": request.allow_private_ranges,
+                    "allowed_private_cidrs": list(request.allowed_private_cidrs),
+                }
+            )
+            unit.assessments.set_rules(assessment_id, updated)
+            self._replace_scope(unit, assessment_id, request.target, now)
+            unit.audit.append(
+                event_type="SCOPE_UPDATED",
+                actor="operator",
+                action="update_scope",
+                timestamp=now,
+                assessment_id=assessment_id,
+                payload={
+                    "origins": list(request.target.origins),
+                    "allowed_paths": list(request.target.allowed_paths),
+                    "excluded_paths": list(request.target.excluded_paths),
+                },
+            )
+            unit.outbox.append(
+                assessment_id=assessment_id,
+                event_type="SCOPE_UPDATED",
+                payload={"origins": list(request.target.origins)},
+                created_at=now,
+            )
+            return self._detail(unit, assessment_id)
+
+    def add_auth_profile(self, assessment_id: str, request: AuthProfileDraft) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state is not AssessmentState.CREATED:
+                raise InvalidTransition("auth profiles can only be added while CREATED")
+            rules = self._rules(unit, assessment_id)
+            self._create_profile(unit, assessment_id, request, now)
+            permitted = list(dict.fromkeys([*rules.permitted_profiles, request.profile_id]))
+            unit.assessments.set_rules(
+                assessment_id, rules.model_copy(update={"permitted_profiles": permitted})
+            )
+            unit.audit.append(
+                event_type="AUTH_PROFILE_ADDED",
+                actor="operator",
+                action="add_auth_profile",
+                timestamp=now,
+                assessment_id=assessment_id,
+                payload={"profile_id": request.profile_id, "role": request.role},
+            )
+            unit.outbox.append(
+                assessment_id=assessment_id,
+                event_type="AUTH_PROFILE_ADDED",
+                payload={"profile_id": request.profile_id, "role": request.role},
+                created_at=now,
+            )
+            return self._detail(unit, assessment_id)
+
+    def start(self, assessment_id: str) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state is not AssessmentState.CREATED:
+                raise InvalidTransition(f"cannot start assessment in {row.assessment.state.value}")
+            rules = self._rules(unit, assessment_id)
+            violations = engagement_violations(rules, now=now)
+            concrete = [origin for origin in rules.target.origins if "*" not in origin]
+            if not concrete:
+                violations_text = ["at least one explicit scheme://host:port origin is required"]
+            else:
+                violations_text = []
+            if violations:
+                violations_text.extend(item.message for item in violations)
+            if violations_text:
+                reason = "; ".join(violations_text)
+                unit.assessments.transition(
+                    assessment_id,
+                    expected=[AssessmentState.CREATED],
+                    new_state=AssessmentState.BLOCKED,
+                    terminal_reason=reason,
+                    started_at=now,
+                    finished_at=now,
+                )
+                self._record(
+                    unit,
+                    assessment_id,
+                    now,
+                    "ASSESSMENT_BLOCKED",
+                    "start_assessment",
+                    {"reason": reason},
+                )
+                return self._detail(unit, assessment_id)
+            unit.assessments.transition(
+                assessment_id,
+                expected=[AssessmentState.CREATED],
+                new_state=AssessmentState.PREFLIGHT,
+                started_at=now,
+            )
+            self._record(
+                unit,
+                assessment_id,
+                now,
+                "ASSESSMENT_STATE_CHANGED",
+                "start_assessment",
+                {"from": "CREATED", "to": "PREFLIGHT"},
+            )
+            return self._detail(unit, assessment_id)
+
+    def pause(self, assessment_id: str, request: LifecycleRequest) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
+                raise InvalidTransition("terminal assessments cannot be paused")
+            unit.assessments.set_paused(assessment_id, True)
+            self._record(
+                unit,
+                assessment_id,
+                now,
+                "ASSESSMENT_PAUSED",
+                "pause_assessment",
+                {"reason": request.reason or "operator pause"},
+            )
+            return self._detail(unit, assessment_id)
+
+    def resume(self, assessment_id: str, request: LifecycleRequest) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
+                raise InvalidTransition("terminal assessments cannot be resumed")
+            unit.assessments.set_paused(assessment_id, False)
+            self._record(
+                unit,
+                assessment_id,
+                now,
+                "ASSESSMENT_RESUMED",
+                "resume_assessment",
+                {"reason": request.reason or "operator resume"},
+            )
+            return self._detail(unit, assessment_id)
+
+    def cancel(self, assessment_id: str, request: CancelAssessmentRequest) -> AssessmentDetail:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
+                return self._detail(unit, assessment_id)
+            unit.assessments.transition(
+                assessment_id,
+                expected=[
+                    state for state in AssessmentState if state not in TERMINAL_ASSESSMENT_STATES
+                ],
+                new_state=AssessmentState.CANCELLED,
+                terminal_reason=request.reason,
+                paused=False,
+                finished_at=now,
+            )
+            self._record(
+                unit,
+                assessment_id,
+                now,
+                "ASSESSMENT_CANCELLED",
+                "cancel_assessment",
+                {"reason": request.reason, "from": row.assessment.state.value},
+            )
+            return self._detail(unit, assessment_id)
+
+    def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            rules = self._rules(unit, assessment_id)
+            intent = ActionIntent(
+                action_id=f"act_check_{uuid.uuid4().hex[:12]}",
+                assessment_id=assessment_id,
+                task_id=f"tsk_check_{assessment_id}",
+                action_type=ActionType.HTTP_REQUEST,
+                target=Target(origin=request.origin, path=request.path, method=request.method),
+                auth_profile=request.auth_profile,
+                risk_level=request.risk_level,
+                purpose=request.purpose,
+                expected_evidence=["http_exchange"],
+                timeout_seconds=15,
+            )
+            # A policy check is a dry run: it returns the proposed intent but does
+            # not persist an action row, because no execution task owns it.
+            decision = evaluate(
+                intent,
+                rules,
+                UsageState(requests_used=row.requests_used),
+                NetFacts(),
+                now,
+            )
+            unit.audit.append(
+                event_type="POLICY_DECISION",
+                actor="operator",
+                action="policy_check",
+                timestamp=now,
+                assessment_id=assessment_id,
+                decision=decision.decision.value,
+                policy_version=decision.policy_version,
+                payload={
+                    "intent_id": intent.action_id,
+                    "decision": decision.decision.value,
+                    "reasons": list(decision.reasons),
+                },
+            )
+            unit.outbox.append(
+                assessment_id=assessment_id,
+                event_type="POLICY_DECISION",
+                payload={
+                    "intent_id": intent.action_id,
+                    "decision": decision.decision.value,
+                    "reasons": list(decision.reasons),
+                },
+                created_at=now,
+            )
+            return ProbeResponse(intent=intent, decision=decision)
+
+    # ---------------------------------------------------------------- helpers
+    def _require(self, unit: Any, assessment_id: str) -> Any:
+        row = unit.assessments.get_for_update(assessment_id)
+        if row is None:
+            raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
+        return row
+
+    def _rules(self, unit: Any, assessment_id: str) -> EngagementRules:
+        rules = unit.assessments.get_rules(assessment_id)
+        if rules is None:
+            raise ValueError(f"assessment {assessment_id!r} has no engagement rules")
+        return cast("EngagementRules", rules)
+
+    def _detail(self, unit: Any, assessment_id: str) -> AssessmentDetail:
+        row = unit.assessments.get(assessment_id)
+        if row is None:
+            raise RecordNotFound(f"assessment {assessment_id!r} does not exist")
+        rules = self._rules(unit, assessment_id)
+        preflight = (
+            PreflightReport.model_validate(row.preflight) if row.preflight is not None else None
+        )
+        return AssessmentDetail(
+            assessment=row.assessment,
+            rules=rules,
+            scope_entries=unit.scope.list(assessment_id),
+            auth_profiles=unit.auth_profiles.list(assessment_id),
+            tasks=unit.tasks.list(assessment_id),
+            executions=unit.executions.list(assessment_id),
+            evidence=unit.evidence.list(assessment_id),
+            preflight=preflight,
+            paused=row.paused,
+            requests_used=row.requests_used,
+        )
+
+    def _summary(self, unit: Any, row: Any) -> AssessmentSummary:
+        rules = unit.assessments.get_rules(row.assessment.assessment_id)
+        return AssessmentSummary(
+            assessment=row.assessment,
+            origins=list(rules.target.origins) if rules is not None else [],
+            paused=row.paused,
+            task_count=unit.tasks.count(row.assessment.assessment_id),
+            evidence_count=unit.evidence.count(row.assessment.assessment_id),
+            finding_count=0,
+            requests_used=row.requests_used,
+            max_total_requests=(
+                rules.constraints.max_total_requests if rules is not None else 10_000
+            ),
+        )
+
+    def _replace_scope(
+        self, unit: Any, assessment_id: str, target: EngagementTarget, now: datetime
+    ) -> None:
+        entries: list[ScopeEntry] = []
+        index = 0
+        for origin in target.origins:
+            if "*" in origin:
+                continue
+            host = urlsplit(origin).hostname or "host"
+            for path in target.allowed_paths:
+                index += 1
+                entries.append(
+                    ScopeEntry(
+                        scope_id=f"scope_{index}_{host.replace('.', '_')}"[:128],
+                        assessment_id=assessment_id,
+                        origin=origin,
+                        path=path,
+                        methods=["GET", "HEAD", "OPTIONS"],
+                    )
+                )
+            for path in target.excluded_paths:
+                index += 1
+                entries.append(
+                    ScopeEntry(
+                        scope_id=f"scope_{index}_{host.replace('.', '_')}"[:128],
+                        assessment_id=assessment_id,
+                        origin=origin,
+                        path=path,
+                        methods=["GET", "HEAD", "OPTIONS"],
+                        excluded=True,
+                    )
+                )
+        unit.scope.replace(assessment_id, entries)
+
+    def _create_profile(
+        self, unit: Any, assessment_id: str, draft: AuthProfileDraft, now: datetime
+    ) -> AuthProfile:
+        username_ref: str | None = None
+        password_ref: str | None = None
+        if draft.username is not None:
+            username_ref = f"secret://assessments/{assessment_id}/{draft.profile_id}/username"
+            asyncio.run(self._secrets.put(username_ref, draft.username))
+        if draft.password is not None:
+            password_ref = f"secret://assessments/{assessment_id}/{draft.profile_id}/password"
+            asyncio.run(self._secrets.put(password_ref, draft.password))
+        profile = AuthProfile(
+            profile_id=draft.profile_id,
+            assessment_id=assessment_id,
+            name=draft.name,
+            role=draft.role,
+            login_type=draft.login_type,
+            username_secret_ref=username_ref,
+            password_secret_ref=password_ref,
+            login_url=draft.login_url,
+            session_probe_path=draft.session_probe_path,
+        )
+        return cast("AuthProfile", unit.auth_profiles.create(profile))
+
+    def _record(
+        self,
+        unit: Any,
+        assessment_id: str,
+        now: datetime,
+        event_type: str,
+        action: str,
+        payload: dict[str, Any],
+    ) -> None:
+        unit.audit.append(
+            event_type=event_type,
+            actor="operator",
+            action=action,
+            timestamp=now,
+            assessment_id=assessment_id,
+            payload=payload,
+        )
+        unit.outbox.append(
+            assessment_id=assessment_id,
+            event_type=event_type,
+            payload=payload,
+            created_at=now,
+        )

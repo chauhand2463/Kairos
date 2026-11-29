@@ -1,0 +1,525 @@
+"""The only TUI module allowed to talk to the Application API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol, TypeVar
+from urllib.parse import urlencode
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from contracts.action import ActionIntent, Target
+from contracts.api_models import (
+    AssessmentDetail,
+    AssessmentListResponse,
+    AuditEventListResponse,
+    AuditVerificationResult,
+    CreateAssessmentRequest,
+    EventPage,
+    EvidenceListResponse,
+    EvidenceView,
+    LifecycleRequest,
+    OutboxMessage,
+    ProbeActionRequest,
+    ProbeResponse,
+    SystemHealth,
+)
+from contracts.assessment import (
+    Assessment,
+    AuthorizationGrant,
+    AuthProfile,
+    EngagementRules,
+    EngagementTarget,
+)
+from contracts.enums import (
+    ActionType,
+    AssessmentState,
+    Decision,
+    LoginType,
+)
+from contracts.policy import PolicyDecision
+
+
+class KairosClientError(RuntimeError):
+    """A safe, non-secret API error suitable for display in the TUI."""
+
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+def _transport_error(exc: httpx.HTTPError) -> KairosClientError:
+    """Map transport failures to a message that cannot leak headers or tokens."""
+
+    if isinstance(exc, httpx.TimeoutException):
+        return KairosClientError("Application API request timed out")
+    if isinstance(exc, httpx.ConnectError):
+        return KairosClientError("Application API is unreachable (connection refused)")
+    return KairosClientError(f"Application API transport error: {type(exc).__name__}")
+
+
+class KairosClient(Protocol):
+    """Typed boundary used by every Kairos screen."""
+
+    def health(self) -> SystemHealth: ...
+
+    def list_assessments(self) -> AssessmentListResponse: ...
+
+    def get_assessment(self, assessment_id: str) -> AssessmentDetail: ...
+
+    def create_assessment(self, request: CreateAssessmentRequest) -> AssessmentDetail: ...
+
+    def start(self, assessment_id: str) -> AssessmentDetail: ...
+
+    def pause(self, assessment_id: str) -> AssessmentDetail: ...
+
+    def resume(self, assessment_id: str) -> AssessmentDetail: ...
+
+    def cancel(self, assessment_id: str) -> AssessmentDetail: ...
+
+    def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse: ...
+
+    def list_evidence(self, assessment_id: str) -> EvidenceListResponse: ...
+
+    def get_evidence(self, evidence_id: str) -> EvidenceView: ...
+
+    def list_events(self, assessment_id: str, *, since_seq: int = 0) -> EventPage: ...
+
+    def list_audit(self) -> AuditEventListResponse: ...
+
+    def verify_audit(self) -> AuditVerificationResult: ...
+
+    def stream_events(
+        self, assessment_id: str, *, since_seq: int = 0
+    ) -> AsyncIterator[OutboxMessage]: ...
+
+
+def _token() -> str:
+    value = os.environ.get("KAIROS_API_TOKEN")
+    if value:
+        return value
+    path = Path(os.environ.get("KAIROS_API_TOKEN_FILE", ".kairos/api-token"))
+    if path.is_file():
+        value = path.read_text(encoding="utf-8").strip()
+        if value:
+            return value
+    raise KairosClientError("KAIROS_API_TOKEN or .kairos/api-token is required")
+
+
+class HttpKairosClient:
+    """HTTP/WebSocket implementation; never imports or starts a platform service."""
+
+    def __init__(self, base_url: str, token: str, *, timeout: float = 10.0) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token
+        self._timeout = timeout
+        self._client = httpx.Client(
+            base_url=self._base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+        )
+
+    @classmethod
+    def from_env(cls) -> HttpKairosClient:
+        try:
+            token = _token()
+        except KairosClientError:
+            # /health is public. Let the API report UNAUTHORIZED for protected
+            # calls instead of crashing the shell before it can render anything.
+            token = ""
+        return cls(
+            os.environ.get("KAIROS_API_URL", "http://127.0.0.1:8000"),
+            token,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        try:
+            response = self._client.get(path, params=params)
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from exc
+        return self._payload(response)
+
+    def _post(self, path: str, payload: Any = None) -> Any:
+        try:
+            response = self._client.post(path, json=payload)
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from exc
+        return self._payload(response)
+
+    @staticmethod
+    def _payload(response: httpx.Response) -> Any:
+        if response.status_code >= 400:
+            try:
+                body = response.json()
+                code = body.get("code", "API_ERROR") if isinstance(body, dict) else "API_ERROR"
+                message = (
+                    body.get("message", f"API returned {response.status_code}")
+                    if isinstance(body, dict)
+                    else f"API returned {response.status_code}"
+                )
+            except ValueError:
+                code, message = "API_ERROR", f"API returned {response.status_code}"
+            raise KairosClientError(f"{code}: {message}")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise KairosClientError("Application API returned invalid JSON") from exc
+
+    @staticmethod
+    def _validate(model: type[_ModelT], payload: Any) -> _ModelT:
+        try:
+            return model.model_validate(payload)
+        except ValidationError as exc:
+            raise KairosClientError(
+                f"Application API returned an invalid {model.__name__} response"
+            ) from exc
+
+    def health(self) -> SystemHealth:
+        # /health is public, but sending the token is harmless and keeps one client.
+        return self._validate(SystemHealth, self._get("/health"))
+
+    def list_assessments(self) -> AssessmentListResponse:
+        return self._validate(AssessmentListResponse, self._get("/assessments"))
+
+    def get_assessment(self, assessment_id: str) -> AssessmentDetail:
+        return self._validate(AssessmentDetail, self._get(f"/assessments/{assessment_id}"))
+
+    def create_assessment(self, request: CreateAssessmentRequest) -> AssessmentDetail:
+        return self._validate(
+            AssessmentDetail, self._post("/assessments", request.model_dump(mode="json"))
+        )
+
+    def start(self, assessment_id: str) -> AssessmentDetail:
+        return self._validate(AssessmentDetail, self._post(f"/assessments/{assessment_id}/start"))
+
+    def pause(self, assessment_id: str) -> AssessmentDetail:
+        return self._validate(
+            AssessmentDetail,
+            self._post(
+                f"/assessments/{assessment_id}/pause", LifecycleRequest().model_dump(mode="json")
+            ),
+        )
+
+    def resume(self, assessment_id: str) -> AssessmentDetail:
+        return self._validate(
+            AssessmentDetail,
+            self._post(
+                f"/assessments/{assessment_id}/resume", LifecycleRequest().model_dump(mode="json")
+            ),
+        )
+
+    def cancel(self, assessment_id: str) -> AssessmentDetail:
+        return self._validate(
+            AssessmentDetail,
+            self._post(
+                f"/assessments/{assessment_id}/cancel", {"reason": "Cancelled in Kairos TUI"}
+            ),
+        )
+
+    def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
+        return self._validate(
+            ProbeResponse,
+            self._post(
+                f"/assessments/{assessment_id}/policy-check", request.model_dump(mode="json")
+            ),
+        )
+
+    def list_evidence(self, assessment_id: str) -> EvidenceListResponse:
+        return self._validate(
+            EvidenceListResponse, self._get(f"/assessments/{assessment_id}/evidence")
+        )
+
+    def get_evidence(self, evidence_id: str) -> EvidenceView:
+        return self._validate(EvidenceView, self._get(f"/evidence/{evidence_id}"))
+
+    def list_events(self, assessment_id: str, *, since_seq: int = 0) -> EventPage:
+        return self._validate(
+            EventPage,
+            self._get(f"/assessments/{assessment_id}/events", params={"since_seq": since_seq}),
+        )
+
+    def list_audit(self) -> AuditEventListResponse:
+        return self._validate(AuditEventListResponse, self._get("/audit"))
+
+    def verify_audit(self) -> AuditVerificationResult:
+        return self._validate(AuditVerificationResult, self._post("/audit/verify"))
+
+    async def stream_events(
+        self, assessment_id: str, *, since_seq: int = 0
+    ) -> AsyncIterator[OutboxMessage]:
+        from websockets.asyncio.client import connect
+
+        websocket_url = self._base_url.replace("https://", "wss://").replace("http://", "ws://")
+        query = urlencode({"since_seq": since_seq, "token": self._token})
+        url = f"{websocket_url}/assessments/{assessment_id}/events?{query}"
+        try:
+            async with connect(url) as websocket:
+                while True:
+                    raw = await websocket.recv()
+                    payload = json.loads(str(raw))
+                    yield self._validate(OutboxMessage, payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise KairosClientError(f"Event stream interrupted: {type(exc).__name__}") from exc
+
+
+class FakeKairosClient:
+    """Deterministic in-memory client for headless checks and screen tests."""
+
+    def __init__(self) -> None:
+        self._details: dict[str, AssessmentDetail] = {}
+        self._events: dict[str, list[OutboxMessage]] = {}
+        self._seq: dict[str, int] = {}
+        self._audit_events: list[dict[str, Any]] = []
+        self._next = 0
+
+    @classmethod
+    def demo(cls) -> FakeKairosClient:
+        client = cls()
+        now = datetime.now(UTC)
+        detail = client.create(
+            CreateAssessmentRequest(
+                name="Aegis Shop baseline",
+                target_origins=["http://aegis-shop:8000"],
+                allowed_paths=["/"],
+                approved_by="security-owner",
+                expires_at=now + timedelta(hours=1),
+            )
+        )
+        client.start(detail.assessment.assessment_id)
+        return client
+
+    def create(self, request: CreateAssessmentRequest) -> AssessmentDetail:
+        self._next += 1
+        assessment_id = f"asmt_fake{self._next:04d}"
+        now = datetime.now(UTC)
+        rules = EngagementRules(
+            engagement_id=request.engagement_id or f"eng_fake{self._next:04d}",
+            target=EngagementTarget(
+                origins=request.target_origins,
+                allowed_paths=request.allowed_paths,
+                excluded_paths=request.excluded_paths,
+            ),
+            authorization=AuthorizationGrant(
+                approved=True,
+                approved_by=request.approved_by,
+                expires_at=request.expires_at,
+            ),
+            constraints=request.constraints,
+            allowed_action_types=list(ActionType),
+            permitted_profiles=list(request.permitted_profiles),
+            allow_wildcard_origins=request.allow_wildcard_origins,
+            allow_private_ranges=request.allow_private_ranges,
+            allowed_private_cidrs=list(request.allowed_private_cidrs),
+            notes=request.notes,
+        )
+        assessment = Assessment(
+            assessment_id=assessment_id,
+            name=request.name,
+            state=AssessmentState.CREATED,
+            engagement_id=rules.engagement_id,
+            created_at=now,
+            updated_at=now,
+        )
+        profiles: list[AuthProfile] = []
+        for profile in request.auth_profiles:
+            profiles.append(
+                AuthProfile(
+                    profile_id=profile.profile_id,
+                    assessment_id=assessment_id,
+                    name=profile.name,
+                    role=profile.role,
+                    login_type=profile.login_type,
+                    username_secret_ref=(
+                        f"secret://fake/{assessment_id}/{profile.profile_id}/username"
+                        if profile.login_type is not LoginType.NONE
+                        else None
+                    ),
+                    password_secret_ref=(
+                        f"secret://fake/{assessment_id}/{profile.profile_id}/password"
+                        if profile.login_type is not LoginType.NONE
+                        else None
+                    ),
+                    login_url=profile.login_url,
+                    session_probe_path=profile.session_probe_path,
+                )
+            )
+        detail = AssessmentDetail(
+            assessment=assessment,
+            rules=rules,
+            paused=False,
+            auth_profiles=profiles,
+        )
+        self._details[assessment_id] = detail
+        self._events[assessment_id] = []
+        self._seq[assessment_id] = 0
+        self._emit(assessment_id, "ASSESSMENT_CREATED", {"state": "CREATED"})
+        return detail
+
+    def _require(self, assessment_id: str) -> AssessmentDetail:
+        detail = self._details.get(assessment_id)
+        if detail is None:
+            raise KairosClientError(f"assessment {assessment_id!r} does not exist")
+        return detail
+
+    def _emit(self, assessment_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        self._seq[assessment_id] += 1
+        self._events.setdefault(assessment_id, []).append(
+            OutboxMessage(
+                event_id=f"evt_fake_{assessment_id}_{self._seq[assessment_id]}",
+                assessment_id=assessment_id,
+                seq=self._seq[assessment_id],
+                event_type=event_type,
+                payload=payload,
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    def _update(
+        self,
+        assessment_id: str,
+        *,
+        state: AssessmentState | None = None,
+        paused: bool | None = None,
+    ) -> AssessmentDetail:
+        detail = self._require(assessment_id)
+        changes: dict[str, Any] = {}
+        if state is not None:
+            changes["assessment"] = detail.assessment.model_copy(
+                update={"state": state, "updated_at": datetime.now(UTC)}
+            )
+        if paused is not None:
+            changes["paused"] = paused
+        updated = detail.model_copy(update=changes)
+        self._details[assessment_id] = updated
+        return updated
+
+    def health(self) -> SystemHealth:
+        return SystemHealth(
+            status="ok",
+            database_ok=True,
+            object_store_ok=True,
+            egress_proxy_ok=True,
+            workflow_engine="fake",
+            audit_chain_valid=True,
+            audit_event_count=len(self._audit_events),
+            active_assessments=len(self._details),
+        )
+
+    def list_assessments(self) -> AssessmentListResponse:
+        from contracts.api_models import AssessmentSummary
+
+        items = [
+            AssessmentSummary(
+                assessment=detail.assessment,
+                origins=list(detail.rules.target.origins),
+                paused=detail.paused,
+                task_count=len(detail.tasks),
+                evidence_count=len(detail.evidence),
+                finding_count=0,
+                requests_used=detail.requests_used,
+                max_total_requests=detail.rules.constraints.max_total_requests,
+            )
+            for detail in self._details.values()
+        ]
+        return AssessmentListResponse(items=items, total=len(items))
+
+    def get_assessment(self, assessment_id: str) -> AssessmentDetail:
+        return self._require(assessment_id)
+
+    def create_assessment(self, request: CreateAssessmentRequest) -> AssessmentDetail:
+        return self.create(request)
+
+    def start(self, assessment_id: str) -> AssessmentDetail:
+        self._require(assessment_id)
+        detail = self._update(assessment_id, state=AssessmentState.PREFLIGHT)
+        self._emit(
+            assessment_id, "ASSESSMENT_STATE_CHANGED", {"from": "CREATED", "to": "PREFLIGHT"}
+        )
+        return detail
+
+    def pause(self, assessment_id: str) -> AssessmentDetail:
+        self._require(assessment_id)
+        detail = self._update(assessment_id, paused=True)
+        self._emit(assessment_id, "ASSESSMENT_PAUSED", {})
+        return detail
+
+    def resume(self, assessment_id: str) -> AssessmentDetail:
+        self._require(assessment_id)
+        detail = self._update(assessment_id, paused=False)
+        self._emit(assessment_id, "ASSESSMENT_RESUMED", {})
+        return detail
+
+    def cancel(self, assessment_id: str) -> AssessmentDetail:
+        self._require(assessment_id)
+        detail = self._update(assessment_id, state=AssessmentState.CANCELLED, paused=False)
+        self._emit(assessment_id, "ASSESSMENT_CANCELLED", {"reason": "Cancelled in Kairos TUI"})
+        return detail
+
+    def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
+        detail = self._require(assessment_id)
+        origin = request.origin in detail.rules.target.origins
+        decision = PolicyDecision(
+            decision_id=f"dec_fake_{assessment_id}_{self._seq[assessment_id] + 1}",
+            intent_id=f"act_fake_{assessment_id}_{self._seq[assessment_id] + 1}",
+            assessment_id=assessment_id,
+            decision=Decision.ALLOW if origin else Decision.DENY,
+            reasons=["WITHIN_SCOPE: fake decision"]
+            if origin
+            else ["SCOPE_VIOLATION: fake decision"],
+            policy_version="fake-1.0.0",
+            decided_at=datetime.now(UTC),
+        )
+        self._emit(
+            assessment_id,
+            "POLICY_DECISION",
+            {"decision": decision.decision.value, "reasons": list(decision.reasons)},
+        )
+        intent = ActionIntent(
+            action_id=decision.intent_id,
+            assessment_id=assessment_id,
+            task_id=f"tsk_fake_{assessment_id}",
+            action_type=ActionType.HTTP_REQUEST,
+            target=Target(origin=request.origin, path=request.path, method=request.method),
+            auth_profile=request.auth_profile,
+            risk_level=request.risk_level,
+            purpose=request.purpose,
+            expected_evidence=["http_exchange"],
+        )
+        return ProbeResponse(intent=intent, decision=decision)
+
+    def list_evidence(self, assessment_id: str) -> EvidenceListResponse:
+        return EvidenceListResponse(items=[], total=0)
+
+    def get_evidence(self, evidence_id: str) -> EvidenceView:
+        raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")
+
+    def list_events(self, assessment_id: str, *, since_seq: int = 0) -> EventPage:
+        self._require(assessment_id)
+        items = [item for item in self._events[assessment_id] if item.seq > since_seq]
+        return EventPage(items=items, next_seq=max((item.seq for item in items), default=since_seq))
+
+    def list_audit(self) -> AuditEventListResponse:
+        return AuditEventListResponse(items=[], total=0, chain_valid=True)
+
+    def verify_audit(self) -> AuditVerificationResult:
+        return AuditVerificationResult(
+            valid=True,
+            total_events=len(self._audit_events),
+            verified_events=len(self._audit_events),
+        )
+
+    async def stream_events(
+        self, assessment_id: str, *, since_seq: int = 0
+    ) -> AsyncIterator[OutboxMessage]:
+        for item in self.list_events(assessment_id, since_seq=since_seq).items:
+            yield item

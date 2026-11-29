@@ -1,0 +1,278 @@
+"""Worker control API. It calls the proxy, stores evidence, and never writes PostgreSQL."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from evidence.hashing import canonical_json_bytes, sha256_hex
+from evidence.object_store import LocalContentObjectStore
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+
+from contracts.action import ActionIntent
+from contracts.enums import ErrorCode, EvidenceType, ExecutionStatus
+from contracts.evidence import (
+    Evidence,
+    EvidenceArtifacts,
+    EvidenceContext,
+    EvidenceIntegrity,
+    EvidenceTarget,
+)
+from contracts.execution import ExecutionResult
+from workers.models import ExecuteRequest, ForwardResponse, PreflightRequest
+from workers.settings import WorkerSettings
+
+PROXY_AUTH_HEADER = "X-Kairos-Worker-Token"
+
+
+class ProxyClient:
+    """HTTP client for the scope-aware proxy; it never targets a lab directly."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str | None,
+        *,
+        timeout: float = 15.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token
+        self._timeout = timeout
+        self._transport = transport
+
+    def preflight(self, request: PreflightRequest) -> dict[str, Any]:
+        return self._post("/preflight", request.model_dump(mode="json"))
+
+    def forward(self, payload: dict[str, Any]) -> ForwardResponse:
+        return ForwardResponse.model_validate(self._post("/forward", payload))
+
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        headers = {PROXY_AUTH_HEADER: self._token or ""}
+        try:
+            if self._transport is None:
+                response = httpx.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers=headers,
+                    timeout=self._timeout,
+                )
+            else:
+                with httpx.Client(
+                    base_url=self._base_url,
+                    transport=self._transport,
+                    timeout=self._timeout,
+                ) as client:
+                    response = client.post(path, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise RuntimeError("egress proxy unavailable") from exc
+        if response.status_code >= 400:
+            raise RuntimeError(f"egress proxy returned {response.status_code}")
+        body = response.json()
+        if not isinstance(body, dict):
+            raise RuntimeError("egress proxy returned a non-object response")
+        return body
+
+
+class Worker:
+    """Execute one authorized HTTP probe and produce canonical evidence."""
+
+    def __init__(
+        self,
+        proxy: ProxyClient,
+        object_store: LocalContentObjectStore,
+        settings: WorkerSettings,
+        *,
+        clock: datetime | None = None,
+    ) -> None:
+        self._proxy = proxy
+        self._objects = object_store
+        self._settings = settings
+        self._clock = clock
+
+    def preflight(self, request: PreflightRequest) -> dict[str, Any]:
+        return self._proxy.preflight(request)
+
+    def execute(self, intent: ActionIntent) -> dict[str, Any]:
+        now = self._clock or datetime.now(UTC)
+        payload = self._proxy.forward(
+            {
+                "assessment_id": intent.assessment_id,
+                "intent": intent.model_dump(mode="json"),
+                "headers": {"accept": "*/*", "user-agent": "kairos-worker/0.1"},
+                "body_b64": None,
+            }
+        )
+        decision = payload.decision
+        request_bytes = self._decode(payload.request_b64)
+        request_key = (
+            f"raw/{intent.assessment_id}/{intent.action_id}/"
+            f"{sha256_hex(request_bytes)[:16]}/request.json"
+        )
+        asyncio.run(
+            self._objects.put(
+                request_key,
+                request_bytes,
+                "application/json",
+            )
+        )
+        request_ref = f"object://{request_key}"
+
+        response_ref: str | None = None
+        evidence: Evidence | None = None
+        if payload.response_b64 is not None and decision.decision.value == "ALLOW":
+            response_bytes = self._decode(payload.response_b64)
+            response_key = (
+                f"raw/{intent.assessment_id}/{intent.action_id}/"
+                f"{sha256_hex(response_bytes)[:16]}/response.json"
+            )
+            asyncio.run(self._objects.put(response_key, response_bytes, "application/json"))
+            response_ref = f"object://{response_key}"
+            evidence_id = f"evd_{sha256_hex(canonical_json_bytes([intent.action_id, 'http']))[:20]}"
+            evidence = Evidence(
+                evidence_id=evidence_id,
+                assessment_id=intent.assessment_id,
+                task_id=intent.task_id,
+                type=EvidenceType.HTTP_EXCHANGE,
+                target=EvidenceTarget(
+                    url=f"{intent.target.origin}{intent.target.path}",
+                    method=intent.target.method,
+                ),
+                context=EvidenceContext(auth_profile=intent.auth_profile),
+                artifacts=EvidenceArtifacts(
+                    request_ref=request_ref,
+                    response_ref=response_ref,
+                ),
+                integrity=EvidenceIntegrity(
+                    request_hash=sha256_hex(request_bytes),
+                    response_hash=sha256_hex(response_bytes),
+                ),
+                observed_at=now,
+            )
+
+        status = ExecutionStatus.SUCCEEDED
+        error: ErrorCode | None = None
+        if decision.decision.value != "ALLOW":
+            status = ExecutionStatus.BLOCKED
+            error = self._error_code(payload.error_code)
+        elif payload.error_code is not None:
+            status = ExecutionStatus.FAILED
+            error = self._error_code(payload.error_code)
+
+        execution = ExecutionResult(
+            execution_id=(
+                f"exe_{sha256_hex(canonical_json_bytes([intent.action_id, self._settings.worker_id]))[:20]}"
+            ),
+            action_id=intent.action_id,
+            assessment_id=intent.assessment_id,
+            task_id=intent.task_id,
+            status=status,
+            error_code=error,
+            started_at=now,
+            finished_at=now,
+            http_status=payload.status,
+            request_ref=request_ref,
+            response_ref=response_ref,
+            evidence_refs=[evidence.evidence_id] if evidence is not None else [],
+            worker_id=self._settings.worker_id,
+            metadata={
+                "decision": decision.decision.value,
+                "policy_version": decision.policy_version,
+                "resolved_ips": list(payload.resolved_ips),
+            },
+        )
+        return {
+            "execution": execution.model_dump(mode="json"),
+            "evidence": None if evidence is None else evidence.model_dump(mode="json"),
+            "decision": decision.model_dump(mode="json"),
+        }
+
+    @staticmethod
+    def _decode(value: str) -> bytes:
+        return base64.b64decode(value, validate=True)
+
+    @staticmethod
+    def _error_code(value: str | None) -> ErrorCode:
+        if value is not None:
+            try:
+                return ErrorCode(value)
+            except ValueError:
+                pass
+        return ErrorCode.WORKER_FAILURE
+
+
+def create_worker_app(
+    settings: WorkerSettings | None = None,
+    *,
+    proxy: ProxyClient | None = None,
+    object_store: LocalContentObjectStore | None = None,
+) -> FastAPI:
+    resolved = settings or WorkerSettings.from_env()
+    worker = Worker(
+        proxy
+        or ProxyClient(resolved.proxy_url, resolved.worker_token, timeout=resolved.timeout_seconds),
+        object_store or LocalContentObjectStore(resolved.object_root),
+        resolved,
+    )
+    app = FastAPI(title="KAIROS isolated worker", version="0.1.0")
+    app.state.worker = worker
+    app.state.settings = resolved
+
+    def authorized(
+        x_kairos_worker_token: str | None = Header(default=None, alias=PROXY_AUTH_HEADER),
+    ) -> None:
+        expected = resolved.worker_token
+        if not expected or x_kairos_worker_token is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
+        if not hmac.compare_digest(expected, x_kairos_worker_token):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
+
+    router = APIRouter()
+
+    @router.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": "kairos-worker"}
+
+    @router.post("/preflight", dependencies=[Depends(authorized)])
+    def preflight(request: PreflightRequest) -> dict[str, Any]:
+        try:
+            return {"report": worker.preflight(request)}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    @router.post("/execute", dependencies=[Depends(authorized)])
+    def execute(request: ExecuteRequest) -> dict[str, Any]:
+        try:
+            intent = ActionIntent.model_validate(request.intent)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="invalid ActionIntent",
+            ) from exc
+        try:
+            return worker.execute(intent)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    app.include_router(router)
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    settings = WorkerSettings.from_env()
+    uvicorn.run(
+        create_worker_app(settings),
+        host=settings.host,
+        port=settings.worker_port,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

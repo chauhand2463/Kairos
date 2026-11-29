@@ -46,7 +46,7 @@ jobs:
       - name: Install workspace
         run: uv sync --frozen --all-packages
       - name: Mypy strict on trust-critical packages
-        run: uv run mypy contracts/src services/policy_engine/src services/evidence/src
+        run: uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src
 
   unit:
     name: unit

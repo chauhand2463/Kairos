@@ -1,0 +1,227 @@
+"""API walking-skeleton integration tests against a real migrated PostgreSQL schema."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from api.app import create_app
+from api.deps import get_assessment_service, get_event_hub, get_settings, get_uow_factory
+from api.services.assessment_service import AssessmentService
+from api.settings import Settings
+from evidence.object_store import LocalContentObjectStore
+from fastapi.testclient import TestClient
+from policy_engine.secrets import EncryptedLocalSecretStore
+from sqlalchemy import Engine
+
+from aihacker_database import UnitOfWorkFactory, make_session_factory
+from contracts.api_models import OutboxMessage
+
+
+class _FakeEventHub:
+    """No background polling; WebSocket replay comes from the durable outbox."""
+
+    def __init__(self) -> None:
+        self.started = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.started = False
+
+    @asynccontextmanager
+    async def subscribe(self, _assessment_id: str) -> AsyncIterator[asyncio.Queue[OutboxMessage]]:
+        yield asyncio.Queue()
+
+
+@pytest.fixture
+def api_client(
+    migrated_engine: Engine, tmp_path: Path
+) -> tuple[TestClient, Settings, _FakeEventHub]:
+    settings = Settings(
+        database_url=str(migrated_engine.url),
+        api_token="test-token",
+        token_file=tmp_path / "api-token",
+        vault_path=tmp_path / "vault.bin",
+        vault_key_path=tmp_path / "vault.key",
+        object_root=tmp_path / "objects",
+        worker_url="http://127.0.0.1:9",
+        worker_token=None,
+        health_timeout_seconds=0.05,
+    )
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    secrets = EncryptedLocalSecretStore(settings.vault_path, settings.vault_key_path)
+    objects = LocalContentObjectStore(settings.object_root)
+    service = AssessmentService(factory, secrets, objects)
+    hub = _FakeEventHub()
+    app = create_app(settings)
+    app.state.uow_factory = factory
+    app.state.assessment_service = service
+    app.state.event_hub = hub
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_uow_factory] = lambda: factory
+    app.dependency_overrides[get_assessment_service] = lambda: service
+    app.dependency_overrides[get_event_hub] = lambda: hub
+    with TestClient(app) as client:
+        yield client, settings, hub
+
+
+@pytest.fixture
+def auth() -> dict[str, str]:
+    return {"Authorization": "Bearer test-token"}
+
+
+def _create_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Aegis baseline",
+        "target_origins": ["http://aegis-shop:8000"],
+        "allowed_paths": ["/"],
+        "excluded_paths": ["/admin"],
+        "approved_by": "security-owner",
+        "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        "auth_profiles": [
+            {
+                "profile_id": "user_a",
+                "name": "User A",
+                "role": "user_a",
+                "login_type": "UI_FORM",
+                "username": "alice",
+                "password": "phase1-secret-value",
+            }
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _create(client: TestClient, auth: dict[str, str], **overrides: object) -> str:
+    response = client.post("/assessments", headers=auth, json=_create_payload(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()["assessment"]["assessment_id"]
+
+
+def test_create_persists_scope_auth_refs_audit_and_outbox(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    response = client.post("/assessments", headers=auth, json=_create_payload())
+    assert response.status_code == 201
+    detail = response.json()
+    assert detail["assessment"]["state"] == "CREATED"
+    assert detail["rules"]["target"]["origins"] == ["http://aegis-shop:8000"]
+    assert [entry["origin"] for entry in detail["scope_entries"]] == [
+        "http://aegis-shop:8000",
+        "http://aegis-shop:8000",
+    ]
+    assert detail["auth_profiles"][0]["username_secret_ref"].startswith("secret://")
+    assert "phase1-secret-value" not in json.dumps(detail)
+
+    events = client.get(
+        f"/assessments/{detail['assessment']['assessment_id']}/events", headers=auth
+    ).json()
+    assert [event["seq"] for event in events["items"]] == [1]
+    assert events["items"][0]["event_type"] == "ASSESSMENT_CREATED"
+
+    audit = client.get("/audit", headers=auth).json()
+    assert audit["chain_valid"] is True
+    assert audit["total"] == 1
+    assert "phase1-secret-value" not in json.dumps(audit)
+
+
+def test_lifecycle_start_pause_resume_cancel(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+
+    started = client.post(f"/assessments/{assessment_id}/start", headers=auth)
+    assert started.status_code == 200
+    assert started.json()["assessment"]["state"] == "PREFLIGHT"
+
+    paused = client.post(f"/assessments/{assessment_id}/pause", headers=auth, json={})
+    assert paused.json()["paused"] is True
+
+    resumed = client.post(f"/assessments/{assessment_id}/resume", headers=auth, json={})
+    assert resumed.json()["paused"] is False
+
+    cancelled = client.post(
+        f"/assessments/{assessment_id}/cancel",
+        headers=auth,
+        json={"reason": "operator stopped"},
+    )
+    assert cancelled.json()["assessment"]["state"] == "CANCELLED"
+    assert cancelled.json()["assessment"]["terminal_reason"] == "operator stopped"
+
+    verify = client.post("/audit/verify", headers=auth)
+    assert verify.json()["valid"] is True
+
+
+def test_expired_authorization_blocks_start(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(
+        client,
+        auth,
+        expires_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    response = client.post(f"/assessments/{assessment_id}/start", headers=auth)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["assessment"]["state"] == "BLOCKED"
+    assert "expired" in body["assessment"]["terminal_reason"]
+
+
+def test_policy_check_allows_in_scope_and_denies_out_of_scope(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+
+    allowed = client.post(
+        f"/assessments/{assessment_id}/policy-check",
+        headers=auth,
+        json={"origin": "http://aegis-shop:8000", "path": "/"},
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["decision"]["decision"] == "ALLOW"
+
+    denied = client.post(
+        f"/assessments/{assessment_id}/policy-check",
+        headers=auth,
+        json={"origin": "http://other-shop:8000", "path": "/"},
+    )
+    assert denied.status_code == 200
+    assert denied.json()["decision"]["decision"] == "DENY"
+    assert any("scope" in reason for reason in denied.json()["decision"]["reasons"])
+
+    audit = json.dumps(client.get("/audit", headers=auth).json())
+    events = json.dumps(client.get(f"/assessments/{assessment_id}/events", headers=auth).json())
+    assert "phase1-secret-value" not in audit
+    assert "phase1-secret-value" not in events
+
+
+def test_websocket_replays_ordered_events(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, hub = api_client
+    assessment_id = _create(client, auth)
+    client.post(f"/assessments/{assessment_id}/start", headers=auth)
+    paused = client.post(f"/assessments/{assessment_id}/pause", headers=auth, json={})
+    assert paused.status_code == 200
+    assert hub.started is True
+
+    with client.websocket_connect(
+        f"/assessments/{assessment_id}/events?since_seq=1&token=test-token"
+    ) as websocket:
+        first = OutboxMessage.model_validate(websocket.receive_json())
+        second = OutboxMessage.model_validate(websocket.receive_json())
+    assert [first.seq, second.seq] == [2, 3]
+    assert first.event_type == "ASSESSMENT_STATE_CHANGED"
+    assert second.event_type == "ASSESSMENT_PAUSED"

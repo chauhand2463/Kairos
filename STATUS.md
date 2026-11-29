@@ -1,7 +1,7 @@
-# AI Hacker — Build Status
+# AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-11-29** · Windows dev box · Phase **0** (Architecture & Contracts)
+> Last verified: **2026-11-29** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**.
 > Source of truth for intent: `CLAUDE.md`, `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
 
@@ -9,42 +9,49 @@
 
 ## 1. At a glance
 
-**Phase 0 is code-complete and green on this machine. Phase 1 has not started.**
-Nothing in the repo talks to a non-lab target; there is no target-facing network code
-yet. A read-only Phase 0 console (`apps/tui`) launches and renders the artifacts below;
-it is a viewer, not the Phase 1 assessment TUI.
+Phase 0 is complete. Phase 1 now has a real local walking skeleton: a token-authenticated
+Application API, a deterministic local durable runner, an isolated worker, a scope-aware
+egress proxy, hashed evidence storage, ordered outbox events and an API-backed Textual
+shell. The old read-only Phase 0 viewer (`apps/tui/src/tui/phase0.py` and
+`tests/unit/test_tui_phase0.py`) has been deleted.
 
-| Phase 0 track | State | Where |
+**Temporal is not running.** ADR 002 remains the target architecture; ADR 010 records the
+explicit decision to use `local-durable-runner` for this phase. API `/health` reports
+`workflow_engine: "local-durable-runner"`; it must never be read as Temporal.
+
+| Area | State | Where |
 |---|---|---|
-| 0 · Foundation (workspace, tooling, contracts) | **Done** | `pyproject.toml`, `contracts/` |
+| 0 · Foundation, contracts, policy, DB, skills, labs, ADRs 001–009 | **Done** | `contracts/`, `services/policy_engine/`, `infrastructure/database/`, `skills/`, `labs/`, `docs/adr/` |
 | A · Schema export + compatibility gate | **Done** | `scripts/export_schemas.py`, `scripts/check_schema_compat.py`, `contracts/schemas/` |
-| B · Database (SQLAlchemy 2 + Alembic, append-only) | **Done** | `infrastructure/database/` |
+| B · Database + append-only triggers | **Done** | `infrastructure/database/` |
 | C · RoE validators + core Protocols | **Done** | `services/policy_engine/`, `contracts/interfaces.py`, `contracts/fakes.py` |
 | D · Skill manifest v1 + fixtures | **Done** | `contracts/skill.py`, `skills/` |
-| E · Lab bring-up | **Done** | `docker-compose.dev.yml`, `labs/` |
-| F · ADRs 001–009 | **Done** | `docs/adr/` |
-| Phase 0 console (read-only TUI) | **Done** | `apps/tui/src/tui/` |
+| E · Lab bring-up (internal only) | **Done** | `docker-compose.dev.yml`, `labs/` |
+| F · ADRs 001–010 | **Done** | `docs/adr/010-phase1-local-durable-runner.md` records the Temporal deferral |
+| 1 · API-backed TUI | **Implemented** | `apps/tui/src/tui/client.py`, `app.py`, `main.py` |
+| 1 · Application API | **Implemented** | `services/api/src/api/` |
+| 1 · Local durable runner | **Implemented** | `services/orchestrator/src/orchestrator/` |
+| 1 · Worker + egress proxy | **Implemented (narrow)** | `workers/src/workers/` |
+| 1 · Independent evidence Validator | **Implemented (capped at `PROBABLE`)** | `services/verification/` |
+| 1 · Temporal deployment | **Stub — deliberately deferred** | ADR 010 |
 
 **Measured size**
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches) | 76 |
-| Python lines | 7,511 |
-| Pydantic contract models | 44 |
-| Contract enums | 19 |
+| Python files (excl. `.venv`, caches) | 119 |
+| Python lines | ~14,200 |
+| Pydantic contract models | 44 core + shared API DTOs |
 | Exported JSON Schemas | 19 |
 | Golden round-trip fixtures | 17 |
 | Database tables | 22 |
-| Unit tests | 87 passing |
-| Integration tests (live PostgreSQL) | 8 passing |
-| TUI screens | 6 |
-| TUI tests | 4 |
+| ADRs | 10 |
+| Unit tests | 169 passing |
+| Integration tests | 13 (8 database + 5 API) — **passed**, see §2 |
+| TUI screens | 7 |
 | Valid sample skills | 3 |
-| Invalid skill fixtures (must fail) | 5 |
-| Lab targets | 3 (Juice Shop, crAPI, Aegis Shop + fixed twin) |
-| Seeded ground-truth issues | 7 (2 / 2 / 3) |
-| ADRs | 9 |
+| Invalid skill fixtures (must fail for the expected reason) | 5 |
+| Lab targets | Juice Shop, crAPI, Aegis Shop + fixed twin |
 
 ---
 
@@ -56,21 +63,19 @@ from CI.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **All files already formatted** |
-| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/orchestrator/src services/api/src workers/src apps/tui/src` | **No issues in 37 source files** |
+| Format | `uv run ruff format --check .` | **140 files already formatted** |
+| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src workers/src apps/tui/src` | **No issues in 71 source files** |
 | Import boundaries | `uv run lint-imports` | **4 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **87 passed** (5.6 s) |
-| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **8 passed** (3.1 s) |
-| TUI headless | `uv run kairos --check` | **6 screens mounted, tables populated** |
+| Unit + property | `uv run pytest -q tests/unit` | **169 passed** |
+| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **13 passed** (8 database + 5 API) |
+| TUI headless | `uv run kairos --check` | **7 screens mounted with the fake client; no network used** |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
-| frozen sync | `uv sync --frozen --all-packages` | **Checked 109 packages** |
-| Labs up | `docker compose -f docker-compose.dev.yml up -d` | all 12 containers healthy/running |
-| Lab reachability inside `lab-net` | `juice-shop` → `http://aegis-shop:8000/api/health` | **200 `{"status":"ok"}`** |
+| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (1.49 MB scanned) |
+| Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **valid** |
 | Lab egress | `juice-shop` → `http://example.com` | **blocked** (`EAI_AGAIN`) |
-| Host ports on labs | `docker port aegis-shop / juice-shop / crapi-web` | **none**, by ADR 009 |
-| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (1.05 MB) |
-| CI on GitHub | — | **never run**: the Git repository has no commits or remote yet |
+| Lab host ports | `docker port aegis-shop / juice-shop / crapi-web` | **none**, by ADR 009 |
+| CI on GitHub | — | **never run**: local root commit exists, but there is no remote |
 
 The four enforced import rules (all passing):
 
@@ -86,24 +91,27 @@ The four enforced import rules (all passing):
 
 ### 3.1 `contracts/` — the frozen boundaries
 
-44 Pydantic v2 models, all `extra="forbid"`, immutable where it matters, every model
-carrying `schema_version`. Exported surface (`contracts/src/contracts/__init__.py`):
+44 core Pydantic v2 models, all `extra="forbid"`, immutable where it matters, every model
+carrying `schema_version`; plus the shared API/TUI DTO surface in
+`contracts/src/contracts/api_models.py`, exported from `contracts/__init__.py`.
+
+Exported surface includes:
 
 - **Assessment domain** — `Assessment`, `EngagementRules`, `EngagementTarget`,
   `EngagementConstraints`, `AuthorizationGrant`, `ScopeEntry`, `AuthProfile`
 - **Action / execution** — `ActionIntent`, `Target`, `ExecutionResult`
 - **Decisioning** — `PolicyDecision`, `ValidationResult`
-- **Findings** — `Hypothesis`, `Finding` (+ `FindingSeverity`, `FindingConfidence`,
-  `FindingProof`, `FindingAffected`, `FindingRemediation`, `FindingClassification`)
+- **Findings** — `Hypothesis`, `Finding`
 - **Evidence** — `Evidence`, `EvidenceArtifacts`, `EvidenceContext`, `EvidenceIntegrity`
 - **Audit** — `AuditEvent` with a real hash-chain (`GENESIS_HASH`, `prev_hash`)
 - **Model gateway** — `ModelRequest`, `ModelResponse`
 - **Skills** — `SkillManifest` with a closed step language
-- **Base** — `ContractModel`, `CURRENT_SCHEMA_VERSION`
-- **19 enums** — `ActionType`, `RiskLevel`, `AssessmentState`, `TaskStatus`,
+- **API/TUI DTOs** — `CreateAssessmentRequest`, `AssessmentDetail`, `TaskView`,
+  `ExecutionView`, `EvidenceView`, `EventPage`, `OutboxMessage`, `ApiError`,
+  `SystemHealth`, and the lifecycle request contracts
+- **Enums** — including `ActionType`, `RiskLevel`, `AssessmentState`, `TaskStatus`,
   `ErrorCode`, `EvidenceType`, `ConfidenceStatus`, `VerificationLevel`, `Decision`,
-  `ExecutionStatus`, `SeverityRating`, `AgentRole`, `ModelOutcome`, `LoginType`,
-  `SkillStatus`, `SkillCategory`, `ApplicationType`, `SourceType`, `StepOp`
+  `ExecutionStatus`, `LoginType`, `StepOp`
 - **Terminal-state guarantees** — `TERMINAL_ASSESSMENT_STATES`,
   `TERMINAL_TASK_STATUSES`, so "incomplete" can never render as "clean"
 - **`RISK_RANK` / `max_risk` / `STEP_OP_RISK`** — risk is derived, never asserted
@@ -112,14 +120,17 @@ Cross-boundary Protocols, each with an in-memory fake (`contracts/fakes.py`):
 `SecretStore`, `ObjectStore`, `ModelProvider`, `Worker`, `Validator`, `Collector`,
 `Parser`.
 
+`CreateAssessmentRequest` and `ScopeUpdateRequest` now require the explicit
+`allow_wildcard_origins=true` opt-in before a wildcard origin is accepted.
+
 **Proof it works:** 17 checked-in golden JSON fixtures in `tests/fixtures/golden/`
 round-trip through the models; `tests/unit/test_contract_roundtrip.py` fails if any
 field drifts.
 
 ### 3.2 `services/policy_engine/` — pure rules-of-engagement checks
 
-`validators.py`, 165 lines, no I/O, no clock reads, no DNS — the caller supplies
-`now` and any resolved address. Deterministic, so the model never gets a vote.
+`validators.py`, no I/O, no clock reads, no DNS — the caller supplies `now` and any
+resolved address. Deterministic, so the model never gets a vote.
 
 Enforced today:
 
@@ -129,21 +140,32 @@ Enforced today:
 - **excluded paths win over allowed paths**, matched on segment boundaries
 - private / loopback / link-local addresses denied unless `allow_private_ranges`,
   and then only inside `allowed_private_cidrs`
-- resolved-address check (defence against DNS rebinding once the proxy exists)
+- resolved-address check against DNS rebinding
 - action type allow-list, permitted auth profiles, per-assessment request budget
 - `STATE_CHANGING` denied unless `state_modification=true`
 - a category may not be both allowed and prohibited
 
-**Proof:** `tests/unit/test_policy_validators.py` — 181 lines, including Hypothesis
-property tests.
+Implemented in this package:
 
-### 3.3 `services/evidence/` — content hashing
+- `secrets.py`: local Fernet-encrypted `SecretStore`; plaintext values are never
+  exposed through `repr`, API responses, audit events or outbox payloads
+- `redaction.py`: shared header/JSON/query scrubber used for evidence previews
 
-`hashing.py` (41 lines) implements the stable canonical-bytes → SHA-256 path that
-`EvidenceIntegrity` and the append-only `evidence` table both depend on.
-**Proof:** `tests/unit/test_evidence_hashing.py`.
+**Proof:** `tests/unit/test_policy_validators.py` (including Hypothesis property tests),
+`tests/unit/test_secret_redaction.py` and the API integration test that checks secrets
+are stored as `secret://` references.
 
-### 3.4 `infrastructure/database/` — schema + migrations
+### 3.3 `services/evidence/` — canonical hashing
+
+`hashing.py` implements the stable canonical-bytes → SHA-256 path that
+`EvidenceIntegrity`, the append-only `evidence` table and worker artifacts all depend on.
+The worker stores request/response bytes in the shared object volume and returns the
+hashes; the API never prints credential values. `services/verification/validator.py`
+re-reads those bytes, re-hashes them, checks assessment/task scope and refuses to treat an
+agent's `CONFIRMED` claim as verification. Its verdict is capped at `PROBABLE` until an
+independent differential control exists.
+
+### 3.4 `infrastructure/database/` — schema, migrations and repositories
 
 SQLAlchemy 2 models for **22 tables**: `assessments`, `scope_entries`,
 `auth_profiles`, `assets`, `routes`, `tasks`, `agent_runs`, `action_intents`,
@@ -151,123 +173,149 @@ SQLAlchemy 2 models for **22 tables**: `assessments`, `scope_entries`,
 `evidence`, `hypotheses`, `findings`, `finding_evidence`, `model_calls`,
 `audit_events`, `report_artifacts`, `outbox`, `objects`.
 
-- Alembic migration `e71d4ea53cc4` (715 lines) creates the whole schema.
+- Alembic migration `e71d4ea53cc4` creates the Phase 0 schema.
+- Alembic migration `b1f2a3c4d5e6` adds Phase 1 workflow controls and audit ordering.
 - `audit_events` and `evidence` are **append-only at the database level**:
   `reject_append_only_mutation()` + two triggers reject `UPDATE` and `DELETE`.
 - `upgrade → downgrade → upgrade` runs clean on an empty database.
-- **Proof:** `tests/integration/test_database.py` — 8 tests, including the trigger
-  firing on both tables for both operations.
+- Repositories provide hash-chained audit append/verify, outbox sequencing, advisory
+  locks, `UnitOfWorkFactory`, and Phase 1 helpers (`list_active`, `set_rules`,
+  `get_by_task_id`, `get_by_action_id`, `record_intent`).
+- **Proof:** `tests/integration/test_database.py` — 8 tests, including trigger firing
+  on both tables for both operations.
 
-### 3.5 `skills/` — manifest v1 and the lint gate
+### 3.5 `services/api/` — Application API
+
+`services/api/src/api/` provides:
+
+- `Settings` from environment/files; token file defaults to `.kairos/api-token`
+- `Authorization: Bearer <KAIROS_API_TOKEN>` for HTTP; `?token=` for WebSocket
+- health, assessment create/list/detail, lifecycle (start/pause/resume/cancel),
+  passive policy check, evidence, audit and outbox event endpoints
+- `EventHub`: durable outbox polling plus in-process subscribers, with sequence dedupe
+- `AssessmentService`: the single write path for lifecycle, policy decisions and
+  evidence views; transitions, audit events and outbox events are written in one
+  transaction
+- shared `ApiError` JSON shape from `api/errors.py`, installed on both the real app
+  and unit-test apps
+
+The API never contacts a lab target. Its only control-plane request is to the worker /
+egress-proxy health route, which is not target traffic.
+
+### 3.6 `services/orchestrator/` — local durable runner
+
+- `state_machine.py`: explicit transition matrix and terminal-state checks
+- `worker_client.py`: authenticated worker control client using
+  `X-Kairos-Worker-Token`
+- `discovery.py`: pure, capped target derivation from authorized concrete origins and
+  allowed paths; excluded paths win and wildcard origins are never probed
+- `runner.py`: deterministic passive `GET` task construction, preflight, one execution per
+  target, stored-execution recovery and idempotent re-runs
+- `settings.py` / `cli.py`: local runner entry point
+
+The runner uses PostgreSQL as the durability boundary. **Temporal is not implemented.**
+ADR 010 records the conflict with ADR 002 instead of silently changing the target
+architecture.
+
+### 3.7 `workers/` — isolated executor and sole target-path proxy
+
+- `egress_proxy.py`: resolves and connects only through the scope-aware control path;
+  denies on origin, path, private range or budget before DNS/connect; forwards the
+  pinned IP exchange
+- `control.py`: worker control API with `POST /preflight` and `POST /execute`,
+  authenticated with `X-Kairos-Worker-Token`
+- `models.py`: wire contracts for preflight and forward responses
+- `cli.py`: `kairos-worker` and `kairos-egress-proxy` entry points
+
+Only `workers` may open target sockets. The proxy is the sole process attached to both
+`worker-net` and `lab-net`.
+
+### 3.8 `apps/tui/` — API-backed assessment shell
+
+Seven screens, all fed by `tui/client.py` talking only to the local Application API:
+
+| Key | Screen |
+|---|---|
+| `1` | Assessments — live list, health, state and request budget |
+| `2` | Detail — scope, tasks, executions for the selected assessment |
+| `3` | Events — durable outbox replay plus live WebSocket updates |
+| `4` | Evidence — stored artifacts and redacted previews |
+| `5` | Audit — hash-chain verification |
+| `6` | Create — assessment wizard with explicit private-range opt-in |
+| `7` / `?` | Help |
+
+`r` refreshes; `s` / `p` / `u` / `c` start / pause / resume / cancel; `k` performs a
+passive policy check without execution. Exception strings are rendered with Textual markup
+disabled, so Pydantic validation brackets cannot crash the notification toast. The TUI imports
+contracts, stdlib and HTTP/WebSocket clients only — never `api`, `orchestrator`, `workers`, the
+database, agents or skills. `uv run kairos --check` mounts all seven screens with a fake client
+and uses no network.
+
+### 3.9 `skills/` — manifest v1 and the lint gate
 
 - `SkillManifest`: required provenance (source type, source reference, author,
   verification level), semver, signature, honest `risk.level`, and a **closed step
   language** (`StepOp`) — typed steps only, no shell strings, no free-form URLs.
-- `skills/src/skills/lint.py` (155 lines) returns typed `LintCode`s:
+- `skills/src/skills/lint.py` returns typed `LintCode`s:
   `MISSING_PROVENANCE`, `SHELL_STRING_STEP`, `RISK_MISMATCH`, `MISSING_SIGNATURE`,
   `INVALID_SEMVER`, `INVALID_STEP_OP`, `UNSAFE_PARAMETER`, `SCHEMA_INVALID`.
-- 3 valid packages: `web.session.cookie-flags`, `web.config.security-headers`,
-  `web.authz.object-access`.
-- 5 invalid fixtures, each rejected **for the expected reason**:
-  `missing_provenance`, `shell_string_step`, `wrong_risk_level`, `unsigned`,
-  `bad_semver`.
-- **Proof:** `tests/unit/test_skill_lint.py` asserts the reason, not just failure.
+- 3 valid packages, and 5 invalid fixtures each rejected **for the expected reason**.
 
-### 3.6 `labs/` — three black-box targets
+### 3.10 `labs/` — black-box targets
 
-`docker-compose.dev.yml` (382 lines), project `ai-hacker-dev`, three networks:
-`control-net` (Postgres, MinIO — normal bridge), `worker-net` (`internal: true`,
-reserved for workers), and `lab-net` (`internal: true`, **no route out**).
-The scope-aware `egress-proxy` service named in ADR 009 is **not built yet**; it is a
-Phase 1 deliverable, so no platform process can reach a lab today.
+`docker-compose.dev.yml` keeps the platform control-plane on `control-net`/`worker-net`
+and labs exclusively on `lab-net` (`internal: true`). Lab containers publish **no host
+ports**; the egress proxy is the sole bridge (ADR 009).
 
-| Service | Purpose | State |
-|---|---|---|
-| `postgres` (pgvector) | system of record | healthy |
-| `minio` | object store | healthy |
-| `juice-shop` | OWASP Juice Shop | healthy (probe fixed 2026-11-29) |
-| `crapi-postgres`, `crapi-mongodb`, `mailhog`, `crapi-identity`, `crapi-workshop`, `crapi-community`, `crapi-web` | OWASP crAPI stack | healthy |
-| `aegis-shop` | purpose-built FastAPI target, `AEGIS_FIXED=0` | healthy |
-| `aegis-shop-fixed` | same app, `AEGIS_FIXED=1` (differential twin) | healthy |
+| Service | Purpose |
+|---|---|
+| `postgres` (pgvector) | system of record |
+| `minio` | object store |
+| `juice-shop` | OWASP Juice Shop |
+| `crapi-*` / `mailhog` | OWASP crAPI stack |
+| `aegis-shop` | FastAPI target with seeded BOLA and missing function-level authz |
+| `aegis-shop-fixed` | differential twin returning 403 for unauthorized callers |
 
-**Aegis Shop** is real, not a placeholder: 410-line FastAPI backend with login,
-sessions, `/api/me`, own-orders, order detail, staged checkout
-(`cart → address → pay`), and admin user endpoints. Two seeded flaws: BOLA on
-`GET /api/orders/{id}` and missing function-level authz on `/api/admin/users`.
-The fixed twin returns 403 for non-owner / non-admin callers. A 437-line React/Vite
-frontend (`src/App.jsx`, `src/main.jsx`, `src/styles.css`) now exists.
+`ground_truth.yaml` exists per lab and opens with
+`# SCORING ONLY - the platform must never read this file`. No platform code references
+`labs/` or `ground_truth`.
 
-`ground_truth.yaml` exists per lab (2 / 2 / 3 issues) and every file opens with
-`# SCORING ONLY - the platform must never read this file`. No Python file anywhere
-in the platform references `labs/` or `ground_truth`.
+### 3.11 Compose platform services
 
-`labs/reset.ps1` and `labs/reset.sh` restart the stateless Aegis targets; crAPI's
-reset is documented as intentionally manual because its state is in volumes.
-
-### 3.7 Tooling and CI
-
-- `uv` workspace with 18 member packages; `requires-python >=3.12`
-- `ruff` with `S` (bandit) rules and banned-API entries that forbid raw HTTP outside
-  `workers/`
-- `mypy --strict` on `contracts`, `policy_engine`, `evidence`
-- `pytest` + `Hypothesis`, `filterwarnings = ["error"]`, `--strict-markers`
-- `pre-commit`: yaml/toml checks, ruff, **gitleaks**, and the strict mypy run
-- `.github/workflows/ci.yml`: `lint → types → unit (incl. TUI headless) →
-  integration (compose) → schema compatibility`
-- `.gitleaks.toml` with allow-lists for the obvious lab-only defaults
-
-### 3.8 `apps/tui/` — the read-only Phase 0 console
-
-A real Textual app (`uv run kairos`, 6 screens, 879 Python lines including tests):
-
-| Screen | What it renders | Live source |
-|---|---|---|
-| Dashboard | Phase 0 tracks + 8 exit criteria | tables parsed from `STATUS.md` |
-| Contracts | 17 exported models, fields, required, enum values | `contracts.registry`, Pydantic schemas |
-| Status | the full status document | `STATUS.md` |
-| ADRs | 9 decisions with full text | `docs/adr/*.md` |
-| Labs | canonical internal endpoints | ADR 009 constants |
-| Help | keys, sources, boundary, invariants | inline |
-
-- `tui/phase0.py` resolves the repo root, parses Markdown tables, ADR headers and
-  status labels, and reads contract metadata; no socket, no HTTP, no subprocess.
-- Nothing is hard-coded as “progress”: the dashboard numbers and both tables come
-  from files that exist. The lab screen is documentation and says so.
-- `uv run kairos --check` mounts all six screens headlessly and fails if a table is
-  empty; `--screenshot PATH` writes an SVG. CI runs the `--check` form.
-- **Proof:** `tests/unit/test_tui_phase0.py` — 4 tests (table parser, artifact loader,
-  status tables, all six screens with populated tables).
-- It imports `contracts` and `tui.*` only, so the `tui` import-linter contract keeps
-  it a client. Phase 1 live screens must be fed by the Application API.
+`docker-compose.dev.yml` now also defines `api`, `runner`, `worker` and `egress-proxy`.
+The API is published on loopback `127.0.0.1:8000` for the host TUI; the proxy control
+route is published on loopback `127.0.0.1:8118` for local developer control. No lab
+ports are published. A shared object volume is mounted into `api` and `worker`.
+There is no platform Dockerfile yet: the services run the uv workspace from a bind
+mount. Migrations are not run automatically by these services.
 
 ---
 
 ## 4. What is a stub — named explicitly
 
 Every package below exists, is installed in the workspace, and passes lint, types
-and import boundaries — but contains **one docstring line and no logic**.
+and import boundaries — but contains no working implementation for its final role.
 
 | Path | State |
 |---|---|
+| `services/orchestrator/` Temporal deployment | **not implemented**; `local-durable-runner` instead (ADR 010) |
 | `agents/` | empty. No planner, recon, researcher, tester, validator or reporter |
-| `workers/` | empty. No egress proxy, no HTTP worker, no browser worker |
-| `services/api/` | empty. No FastAPI app, no endpoints |
-| `services/orchestrator/` | empty. No Temporal workflows or activities |
 | `services/agent_scheduler/` | empty |
 | `services/model_gateway/` | empty. No provider adapters, no prompt redaction |
 | `services/skill_registry/` | empty. No package storage, signing or promotion |
 | `services/knowledge_ingestion/` | empty. No collectors, parsers or sanitisation |
 | `services/cve_intelligence/` | empty. No feeds, no differential testing |
-| `services/verification/` | empty. No independent validator, no differential engine |
+| `services/verification/` differential engine | integrity Validator exists; no differential comparator, confidence scoring or finding promotion |
 | `services/correlation/` | empty. No dedup, no chain building |
 | `services/reporting/` | empty. No renderers |
-| `apps/tui/` Phase 1 screens | **not built**: no API client, event stream, assessment wizard, live execution, evidence viewer or write actions. Only the read-only Phase 0 console exists |
-| `infrastructure/database/session.py` | engine factory only; no repository layer |
+| Browser worker | not implemented; only a bounded, deterministic passive HTTP GET sweep is wired |
+| Authenticated workflows | auth profiles use the encrypted local SecretStore, but no login automation runs |
+| Finding confirmation | the Validator verifies hashes/scope and caps at `PROBABLE`; no differential control can yet produce `CONFIRMED` |
 
-There is **no** egress proxy, **no** Temporal server, **no** model provider, **no**
-browser automation, **no** report generator, and **no** running backend service. The
-platform cannot perform an assessment yet — by design, Phase 0 is contracts only. The
-TUI console runs, but it only renders local Phase 0 artifacts.
+Phase 1 is a **narrow walking skeleton**, not a complete assessment product. It can
+create an explicitly authorized assessment, run a bounded deterministic passive GET sweep
+through the isolated proxy, store hashed evidence and expose the result through the API/TUI.
+It cannot yet extract discovered links, authenticate, reason, validate, correlate or report.
 
 ---
 
@@ -275,33 +323,29 @@ TUI console runs, but it only renders local Phase 0 artifacts.
 
 | Invariant | Current mechanism | Strength |
 |---|---|---|
-| 1 · No target without authorization | `engagement_violations` (approved + unexpired); no network code exists to bypass it | strong at contract level, not yet wired to a worker |
+| 1 · No target without authorization | API create requires expiry + approver; start blocks expired/unapproved rules; proxy checks scope before DNS/connect | strong for the wired path |
 | 2 · Agents propose, never execute | `import-linter`: `agents` → `workers`/`socket`/`http` forbidden; no agent code yet | structural, holds |
-| 3 · Evidence before intelligence | `ConfidenceStatus` enum + `FindingProof` requiring evidence refs; no validator yet | contract-level |
-| 4 · Nothing incomplete renders as clean | `TERMINAL_ASSESSMENT_STATES` / `TERMINAL_TASK_STATUSES`, `PARTIAL_FAILURE`, `COMPLETED_WITH_LIMITATIONS` | strong (closed enum) |
-| 5 · Workers are network-isolated | Only `workers` may import `socket`/`http`; labs verified on `internal: true` `lab-net` with external egress blocked; the egress proxy is still Phase 1 | structural, holds by absence |
-| 6 · Credentials are references | `AuthProfile` holds `secret://` refs; `SecretStore` Protocol; lab defaults are obvious and allow-listed | strong at contract level |
-| 7 · Deterministic before probabilistic | policy validators and skill lint are pure functions with property tests | strong |
-| 8 · Contracts first | 44 models, `extra="forbid"`, `schema_version`, 17 golden fixtures, compatibility gate | strong |
+| 3 · Evidence before intelligence | worker stores canonical bytes + SHA-256; deterministic Validator re-hashes and checks scope; verdict capped at `PROBABLE` | strong against agent claims; no `CONFIRMED` shortcut |
+| 4 · Nothing incomplete renders as clean | `TERMINAL_ASSESSMENT_STATES` / `TERMINAL_TASK_STATUSES`, `PARTIAL_FAILURE`, `COMPLETED_WITH_LIMITATIONS`; runner records failure states | strong |
+| 5 · Workers are network-isolated | only `workers` may import `socket`/`http`; proxy is sole bridge into `internal: true` `lab-net`; no lab host ports | structural, verified |
+| 6 · Credentials are references | `AuthProfile` holds `secret://` refs; API token and worker token come from files/env, never request bodies; gitleaks passes | strong |
+| 7 · Deterministic before probabilistic | policy validators, state machine, worker client, hashing and skill lint are pure/tested code | strong |
+| 8 · Contracts first | 44 core models + API DTOs, `extra="forbid"`, `schema_version`, 17 golden fixtures, compatibility gate | strong |
 
 ---
 
-## 6. Phase 0 exit criteria scorecard
+## 6. Phase 1 walking-skeleton exit criteria
 
 | # | Criterion | Status |
 |---|---|---|
-| 1 | Every contract imports, validates, round-trips against checked-in JSON | **Met** — 17 golden fixtures |
-| 2 | Every invalid skill fixture rejected for the expected reason | **Met** — reason asserted per fixture |
-| 3 | `audit_events` UPDATE-rejection trigger test passes | **Met** — UPDATE and DELETE, both tables |
-| 4 | `import-linter` passes on the skeleton | **Met** — 4 contracts kept |
-| 5 | CI green on a fresh clone | **Not verifiable here** — repo has no commits/remote; local pipeline, `uv sync --frozen`, gitleaks and TUI check pass |
-| 6 | Lab targets start with one command | **Met** — all 12 containers up; reachable in `lab-net`; no host ports; external egress blocked (§7.1) |
-| 7 | No code opens a socket to a real target | **Met** — no target-facing network code exists; TUI opens no socket; enforced statically |
-| 8 | Nothing reads lab source/internals as a shortcut | **Met** — zero platform references to `labs/` or `ground_truth`; the TUI shows ADR 009 URLs, not scoring files |
-
-**Verdict: 7 of 8 verified on this machine, 1 unverifiable without a remote CI run.**
-Phase 0 is complete as a local gate; exit criterion 5 closes only when the workflow
-runs on a pushed commit.
+| 1 | API-backed TUI replaces read-only viewer | **Met** — 7 screens; `phase0.py` and its test deleted |
+| 2 | API persists authorization, scope, tasks, evidence, audit and outbox in one write path | **Met** — `AssessmentService` + repositories |
+| 3 | Policy checked before any connection | **Met** — proxy denies before DNS/connect; policy check is a dry run |
+| 4 | Worker/proxy isolated; no target sockets outside `workers` | **Met** — import-linter + compose networks |
+| 5 | Events ordered and resumable | **Met** — outbox sequence, `since_seq`, WebSocket replay with dedupe |
+| 6 | Failure never renders clean | **Met** — terminal states + explicit failure records |
+| 7 | Local durable runner works without claiming Temporal | **Met** — ADR 010, health reports local runner |
+| 8 | CI green on a fresh clone | **Not verifiable here** — no remote; the full local gate is green (see §2) |
 
 ---
 
@@ -309,83 +353,44 @@ runs on a pushed commit.
 
 ### 7.1 Resolved: labs are internal-only (ADR 009)
 
-The host-reachability conflict is closed. ADR 009 chose the architecturally
-consistent option: lab containers stay exclusively on `lab-net` (`internal: true`),
-no lab host ports are published, and all lab URLs use canonical service names
-(`http://aegis-shop:8000`, `http://juice-shop:3000`, `http://crapi-web:80`).
-`ground_truth.yaml` files, the Aegis README, and both reset scripts now agree.
+Lab containers stay exclusively on `lab-net` (`internal: true`), publish no host ports,
+and use canonical service names (`http://aegis-shop:8000`, `http://juice-shop:3000`,
+`http://crapi-web:80`). Host browser access is intentionally unavailable. Do not add host
+ports to fix that — it would weaken invariant 5.
 
-Verified 2026-11-29:
+### 7.2 Resolved: Temporal timing conflict (ADR 010)
 
-```
-from juice-shop container -> http://aegis-shop:8000/api/health  => 200 {"status":"ok"}
-from juice-shop container -> http://example.com                => blocked (EAI_AGAIN)
-host curl http://127.0.0.1:8080/api/health                     => connection refused
-docker port aegis-shop / juice-shop / crapi-web                => no mappings
-```
-
-Trade-off: manual browser inspection from the host now needs an authorized proxy or
-an explicit developer tunnel. Do not add host ports to fix that — that would weaken
-invariant 5.
-
-Operational notes: always `--force-recreate` after editing compose (older containers
-caused a `crapi-identity` crash loop on missing `SMTP_AUTH`). `crapi-web` and
-`crapi-workshop` can stay in `Created` while dependencies start, so use
-`up -d --wait` and re-run `up -d` for stragglers.
-
-### 7.2 Resolved: Juice Shop healthcheck (2026-11-29)
-
-The probe used `node -e …`, but the image's entrypoint is `/nodejs/bin/node` and
-`/nodejs/bin` is not on `PATH`. The app answered HTTP 200 while Docker reported
-permanent `unhealthy`. The probe now uses the absolute path.
+ADR 002 selected Temporal as the target workflow engine. Phase 1 needs a local durable
+runner first. ADR 010 records that conflict and the deferral; ADR 002 was not silently
+edited. Do not describe the local runner as Temporal.
 
 ### 7.3 Git repository exists, but CI has still never run
 
-`git init` has been run, so `.gitignore` and `.gitleaks.toml` now have a real index.
-But the branch has **no commits and no remote**, so the workflow in
-`.github/workflows/ci.yml` has never executed. Consequences:
+There is a local root commit (`159abc3 Phase 0 baseline: contracts, policy, labs, and gate`),
+but no remote. The workflow in `.github/workflows/ci.yml` has never executed. "CI green on
+a fresh clone" remains unproven end to end; `uv sync --frozen --all-packages` and every
+local gate command pass here.
 
-- "CI green on a fresh clone" remains unproven end to end.
-- `uv sync --frozen --all-packages` passes locally, so the lockfile is at least valid.
-- `gitleaks` is now a CI step (`scripts/run_gitleaks.py`, pinned container) and passes
-  locally (1.05 MB scanned, no leaks); it no longer depends on a developer's local binary.
+### 7.4 Compose services are config-validated, not fully smoke-tested
 
-**Action:** commit, push to a remote, and let the workflow run once. That is the only
-way to close exit criterion 5.
+`docker compose -f docker-compose.dev.yml config --quiet` passes. The four platform
+services have no dedicated Dockerfile: they run the uv workspace from a bind mount, so
+first start pulls/uv-syncs dependencies. Database migrations are still a separate
+`uv run alembic upgrade head` step.
 
-### 7.4 Resolved: Aegis Shop frontend source is present
-
-`labs/aegis-shop/frontend/src/` now contains `main.jsx`, `App.jsx` and `styles.css`, so
-`index.html` resolves its entry point. The Vite production build is **not** exercised
-by the Python test suite; run it before relying on the SPA for browser discovery.
-
-### 7.5 Resolved: duplicate `just.md` removed
-
-Only `CLAUDE.md` remains as the persistent instruction file; there is no second copy
-to drift.
-
-### 7.6 Scoring surface is still thin
+### 7.5 Scoring surface is still thin
 
 3 labs with 2 / 2 / 3 seeded issues satisfies "at least one seeded issue", but it is a
-narrow benchmark. Consider adding: a session-fixation case to Aegis Shop, an
-access-control case to Juice Shop beyond the stock challenges, and a mass-assignment
-case to crAPI. Each needs `required_evidence` and a `fixed_twin_expectation` so the
-Validator has something deterministic to check.
+narrow benchmark. Consider adding a session-fixation case to Aegis Shop, an
+access-control case to Juice Shop beyond the stock challenges, and a mass-assignment case
+to crAPI. Each needs `required_evidence` and a `fixed_twin_expectation`.
 
-### 7.7 Invariants 1, 3 and 5 are enforced by *absence*, not by machinery
+### 7.6 Invariants 3 and 5 are only partly exercised
 
-There is still no worker, no egress proxy and no Validator, so the rules cannot be
-violated because nothing can act. That is acceptable for Phase 0 but must not be
-mistaken for enforcement. Phase 1 must land the scope-aware egress proxy and the
-Validator before any lab traffic is generated.
-
-### 7.8 The TUI is a Phase 0 console, not the Phase 1 assessment UI
-
-`apps/tui` now launches, but it is deliberately read-only. It has no API client, no
-WebSocket event stream, no assessment wizard, no write action and no live worker
-activity, because the Application API and workflow engine do not exist yet. It reads
-local artifacts only. Phase 1 still has to build the API-backed screens described in
-ADR 006; do not treat the console as that work.
+Evidence is hashed and stored, and the deterministic Validator checks integrity and scope
+but caps at `PROBABLE`; there is no differential control or `CONFIRMED` path yet. The proxy
+is implemented and tested with replay transports, but browser and authenticated workers do
+not exist. This is acceptable for a walking skeleton, not for a production assessment.
 
 ---
 
@@ -393,20 +398,16 @@ ADR 006; do not treat the console as that work.
 
 | Phase | Scope | State |
 |---|---|---|
-| **0** | Architecture, contracts, DB, skills, labs, ADRs, read-only console | **Done, 7/8 criteria verified** |
-| 1 | TUI + policy engine + Temporal workflow | **Not started** (the Phase 0 console is not this) |
-| 2 | Discovery: HTTP + browser workers, egress proxy | Not started |
-| 3 | Authenticated testing, auth profiles, object map | Not started |
+| **0** | Architecture, contracts, DB, skills, labs, ADRs 001–009 | **Done** |
+| **1** | API-backed TUI, policy engine, local durable runner, worker/proxy | **Walking skeleton implemented**; Temporal deferred (ADR 010) |
+| 2 | Full HTTP + browser discovery | Partial: bounded passive GET sweep over authorized paths; no link extraction or browser |
+| 3 | Authenticated testing, auth profiles, object map | Partial: profiles and encrypted secret refs; no login automation or object map |
 | 4 | Model gateway, agents, hypothesis generation | Not started |
-| 5 | Verification, evidence validation, confidence gating | Not started |
+| 5 | Verification, evidence validation, confidence gating | Partial: deterministic integrity Validator only; no differential control or confidence engine |
 | 6 | Skill registry, signing, promotion pipeline | Not started |
 | 7 | Knowledge ingestion + CVE intelligence | Not started |
 | 8 | Correlation, dedup, CVSS, reporting | Not started |
 | 9 | Hardening, benchmark runs, scoring against ground truth | Not started |
-
-Phase 0 delivered roughly **10% of the total build**, and close to **100% of the
-interfaces** later phases depend on. No later phase should need to change a contract
-shape; if it does, that is a `schema_version` bump plus a compatibility note.
 
 ---
 
@@ -417,20 +418,20 @@ shape; if it does, that is a `schema_version` bump plus a compatibility note.
 uv sync --frozen --all-packages
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy contracts/src services/policy_engine/src services/evidence/src services/orchestrator/src services/api/src workers/src apps/tui/src
+uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src workers/src apps/tui/src
 uv run lint-imports
 uv run python scripts/run_gitleaks.py
 uv run pytest -q tests/unit
 uv run kairos --check
 uv run python scripts/export_schemas.py --check
 uv run python scripts/check_schema_compat.py
-docker compose -f docker-compose.dev.yml up -d --force-recreate --wait
+docker compose -f docker-compose.dev.yml config --quiet
 $env:AIHACKER_TEST_DATABASE_URL = "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker"
 uv run pytest -q tests/integration
 ```
 
-Expected: every command exits 0; 87 unit + 8 integration tests pass; the TUI mounts
-all six screens; gitleaks reports no leaks. To inspect the console interactively run
+Expected: every command exits 0; 169 unit and 13 integration tests pass; the TUI mounts
+all seven screens; gitleaks reports no leaks. To inspect the shell interactively run
 `uv run kairos` in a real terminal (the headless check is what CI and this file use).
 
 ---
@@ -440,4 +441,9 @@ all six screens; gitleaks reports no leaks. To inspect the console interactively
 | Date | Change |
 |---|---|
 | 2026-11-29 | Initial status file. Verified Phase 0 locally; found lab host-reachability gap, missing git repo, incomplete Aegis frontend, `just.md` duplicate. |
-| 2026-11-29 | Added the read-only Textual Phase 0 console (6 screens, headless check, 4 tests); verified labs are internal-only with external egress blocked; confirmed ADR 009, the Aegis frontend and the `just.md` cleanup; refreshed counts, CI checks and remaining gaps. |
+| 2026-11-29 | Added the read-only Textual Phase 0 console (6 screens, headless check, 4 tests); verified labs are internal-only with external egress blocked; confirmed ADR 009, the Aegis frontend and the `just.md` cleanup. |
+| 2026-11-29 | Replaced the Phase 0 viewer with the API-backed Phase 1 shell, API, local runner, worker, egress proxy and tests. Added ADR 010, compose platform services, shared API DTO validation fixes, and the shared `ApiError` handler. Deleted `apps/tui/src/tui/phase0.py` and `tests/unit/test_tui_phase0.py`. |
+| 2026-11-29 | Fixed TUI create-form validation crashes by rendering exception strings with Textual markup disabled; added a notification-enabled regression test. Added current-status notes and Phase 1 deviation notes to both source-of-truth architecture/plan documents. |
+| 2026-11-29 | Expanded the runner from one probe to a bounded passive GET sweep derived only from authorized paths; added pure discovery tests and idempotent multi-target runner tests. Added direct SecretStore/redaction tests and corrected docs to record the encrypted local SecretStore as implemented. |
+| 2026-11-29 | Added the deterministic evidence Validator: re-hashes object-store bytes, enforces assessment/task scope, ignores agent claims and caps verdict at `PROBABLE` until a differential control exists. Added six unit tests. |
+| 2026-11-29 | Fixed the integration WebSocket fixture to replay a real second outbox event and supplied the Phase 1 `audit_events.seq` in append-only trigger fixtures. Integration: 13 passed. |

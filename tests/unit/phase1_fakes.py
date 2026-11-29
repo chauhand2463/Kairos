@@ -1,0 +1,304 @@
+"""In-memory fakes shared by the Phase 1 unit tests.
+
+Nothing in this module opens a socket, writes to PostgreSQL, or contacts a
+target. The transports replay canned httpx responses and the unit-of-work
+fakes keep their state in plain dictionaries.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from evidence.hashing import sha256_hex
+
+from aihacker_database import AssessmentRow, InvalidTransition
+from contracts.assessment import Assessment, EngagementRules
+from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
+from contracts.evidence import Evidence
+from contracts.execution import ExecutionResult
+from contracts.interfaces import StoredObject
+from contracts.task import Task
+
+UNIT_TEST_NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+
+
+class RecordingTransport(httpx.BaseTransport):
+    """Record every request and replay one canned response (or raise)."""
+
+    def __init__(
+        self,
+        status_code: int = 200,
+        content: bytes = b"{}",
+        headers: dict[str, str] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self.content = content
+        self.headers = headers if headers is not None else {"content-type": "application/json"}
+        self.error = error
+        self.requests: list[httpx.Request] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return httpx.Response(
+            self.status_code,
+            content=self.content,
+            headers=self.headers,
+            request=request,
+        )
+
+
+class InMemoryObjectStore:
+    """Async object-store fake holding evidence bytes in a dict."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.puts: list[tuple[str, bytes, str]] = []
+
+    async def put(self, key: str, data: bytes, content_type: str) -> StoredObject:
+        self.puts.append((key, data, content_type))
+        self.objects[key] = data
+        return StoredObject(
+            object_ref=f"object://{key}",
+            sha256=sha256_hex(data),
+            size_bytes=len(data),
+            content_type=content_type,
+        )
+
+    async def get(self, key: str) -> bytes:
+        return self.objects[key]
+
+    async def exists(self, key: str) -> bool:
+        return key in self.objects
+
+
+class InMemoryWorkflowStore:
+    """Mutable state shared by all fake unit-of-work instances in a test."""
+
+    def __init__(
+        self,
+        *,
+        assessment_id: str = "asmt_001",
+        state: AssessmentState = AssessmentState.AUTHORIZED,
+        rules: EngagementRules | None = None,
+        paused: bool = False,
+        requests_used: int = 0,
+        terminal_reason: str | None = None,
+    ) -> None:
+        self.assessment = Assessment(
+            assessment_id=assessment_id,
+            name="Unit test assessment",
+            state=state,
+            engagement_id="eng_001",
+            created_at=UNIT_TEST_NOW,
+            updated_at=UNIT_TEST_NOW,
+            terminal_reason=terminal_reason,
+        )
+        self.rules = rules
+        self.paused = paused
+        self.requests_used = requests_used
+        self.preflight: dict[str, Any] | None = None
+        self.tasks: dict[str, Task] = {}
+        self.executions: dict[str, ExecutionResult] = {}
+        self.evidence: dict[str, Evidence] = {}
+        self.audit: list[dict[str, Any]] = []
+        self.outbox: list[dict[str, Any]] = []
+        self.intent_rows: list[Any] = []
+        self.transitions: list[tuple[AssessmentState, AssessmentState, str | None]] = []
+
+    @property
+    def assessment_id(self) -> str:
+        return self.assessment.assessment_id
+
+    @property
+    def row(self) -> AssessmentRow:
+        return AssessmentRow(
+            assessment=self.assessment,
+            paused=self.paused,
+            requests_used=self.requests_used,
+            preflight=self.preflight,
+        )
+
+    @property
+    def event_types(self) -> list[str]:
+        return [str(event["event_type"]) for event in self.outbox]
+
+    def transition(
+        self,
+        new_state: AssessmentState,
+        *,
+        expected: tuple[AssessmentState, ...] | list[AssessmentState],
+        terminal_reason: str | None = None,
+        finished_at: datetime | None = None,
+    ) -> None:
+        """Mimic the repository's optimistic expected-state guard."""
+
+        current = self.assessment.state
+        if current not in expected:
+            raise InvalidTransition(f"assessment {self.assessment_id!r} is not in {expected}")
+        reason = terminal_reason if new_state in TERMINAL_ASSESSMENT_STATES else None
+        self.assessment = self.assessment.model_copy(
+            update={
+                "state": new_state,
+                "terminal_reason": reason,
+                "updated_at": finished_at or self.assessment.updated_at,
+            }
+        )
+        self.transitions.append((current, new_state, reason))
+
+
+class FakeSession:
+    """Only the surface used by ``record_intent``."""
+
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self.store = store
+
+    def add(self, value: Any) -> None:
+        self.store.intent_rows.append(value)
+
+    def flush(self) -> None:
+        return None
+
+
+class FakeAssessmentRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def list_active(self, *, limit: int = 50) -> list[AssessmentRow]:
+        if self._store.paused or self._store.assessment.state in TERMINAL_ASSESSMENT_STATES:
+            return []
+        return [self._store.row][:limit]
+
+    def get(self, assessment_id: str) -> AssessmentRow | None:
+        return self._store.row if assessment_id == self._store.assessment_id else None
+
+    def get_rules(self, assessment_id: str) -> EngagementRules | None:
+        return self._store.rules if assessment_id == self._store.assessment_id else None
+
+    def set_preflight(self, assessment_id: str, report: dict[str, Any]) -> None:
+        if assessment_id != self._store.assessment_id:
+            raise InvalidTransition(f"unknown assessment {assessment_id!r}")
+        self._store.preflight = report
+
+    def transition(
+        self,
+        assessment_id: str,
+        *,
+        expected: tuple[AssessmentState, ...] | list[AssessmentState],
+        new_state: AssessmentState,
+        terminal_reason: str | None = None,
+        finished_at: datetime | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if assessment_id != self._store.assessment_id:
+            raise InvalidTransition(f"unknown assessment {assessment_id!r}")
+        self._store.transition(
+            new_state,
+            expected=expected,
+            terminal_reason=terminal_reason,
+            finished_at=finished_at,
+        )
+
+    def increment_requests(self, assessment_id: str, *, max_total: int) -> int | None:
+        if assessment_id != self._store.assessment_id:
+            raise InvalidTransition(f"unknown assessment {assessment_id!r}")
+        if self._store.requests_used >= max_total:
+            return None
+        self._store.requests_used += 1
+        return self._store.requests_used
+
+
+class FakeTaskRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get_by_task_id(self, task_id: str) -> Task | None:
+        return self._store.tasks.get(task_id)
+
+    def create(self, task: Task) -> Task:
+        self._store.tasks[task.task_id] = task
+        return task
+
+    def update_status(self, task_id: str, status: Any, *, error_code: Any = None) -> Task:
+        existing = self._store.tasks[task_id]
+        updated = existing.model_copy(update={"status": status, "error_code": error_code})
+        self._store.tasks[task_id] = updated
+        return updated
+
+
+class FakeExecutionRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get_by_action_id(self, action_id: str) -> ExecutionResult | None:
+        return next(
+            (item for item in self._store.executions.values() if item.action_id == action_id),
+            None,
+        )
+
+    def create(self, result: ExecutionResult) -> ExecutionResult:
+        self._store.executions[result.execution_id] = result
+        return result
+
+
+class FakeEvidenceRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def create(self, evidence: Evidence) -> Evidence:
+        self._store.evidence[evidence.evidence_id] = evidence
+        return evidence
+
+
+class FakeAuditRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def append(self, **kwargs: Any) -> None:
+        self._store.audit.append(kwargs)
+
+
+class FakeOutboxRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def append(self, **kwargs: Any) -> None:
+        self._store.outbox.append(kwargs)
+
+
+class FakeUnitOfWork:
+    """Context manager with the repositories the runner and proxy use."""
+
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self.store = store
+        self.session = FakeSession(store)
+        self.assessments = FakeAssessmentRepository(store)
+        self.tasks = FakeTaskRepository(store)
+        self.executions = FakeExecutionRepository(store)
+        self.evidence = FakeEvidenceRepository(store)
+        self.audit = FakeAuditRepository(store)
+        self.outbox = FakeOutboxRepository(store)
+
+    def __enter__(self) -> FakeUnitOfWork:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
+
+class FakeUnitOfWorkFactory:
+    """Callable factory returning a fresh unit over the same in-memory state."""
+
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self.store = store
+        self.units: list[FakeUnitOfWork] = []
+
+    def __call__(self) -> FakeUnitOfWork:
+        unit = FakeUnitOfWork(self.store)
+        self.units.append(unit)
+        return unit

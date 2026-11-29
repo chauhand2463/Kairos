@@ -1,0 +1,104 @@
+"""Assessment lifecycle endpoints."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
+
+from api.auth import require_api_token
+from api.deps import get_assessment_service
+from api.services.assessment_service import AssessmentService
+from contracts.api_models import (
+    AssessmentDetail,
+    AssessmentListResponse,
+    AuthProfileDraft,
+    CancelAssessmentRequest,
+    CreateAssessmentRequest,
+    EvidenceListResponse,
+    LifecycleRequest,
+    ProbeActionRequest,
+    ProbeResponse,
+    ScopeUpdateRequest,
+    TaskListResponse,
+)
+
+router = APIRouter(
+    prefix="/assessments",
+    tags=["assessments"],
+    dependencies=[Depends(require_api_token)],
+)
+
+Service = Annotated[AssessmentService, Depends(get_assessment_service)]
+
+
+@router.get("", response_model=AssessmentListResponse)
+def list_assessments(service: Service, limit: int = 50, offset: int = 0) -> AssessmentListResponse:
+    return service.list_assessments(limit=limit, offset=offset)
+
+
+@router.post("", response_model=AssessmentDetail, status_code=status.HTTP_201_CREATED)
+def create_assessment(request: CreateAssessmentRequest, service: Service) -> AssessmentDetail:
+    return service.create(request)
+
+
+@router.get("/{assessment_id}", response_model=AssessmentDetail)
+def get_assessment(assessment_id: str, service: Service) -> AssessmentDetail:
+    return service.get_detail(assessment_id)
+
+
+@router.put("/{assessment_id}/scope", response_model=AssessmentDetail)
+def update_scope(
+    assessment_id: str, request: ScopeUpdateRequest, service: Service
+) -> AssessmentDetail:
+    return service.update_scope(assessment_id, request)
+
+
+@router.post("/{assessment_id}/auth-profiles", response_model=AssessmentDetail)
+def add_auth_profile(
+    assessment_id: str, request: AuthProfileDraft, service: Service
+) -> AssessmentDetail:
+    return service.add_auth_profile(assessment_id, request)
+
+
+@router.post("/{assessment_id}/start", response_model=AssessmentDetail)
+def start_assessment(assessment_id: str, service: Service) -> AssessmentDetail:
+    return service.start(assessment_id)
+
+
+@router.post("/{assessment_id}/pause", response_model=AssessmentDetail)
+def pause_assessment(
+    assessment_id: str, request: LifecycleRequest, service: Service
+) -> AssessmentDetail:
+    return service.pause(assessment_id, request)
+
+
+@router.post("/{assessment_id}/resume", response_model=AssessmentDetail)
+def resume_assessment(
+    assessment_id: str, request: LifecycleRequest, service: Service
+) -> AssessmentDetail:
+    return service.resume(assessment_id, request)
+
+
+@router.post("/{assessment_id}/cancel", response_model=AssessmentDetail)
+def cancel_assessment(
+    assessment_id: str, request: CancelAssessmentRequest, service: Service
+) -> AssessmentDetail:
+    return service.cancel(assessment_id, request)
+
+
+@router.post("/{assessment_id}/policy-check", response_model=ProbeResponse)
+def policy_check(
+    assessment_id: str, request: ProbeActionRequest, service: Service
+) -> ProbeResponse:
+    return service.policy_check(assessment_id, request)
+
+
+@router.get("/{assessment_id}/tasks", response_model=TaskListResponse)
+def list_tasks(assessment_id: str, service: Service) -> TaskListResponse:
+    return service.list_tasks(assessment_id)
+
+
+@router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)
+def list_evidence(assessment_id: str, service: Service) -> EvidenceListResponse:
+    return service.list_evidence(assessment_id)

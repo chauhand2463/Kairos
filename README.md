@@ -4,10 +4,11 @@ An evidence-driven, policy-controlled **black-box** security assessment platform
 The platform observes targets only from the outside; it never reads a target's source
 or internals.
 
-> **Current state: Phase 0 only.** Contracts, database schema, policy validators,
-> skill linting, lab targets and a read-only TUI console exist. There is no API, no
-> worker, no egress proxy and no assessment execution yet. See
-> [`STATUS.md`](STATUS.md) for the authoritative build status and open gaps.
+> **Current state:** Phase 0 is complete. Phase 1 has an implemented local
+> walking skeleton: API, durable runner, isolated worker, scope-aware egress proxy,
+> hashed evidence, ordered events and an API-backed TUI. Temporal is **not**
+> running; ADR 010 records the explicit deferral. See [`STATUS.md`](STATUS.md)
+> for the authoritative build status and named stubs.
 
 ---
 
@@ -17,84 +18,49 @@ or internals.
 |---|---|---|
 | Python | 3.12+ | all workspace packages declare `requires-python >=3.12` |
 | [uv](https://docs.astral.sh/uv/) | current | workspace sync, lockfile, running tools |
-| Docker Desktop | current | PostgreSQL/MinIO integration tests and the lab stack |
+| Docker Desktop | current | PostgreSQL/MinIO, platform services and the lab stack |
 
-The TUI needs a **real interactive terminal** (PowerShell, Windows Terminal, Git Bash,
-macOS Terminal, etc.). It will not run through a pipe or a non-TTY shell.
+The TUI needs a **real interactive terminal**. Use `uv run kairos --check` for the
+headless CI/smoke path.
 
 ---
 
-## 1. Install
-
-From the repository root:
+## 1. Install and local authentication
 
 ```bash
 uv sync --all-packages
 ```
 
-For the exact locked set (what CI uses):
+Create a local, untracked API token before starting the platform:
 
 ```bash
-uv sync --frozen --all-packages
+mkdir -p .kairos
+# Write any local-development token to .kairos/api-token; never commit it.
 ```
+
+The API and the TUI both read `.kairos/api-token` by default. `KAIROS_API_TOKEN`
+or `KAIROS_API_TOKEN_FILE` overrides it. The directory is ignored by git.
 
 ---
 
-## 2. Run the TUI
-
-```bash
-uv run kairos
-```
-
-Alternatives:
-
-```bash
-uv run python -m tui
-```
-
-| Key | Screen |
-|---|---|
-| `1` | Dashboard — Phase 0 tracks, exit criteria, live artifact counts |
-| `2` | Contracts — exported models, fields, required fields, enums |
-| `3` | Status — the full `STATUS.md` |
-| `4` | ADRs — `docs/adr/*.md` |
-| `5` | Labs — canonical internal lab endpoints |
-| `6` / `?` | Help |
-| `r` | Re-read `STATUS.md`, contracts and ADRs |
-| `q` | Quit |
-
-The TUI is deliberately **read-only**. It opens no sockets and displays only local
-artifacts; it never fabricates assessment progress.
-
-Headless check (used by CI, no interactive terminal required):
-
-```bash
-uv run kairos --check
-```
-
-Save a screenshot while checking:
-
-```bash
-uv run kairos --check --screenshot .kairos/dashboard.svg
-```
-
----
-
-## 3. Start the local infrastructure and labs
+## 2. Start the stack
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --wait
+uv run alembic upgrade head
 ```
 
-This starts:
+Compose starts:
 
-- `postgres` (pgvector) — platform database, published on `localhost:5432`
-- `minio` (S3-compatible) — object store, console on `localhost:9001`
-- Juice Shop, the crAPI stack, MailHog, Aegis Shop and its fixed twin
+- `postgres` (pgvector) on loopback `5432`, and `minio` on loopback `9000/9001`
+- `api` on loopback `127.0.0.1:8000`
+- `egress-proxy` control route on loopback `127.0.0.1:8118`
+- `worker` and `runner` on the internal worker network
+- Juice Shop, crAPI, MailHog, Aegis Shop and its fixed twin
 
-All lab containers are attached **only** to `lab-net` (`internal: true`). They publish
-**no host ports** and have **no internet route**; this is ADR 009. Address them by
-service name from inside `lab-net`:
+All lab containers remain attached **only** to `lab-net` (`internal: true`). They
+publish **no host ports** and have no internet route (ADR 009/ADR 010). The
+egress proxy is the sole bridge into `lab-net`.
 
 | Target | Internal URL |
 |---|---|
@@ -104,62 +70,80 @@ service name from inside `lab-net`:
 | Aegis Shop (vulnerable) | `http://aegis-shop:8000` |
 | Aegis Shop (fixed twin) | `http://aegis-shop-fixed:8000` |
 
-Check a lab from another lab container:
+Host browser access to labs is intentionally unavailable. Do not add lab host
+ports; that would weaken the worker-isolation invariant.
 
-```bash
-docker exec ai-hacker-dev-juice-shop-1 /nodejs/bin/node \
-  -e "fetch('http://aegis-shop:8000/api/health').then(r=>r.text()).then(console.log)"
-```
-
-Expected: `{"status":"ok","service":"aegis-shop","version":"0.1.0","fixed":false}`.
-
-Because labs are internal-only, `http://127.0.0.1:8080` and the other old host URLs
-will **not** work. Manual browser inspection requires an authorized proxy or tunnel;
-do not add host ports to labs.
-
-Stop the stack:
-
-```bash
-docker compose -f docker-compose.dev.yml down
-```
-
-Remove the stateful volumes (Postgres, MinIO, crAPI databases):
-
-```bash
-docker compose -f docker-compose.dev.yml down -v
-```
-
-After editing `docker-compose.dev.yml`, recreate containers so old definitions are not
-reused:
-
-```bash
-docker compose -f docker-compose.dev.yml up -d --force-recreate --wait
-```
+Stop the stack with `docker compose -f docker-compose.dev.yml down`, or remove
+stateful volumes with `down -v`. After editing compose, use `up -d --force-recreate --wait`.
 
 ---
 
-## 4. Run the database migrations
-
-The integration tests create and migrate the schema themselves. To run Alembic
-against the dev database:
+## 3. Run the TUI
 
 ```bash
-uv run alembic upgrade head
+uv run kairos
 ```
 
-The database URL comes from `alembic.ini` / the environment. Dev credentials are the
-obvious lab-only defaults `aihacker` / `aihacker_dev_only`; never reuse them.
+The shell talks only to the local Application API. It never imports a service,
+worker, agent or database module, and never contacts a target directly.
+
+| Key | Screen |
+|---|---|
+| `1` | Assessments — live list, health, state and request budget |
+| `2` | Detail — scope, tasks, executions for the selected assessment |
+| `3` | Events — durable outbox replay plus live WebSocket updates |
+| `4` | Evidence — stored artifacts and redacted previews |
+| `5` | Audit — hash-chain verification |
+| `6` | Create — assessment wizard with explicit private-range opt-in |
+| `7` / `?` | Help |
+| `r` | Refresh from the API |
+| `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment |
+| `k` | Run a passive policy check (no execution) |
+
+Headless check (fake client, no network):
+
+```bash
+uv run kairos --check
+```
+
+If the API is not running or the token is missing, the shell renders
+`API UNAVAILABLE` with a safe error message instead of crashing. Failed or partial
+reads are never shown as a clean assessment list.
+
+---
+
+## 4. Walking-skeleton flow
+
+1. Create an assessment in screen `6`. For lab targets, enable **Allow private
+   lab ranges** and provide the Docker `lab-net` CIDR (for example
+   `172.16.0.0/12`).
+2. Start it in screen `1`. Expired or unapproved authorization moves the
+   assessment to `BLOCKED`; it is never silently started.
+3. The local durable runner performs preflight, commits a deterministic, capped
+   set of passive `GET` tasks derived from the authorized paths, and asks the
+   isolated worker to execute them through the egress proxy. Every request is
+   policy-evaluated before any connection.
+4. The worker stores canonical request/response bytes in the shared object
+   volume and returns a hashed `Evidence` record.
+5. The runner writes task, execution, evidence, audit and outbox state in
+   committed transactions. The TUI renders those API records; nothing is
+   inferred from target internals.
+6. The deterministic Validator re-hashes the stored bytes and checks scope. It
+   can raise a candidate to `PROBABLE`, but cannot produce `CONFIRMED` without
+   an independent differential control.
+
+Temporal remains the target workflow architecture (ADR 002). The current
+`workflow_engine` value is `local-durable-runner`; do not read it as Temporal.
 
 ---
 
 ## 5. Verify the project
 
-Run the same gates as CI:
-
 ```bash
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy contracts/src services/policy_engine/src services/evidence/src \
+  services/verification/src infrastructure/database/src \
   services/orchestrator/src services/api/src workers/src apps/tui/src
 uv run lint-imports
 uv run python scripts/run_gitleaks.py
@@ -169,15 +153,15 @@ uv run python scripts/export_schemas.py --check
 uv run python scripts/check_schema_compat.py
 ```
 
-Integration tests need PostgreSQL running:
+Integration tests need PostgreSQL:
 
 ```bash
 AIHACKER_TEST_DATABASE_URL="postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker" \
   uv run pytest -q tests/integration
 ```
 
-Expected today: 87 unit tests and 8 integration tests pass, the TUI check mounts all
-six screens, and gitleaks reports no leaks.
+Exact pass counts and any environment limitations are recorded in `STATUS.md`.
+A skipped test is not a pass, and a partial run is never shown as clean.
 
 ---
 
@@ -185,45 +169,29 @@ six screens, and gitleaks reports no leaks.
 
 | Path | Contents |
 |---|---|
-| `contracts/` | frozen Pydantic v2 boundary models, enums, Protocols, exported JSON Schemas |
-| `services/policy_engine/` | pure rules-of-engagement validators |
-| `services/evidence/` | canonical content hashing |
-| `infrastructure/database/` | SQLAlchemy 2 models, Alembic migration, append-only triggers |
+| `contracts/` | frozen Pydantic v2 boundary models, enums, Protocols, shared API DTOs, exported JSON Schemas |
+| `services/api/` | local token-authenticated FastAPI application and lifecycle service |
+| `services/orchestrator/` | deterministic state machine and local durable runner (Temporal deferred) |
+| `services/policy_engine/` | pure rules-of-engagement validators and evaluator |
+| `services/evidence/` | canonical hashing, object store and audit helpers |
+| `workers/` | isolated worker control API and sole scope-aware lab egress proxy |
+| `infrastructure/database/` | SQLAlchemy 2 models, Alembic migrations, append-only triggers, repositories |
 | `skills/` | skill manifest v1 valid packages and invalid fixtures |
-| `apps/tui/` | read-only Phase 0 Textual console |
+| `apps/tui/` | API-backed Textual assessment shell |
 | `labs/` | black-box benchmark targets and scoring-only ground truth |
-| `agents/`, `workers/`, `services/*` | Phase 1+ stubs; named as stubs in `STATUS.md` |
-| `docs/adr/` | architecture decisions 001–009 |
+| `agents/`, `services/*` other than API/orchestrator | mostly Phase 1+ stubs; see `STATUS.md` |
+| `docs/adr/` | architecture decisions 001–010 |
 | `tests/` | unit, integration, benchmark, e2e and security suites |
-| `STATUS.md` | the one build-status file |
 
 ---
 
-## 7. Troubleshooting
-
-**`stdin is not a tty`** — launch `uv run kairos` from an interactive terminal, not
-from a pipe, CI step or non-interactive shell. Use `uv run kairos --check` headless.
-
-**A lab URL refuses connection from the host** — expected. Labs are internal-only by
-ADR 009; use a container on `lab-net` or the Phase 1 egress proxy (not built yet).
-
-**`crapi-identity` crash-loops** — containers were created from an older compose
-definition. Recreate with `up -d --force-recreate --wait`.
-
-**`crapi-web` / `crapi-workshop` stay `Created`** — dependencies were still starting.
-Run `up -d --wait`, then re-run `up -d` for stragglers.
-
-**`uv sync --frozen` fails** — the lockfile does not match `pyproject.toml`. Fix the
-dependency change and commit the updated `uv.lock`; do not bypass `--frozen`.
-
----
-
-## 8. Safety rules
+## 7. Safety rules
 
 - Never assess a target without a recorded, unexpired `EngagementRules` authorization.
-- Agents propose; they never execute or confirm. Only `workers` may open sockets, and
-  only through the scope-aware egress proxy.
-- `Confirmed` requires stored, hashed, reproducible evidence validated by the
-  Validator.
-- Credentials are always references (`secret://...`), never values.
+- Agents propose; they never execute or confirm. Only `workers` opens target sockets,
+  and only through the scope-aware egress proxy.
+- `Confirmed` requires stored, hashed, reproducible evidence plus an independent control;
+  the current Validator can verify evidence but cannot produce `Confirmed` by itself.
+- Credentials are always references (`secret://...`) outside the SecretStore.
 - `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
+- Credential values must never be printed, logged, committed or put in API payloads.

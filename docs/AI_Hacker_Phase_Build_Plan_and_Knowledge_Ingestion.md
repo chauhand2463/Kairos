@@ -22,6 +22,14 @@ AI Hacker  |  Phase-wise Build Plan and Knowledge Ingestion Solution
 
 28 November 2026 
 
+> **Current implementation status (29 November 2026).** Phase 0 is complete. Phase 1 has a
+> narrow API-backed walking skeleton: token-authenticated Application API, deterministic
+> `local-durable-runner`, isolated worker and scope-aware egress proxy, hashed evidence,
+> ordered outbox events and a seven-screen Textual shell. This plan remains the statement of
+> the **target** build; [STATUS.md](../STATUS.md) is authoritative for current results and named
+> stubs. [ADR 010](adr/010-phase1-local-durable-runner.md) records the temporary deferral of
+> Temporal; do not mark Temporal-specific acceptance criteria green until that ADR is retired.
+
 ## **Contents** 
 
 |**Part 1. Build Strategy and Roadmap**|**3**|
@@ -384,7 +392,7 @@ A real product shell on a real backend: create, persist, scope, start, pause, re
 |---|---|---|
 |1A Backend core|FastAPI app, auth for the local API, assessment CRUD, outbox relay, WebSocket<br>event hub, audit service|Typed API plus event stream|
 |1B Policy and<br>secrets|Pure-function policy engine, SecretStore (encrypted local vault), redaction library|Deterministic authorization|
-|1C Workflow|Temporal workflow for the assessment state machine, signals, activities with<br>persisted transitions|Durable lifecycle|
+|1C Workflow|Temporal workflow for the assessment state machine, signals and activities<br>(target, ADR 002). Phase 1 skeleton uses `local-durable-runner` per ADR 010|Current API reports<br>`local-durable-runner`; Temporal deferred|
 |1D TUI|Textual app: dashboard, wizard, live screen, logs, help; HTTP/WebSocket client<br>only|Usable interface|
 
 
@@ -408,6 +416,17 @@ A real product shell on a real backend: create, persist, scope, start, pause, re
 8. **TUI.** Screens: Dashboard, Assessments list, Create wizard (target, scope, auth profiles, limits, authorization record, review), Live execution, Logs, Help. Typed confirmation of the target hostname before Start. All state comes from the API; the TUI never opens a database or a socket to a target. 
 
 9. **Probe action.** A stub worker performs one policy-approved GET on the target root. Demonstrate ALLOW for an in-scope origin and DENY for an out-of-scope one, both visible in the TUI and in the audit log. 
+
+**Implemented Phase 1 deviation (ADR 010).** The current walking skeleton implements steps 1,
+2, 3, 4, 5, 8 and 9 in narrow form. Step 4 uses a Fernet-encrypted local `SecretStore`:
+plaintext values enter only through the authenticated create flow and leave as `secret://`
+references. Step 6 (Temporal) is not implemented. Step 9 is currently a bounded, deterministic
+passive GET sweep over authorized paths, with no link extraction from observed bodies. An
+independent deterministic Validator re-hashes stored bytes and caps its verdict at `PROBABLE`;
+no differential control or `CONFIRMED` promotion exists yet. The lifecycle boundary is
+implemented by `services/orchestrator` with PostgreSQL as the durability
+boundary, and the API reports `workflow_engine: local-durable-runner`. Keep Temporal-specific
+tests and exit criteria marked as future work, not as passed.
 
 Companion to: AI Hacker Complete Architecture and Engineering Blueprint (22 Nov 2026) 
 
@@ -478,7 +497,10 @@ class AssessmentWorkflow:
 
 - Policy: one unit test per deny code plus Hypothesis properties (an origin outside the set is never allowed; excluded path always beats allowed path; expired engagement always denies). 
 
-- Workflow: Temporal test environment with time skipping; pause mid-run, kill the worker, restart, confirm resume without repeating committed steps. 
+- Workflow (target when Temporal lands): Temporal test environment with time skipping; pause mid-run, kill the worker, restart, confirm resume without repeating committed steps.
+
+- Workflow (current Phase 1): unit tests cover the explicit transition matrix, stored-execution
+  recovery and idempotent re-runs in the local runner. They do **not** prove Temporal recovery.
 
 - Outbox: kill the relay between commit and publish; TUI reconnect with since_seq receives every event exactly once in order. 
 
@@ -492,7 +514,7 @@ class AssessmentWorkflow:
 
 - Out-of-scope and expired-engagement actions are denied, recorded and shown as visible statuses. 
 
-- Audit chain verifies; credentials never appear in logs, API responses or Temporal history (grep test over captured output). 
+- Audit chain verifies; credentials never appear in logs, API responses or Temporal history (grep test over captured output). Temporal history checks remain future work while ADR 010 is active.
 
 - No business logic inside TUI screens (import-linter proof). 
 
@@ -1566,7 +1588,7 @@ AI Hacker  |  Phase-wise Build Plan and Knowledge Ingestion Solution
 |4|Enumerations including the 16-code error taxonomy; Finding and Hypothesis models|Schema compatibility check in CI|
 |5|Alembic migration v1 with the blueprint tables plus outbox and objects; append-only<br>triggers|Up/down/up works; UPDATE on audit<br>rows fails|
 |6|SkillManifest model and JSON Schema; 3 valid and 5 invalid fixtures|Lint test rejects each invalid fixture|
-|7|docker-compose: Postgres with pgvector, MinIO, Temporal dev, Juice Shop, crAPI|One command starts everything|
+|7|docker-compose: Postgres with pgvector, MinIO, Juice Shop, crAPI; platform API, runner, worker and egress proxy. Temporal dev is a target service, not in the current skeleton (ADR 010)|One command starts everything|
 |8|Aegis Shop lab v0: three roles, ownership, two seeded flaws, fixed twin,<br>ground_truth.yaml|Reset script under 30 seconds|
 |9|Interfaces as Protocols with in-memory fakes (SecretStore, ObjectStore,<br>ModelProvider, Worker)|Fakes used in unit tests|
 |10|Policy engine skeleton with 6 deny codes and first Hypothesis properties|Properties pass on 1,000 generated<br>cases|

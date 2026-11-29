@@ -93,10 +93,10 @@ def _seed_audit(engine: Engine) -> None:
             text(
                 """
                 INSERT INTO audit_events (
-                    event_id, assessment_id, event_type, actor, action,
+                    seq, event_id, assessment_id, event_type, actor, action,
                     payload, prev_hash, hash
                 ) VALUES (
-                    'audit_db', 'asmt_db', 'TEST_EVENT', 'pytest', 'seed',
+                    1, 'audit_db', 'asmt_db', 'TEST_EVENT', 'pytest', 'seed',
                     '{}'::jsonb, repeat('0', 64), repeat('a', 64)
                 )
                 """

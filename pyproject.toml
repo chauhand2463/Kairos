@@ -39,6 +39,7 @@ dev = [
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
     "pg8000>=1.31.6",
+    "httpx2>=2.16.2",
 ]
 
 [tool.uv.workspace]
@@ -94,7 +95,7 @@ select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM", "RUF", "S", "TID", "PT"]
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S311", "TID251"]
+"tests/**" = ["S101", "S105", "S106", "S107", "S311", "TID251"]
 "labs/**" = ["B008", "S101", "S105", "S106", "S311", "S608", "TID251"]
 "workers/**" = ["TID251"]
 "scripts/**" = ["S101"]
@@ -128,6 +129,8 @@ module = [
     "policy_engine.*",
     "evidence",
     "evidence.*",
+    "verification",
+    "verification.*",
 ]
 strict = true
 
@@ -149,7 +152,7 @@ markers = [
 filterwarnings = ["error"]
 
 [tool.coverage.run]
-source = ["contracts", "policy_engine", "evidence", "skills", "aihacker_database"]
+source = ["contracts", "policy_engine", "evidence", "verification", "skills", "aihacker_database"]
 
 [tool.importlinter]
 root_packages = [

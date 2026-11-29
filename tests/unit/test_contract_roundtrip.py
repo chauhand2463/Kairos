@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tests.fixtures.samples import sample_contracts
 
 from contracts.base import CURRENT_SCHEMA_VERSION
 from contracts.enums import ErrorCode
 from contracts.registry import SCHEMA_MODELS
 from contracts.schema_export import snake_case
+from tests.fixtures.samples import sample_contracts
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "golden"
 

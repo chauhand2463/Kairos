@@ -126,12 +126,24 @@ class CreateAssessmentRequest(ContractModel):
     def _validate_profiles(cls, values: list[str]) -> list[str]:
         return [validate_token(value) for value in values]
 
+    @model_validator(mode="after")
+    def _check_wildcard_opt_in(self) -> Self:
+        if not self.allow_wildcard_origins and any("*" in origin for origin in self.target_origins):
+            raise ValueError("wildcard origins require allow_wildcard_origins=true")
+        return self
+
 
 class ScopeUpdateRequest(ContractModel):
     target: EngagementTarget
     allow_wildcard_origins: bool = False
     allow_private_ranges: bool = False
     allowed_private_cidrs: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_wildcard_opt_in(self) -> Self:
+        if not self.allow_wildcard_origins and any("*" in origin for origin in self.target.origins):
+            raise ValueError("wildcard origins require allow_wildcard_origins=true")
+        return self
 
 
 class CancelAssessmentRequest(ContractModel):

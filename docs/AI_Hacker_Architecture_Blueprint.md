@@ -4,6 +4,14 @@ Evidence-driven, policy-controlled black-box security assessment platform
 
 22 November 2026 
 
+> **Current implementation status (29 November 2026).** Phase 0 is complete and Phase 1 has a
+> narrow API-backed walking skeleton. This blueprint remains the statement of the **target**
+> architecture; [STATUS.md](../STATUS.md) is the authoritative record of what is actually green,
+> stubbed or unverified. One temporary, recorded deviation applies:
+> [ADR 010](adr/010-phase1-local-durable-runner.md) uses `local-durable-runner` for the Phase 1
+> skeleton, while Temporal from [ADR 002](adr/002-workflow-engine.md) remains the target workflow engine.
+> No target source, architecture document or internal access is ever an input to the platform.
+
 ## **1. Executive architecture decision** 
 
 The strongest approach is to build AI Hacker as an **evidence-driven, policy-controlled security assessment platform** , rather than a collection of autonomous agents that repeatedly ask an LLM what to do next. 
@@ -140,6 +148,15 @@ Recommended: **Temporal** for durable workflows (history, retries, cancellation,
 - The worker _performs_ the authorized operation. 
 
 - The evidence engine determines what was _observed_ . 
+
+**Phase 1 implementation note.** The target remains Temporal (ADR 002). The running walking
+skeleton implements the same lifecycle boundary in `services/orchestrator` with PostgreSQL
+as the durability boundary; `/health` reports `workflow_engine: local-durable-runner`.
+Its observation step is a capped set of passive GETs derived only from authorized paths;
+it does not yet extract links or reason about observed bodies. The independent Validator in
+`services/verification` re-hashes stored bytes and caps its verdict at `PROBABLE` until a
+differential control exists; no agent claim can produce `CONFIRMED`. Do not describe the
+current runner as Temporal until ADR 010 is retired.
 
 ### **4.3 Agent communication** 
 
@@ -548,6 +565,12 @@ Irreversible or consequential actions require explicit confirmation. Scope viola
 
 The TUI never touches database tables, runs tools or calls LLM providers. It talks over HTTP/WebSocket to a local Application API, which uses domain services, the workflow engine and workers. A future web dashboard can reuse the same backend. The TUI receives real events (for example <mark>TASK</mark> _ <mark>STATUS</mark> _ <mark>CHANGED</mark> with previous and new status) and **never fabricates progress** . 
 
+**Phase 1 implementation note.** `apps/tui` is an API-backed Textual shell with seven screens
+(assessments, detail, events, evidence, audit, create and help). It imports contracts,
+stdlib, HTTP/WebSocket clients and Textual only; import-linter proves it cannot reach a
+service, worker, agent or database module. Transport failures render as `API UNAVAILABLE`,
+and untrusted text such as validation errors is rendered with markup disabled.
+
 ## **14. Technology stack and engineering decisions** 
 
 |**Layer**|**Recommendation**|**Reason**|
@@ -852,7 +875,7 @@ The first design is an LLM tool-use loop. The second is a security assessment pl
 |Overall architecture|Four-plane modular architecture (with evidence plane and persistence<br>layer)|
 |Primary interface|Python Textual TUI|
 |Backend|FastAPI and domain services|
-|Workflow ownership|Temporal|
+|Workflow ownership|Temporal (target); `local-durable-runner` for the Phase 1 skeleton per ADR 010|
 |Agent design|Six logical specialist roles|
 |Skills|Versioned, signed, contract-based packages|
 |CVE research|Source-backed, experimentally graded skill generation|

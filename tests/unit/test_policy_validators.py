@@ -16,7 +16,6 @@ from policy_engine.validators import (
     intent_violations,
     path_allowed,
 )
-from tests.fixtures.samples import NOW, sample_action_intent, sample_engagement_rules
 
 from contracts.assessment import EngagementConstraints, EngagementRules, EngagementTarget
 from contracts.enums import ActionType, ErrorCode, RiskLevel
@@ -25,6 +24,7 @@ from contracts.validation import (
     validate_explicit_origin,
     validate_origin_pattern,
 )
+from tests.fixtures.samples import NOW, sample_action_intent, sample_engagement_rules
 
 EXPIRES = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
 

@@ -1,0 +1,289 @@
+"""Egress proxy tests: deny before connecting, then replay one HTTP exchange."""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from contracts.action import ActionIntent, Target
+from contracts.assessment import (
+    AuthorizationGrant,
+    EngagementConstraints,
+    EngagementRules,
+    EngagementTarget,
+)
+from contracts.enums import ActionType, Decision, ErrorCode, RiskLevel
+from tests.fixtures.samples import LATER
+from tests.unit.phase1_fakes import (
+    UNIT_TEST_NOW,
+    FakeUnitOfWorkFactory,
+    InMemoryWorkflowStore,
+    RecordingTransport,
+)
+from workers.egress_proxy import EgressProxy, create_proxy_app
+from workers.models import ForwardRequest, PreflightRequest
+from workers.settings import WorkerSettings
+
+ASSESSMENT_ID = "asmt_001"
+ORIGIN = "http://shop.example.test:8000"
+PUBLIC_IP = "93.184.216.34"
+PRIVATE_IP = "10.0.0.5"
+
+
+def _rules(*, origin: str = ORIGIN, max_requests: int = 10) -> EngagementRules:
+    return EngagementRules(
+        engagement_id="eng_001",
+        target=EngagementTarget(
+            origins=[origin],
+            allowed_paths=["/", "/api/"],
+            excluded_paths=["/admin"],
+        ),
+        authorization=AuthorizationGrant(
+            approved=True,
+            approved_by="security-owner",
+            expires_at=LATER,
+        ),
+        constraints=EngagementConstraints(
+            allowed_categories=["reconnaissance"],
+            max_total_requests=max_requests,
+        ),
+        permitted_profiles=["anonymous"],
+    )
+
+
+def _intent(*, origin: str = ORIGIN, path: str = "/api/ping") -> ActionIntent:
+    return ActionIntent(
+        action_id="action_001",
+        assessment_id=ASSESSMENT_ID,
+        task_id="task_001",
+        action_type=ActionType.HTTP_REQUEST,
+        target=Target(origin=origin, path=path, method="GET"),
+        auth_profile="anonymous",
+        risk_level=RiskLevel.PASSIVE,
+        purpose="Phase 1 authorized black-box HTTP probe",
+        expected_evidence=["http_exchange"],
+    )
+
+
+def _settings() -> WorkerSettings:
+    return WorkerSettings(
+        database_url="unused://phase1-unit-tests",
+        worker_token="unit-token",
+        proxy_url="http://proxy.invalid:8118",
+        object_root=Path("unused-objects"),
+        timeout_seconds=5.0,
+    )
+
+
+def _proxy(
+    store: InMemoryWorkflowStore,
+    transport: RecordingTransport,
+    *,
+    resolver: Any = None,
+) -> EgressProxy:
+    return EgressProxy(
+        FakeUnitOfWorkFactory(store),
+        _settings(),
+        resolver=resolver or (lambda host, port: [PUBLIC_IP]),
+        transport=transport,
+        clock=lambda: UNIT_TEST_NOW,
+    )
+
+
+def _forward(transport: RecordingTransport, *, origin: str = ORIGIN) -> ForwardRequest:
+    return ForwardRequest(
+        assessment_id=ASSESSMENT_ID,
+        intent=_intent(origin=origin).model_dump(mode="json"),
+        headers={"accept": "*/*"},
+    )
+
+
+def _encoded_text(value: str | None) -> str:
+    assert value is not None
+    payload = json.loads(base64.b64decode(value))
+    assert list(payload) == ["bytes"]
+    return str(payload["bytes"])
+
+
+def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport(
+        status_code=200,
+        content=b'{"ok":true}',
+        headers={"content-type": "application/json", "x-lab": "aegis"},
+    )
+    response = _proxy(store, transport).forward(_forward(transport))
+
+    assert response.decision.decision is Decision.ALLOW
+    assert response.status == 200
+    assert response.headers["x-lab"] == "aegis"
+    assert base64.b64decode(response.body_b64 or "") == b'{"ok":true}'
+    assert response.resolved_ips == [PUBLIC_IP]
+    assert response.error_code is None
+    assert store.requests_used == 1
+    assert store.event_types == ["POLICY_DECISION"]
+
+    assert len(transport.requests) == 1
+    sent = transport.requests[0]
+    assert sent.method == "GET"
+    assert str(sent.url) == f"http://{PUBLIC_IP}:8000/api/ping"
+    assert sent.headers["host"] == "shop.example.test:8000"
+    assert sent.headers["accept"] == "*/*"
+
+    request_envelope = json.loads(_encoded_text(response.request_b64))
+    assert request_envelope["method"] == "GET"
+    assert request_envelope["url"] == f"http://{PUBLIC_IP}:8000/api/ping"
+    assert request_envelope["headers"]["host"] == "shop.example.test:8000"
+    assert request_envelope["body_b64"] is None
+    response_envelope = json.loads(_encoded_text(response.response_b64))
+    assert response_envelope["status"] == 200
+    assert response_envelope["body_b64"] == base64.b64encode(b'{"ok":true}').decode("ascii")
+
+
+def test_denials_happen_before_dns_or_any_connection() -> None:
+    def forbidden_resolver(host: str, port: int) -> list[str]:
+        raise AssertionError("scope denial must happen before DNS resolution")
+
+    cases = [
+        (
+            _rules(),
+            0,
+            lambda host, port: forbidden_resolver(host, port),
+            ORIGIN.replace("shop.example.test", "evil.example.test"),
+            ErrorCode.SCOPE_VIOLATION,
+        ),
+        (
+            _rules(),
+            0,
+            lambda host, port: [PRIVATE_IP],
+            ORIGIN,
+            ErrorCode.SCOPE_VIOLATION,
+        ),
+        (
+            _rules(max_requests=1),
+            1,
+            lambda host, port: forbidden_resolver(host, port),
+            ORIGIN,
+            ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+        ),
+    ]
+    for rules, used, resolver, origin, expected_code in cases:
+        store = InMemoryWorkflowStore(rules=rules, requests_used=used)
+        transport = RecordingTransport()
+        response = _proxy(store, transport, resolver=resolver).forward(
+            _forward(transport, origin=origin)
+        )
+        assert response.decision.decision is Decision.DENY
+        assert response.error_code == expected_code.value
+        assert response.status is None
+        assert response.response_b64 is None
+        assert transport.requests == []
+        assert store.requests_used == used
+        assert store.event_types == ["POLICY_DECISION"]
+
+
+def test_private_resolution_is_reported_in_denial() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport()
+    response = _proxy(store, transport, resolver=lambda host, port: [PRIVATE_IP]).forward(
+        _forward(transport)
+    )
+    assert response.resolved_ips == [PRIVATE_IP]
+    assert response.error_code == ErrorCode.SCOPE_VIOLATION.value
+    assert transport.requests == []
+
+
+def test_mismatched_assessment_id_is_rejected_before_store_access() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport()
+    request = ForwardRequest(
+        assessment_id="asmt_002",
+        intent=_intent().model_dump(mode="json"),
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        _proxy(store, transport).forward(request)
+    assert transport.requests == []
+    assert store.audit == []
+
+
+def test_transport_failure_maps_to_network_failure_code() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport(error=httpx.ConnectError("network down"))
+    response = _proxy(store, transport).forward(_forward(transport))
+
+    assert response.decision.decision is Decision.ALLOW
+    assert response.status is None
+    assert response.response_b64 is None
+    assert response.error_code == ErrorCode.NETWORK_FAILURE.value
+    assert len(transport.requests) == 1
+    assert store.requests_used == 1
+
+
+def test_preflight_checks_are_ordered_and_skip_resolution_out_of_scope() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    resolved: list[tuple[str, int]] = []
+    proxy = _proxy(
+        store,
+        RecordingTransport(),
+        resolver=lambda host, port: resolved.append((host, port)) or [PUBLIC_IP],
+    )
+
+    report = proxy.preflight(PreflightRequest(assessment_id=ASSESSMENT_ID, origin=ORIGIN))
+    assert report.passed
+    assert [check.name for check in report.checks] == ["authorization", "origin", "dns"]
+    assert all(check.passed for check in report.checks)
+    assert PUBLIC_IP in report.checks[2].detail
+    assert resolved == [("shop.example.test", 8000)]
+
+    denied = proxy.preflight(
+        PreflightRequest(
+            assessment_id=ASSESSMENT_ID,
+            origin="http://evil.example.test:8000",
+        )
+    )
+    assert not denied.passed
+    assert not denied.checks[1].passed
+    assert denied.checks[1].error_code is ErrorCode.SCOPE_VIOLATION
+    assert denied.checks[2].error_code is ErrorCode.SCOPE_VIOLATION
+    assert resolved == [("shop.example.test", 8000)]
+
+
+def test_proxy_app_requires_worker_token_for_control_routes() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport()
+    app = create_proxy_app(
+        _settings(),
+        FakeUnitOfWorkFactory(store),
+        resolver=lambda host, port: [PUBLIC_IP],
+        transport=transport,
+        clock=lambda: UNIT_TEST_NOW,
+    )
+    payload = {"assessment_id": ASSESSMENT_ID, "origin": ORIGIN}
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {
+            "status": "ok",
+            "service": "kairos-egress-proxy",
+        }
+        assert client.post("/preflight", json=payload).status_code == 401
+        assert (
+            client.post(
+                "/preflight",
+                json=payload,
+                headers={"X-Kairos-Worker-Token": "wrong"},
+            ).status_code
+            == 401
+        )
+        accepted = client.post(
+            "/preflight",
+            json=payload,
+            headers={"X-Kairos-Worker-Token": "unit-token"},
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["report"]["passed"] is True
+    assert transport.requests == []
