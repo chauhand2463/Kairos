@@ -1,7 +1,7 @@
 # AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-11-29** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**.
+> Last verified: **2026-11-30** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**.
 > Source of truth for intent: `CLAUDE.md`, `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
 

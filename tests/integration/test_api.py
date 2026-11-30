@@ -264,9 +264,9 @@ def test_inventory_endpoint_returns_only_stored_evidence_backed_inventory(
     assert [
         (item["name"], item["location"], item["observed_type"]) for item in body["parameters"]
     ] == [("include", "QUERY", "STRING")]
-    assert [
-        (item["method"], item["field_names"]) for item in body["forms"]
-    ] == [("POST", ["display_name"])]
+    assert [(item["method"], item["field_names"]) for item in body["forms"]] == [
+        ("POST", ["display_name"])
+    ]
     assert [(item["object_type"], item["object_value"]) for item in body["objects"]] == [
         ("users", "42")
     ]

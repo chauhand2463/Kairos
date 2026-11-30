@@ -57,9 +57,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("length(name) > 0", name="route_parameter_name_nonempty"),
     )
-    op.create_index(
-        "ix_route_parameters_assessment_id", "route_parameters", ["assessment_id"]
-    )
+    op.create_index("ix_route_parameters_assessment_id", "route_parameters", ["assessment_id"])
     op.create_index("ix_route_parameters_route_id", "route_parameters", ["route_id"])
 
     op.create_table(

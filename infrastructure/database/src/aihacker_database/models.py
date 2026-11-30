@@ -131,9 +131,7 @@ class Route(Base):
 class RouteParameter(Base):
     __tablename__ = "route_parameters"
     __table_args__ = (
-        UniqueConstraint(
-            "assessment_id", "route_id", "name", "location", "owning_profile"
-        ),
+        UniqueConstraint("assessment_id", "route_id", "name", "location", "owning_profile"),
         CheckConstraint("length(name) > 0", name="route_parameter_name_nonempty"),
     )
 
@@ -157,9 +155,7 @@ class RouteParameter(Base):
 
 class DiscoveredForm(Base):
     __tablename__ = "forms"
-    __table_args__ = (
-        UniqueConstraint("assessment_id", "method", "action_url", "owning_profile"),
-    )
+    __table_args__ = (UniqueConstraint("assessment_id", "method", "action_url", "owning_profile"),)
 
     form_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(

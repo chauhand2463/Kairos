@@ -540,9 +540,9 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
         ("tab", "QUERY", "STRING"),
         ("display_name", "FORM", "STRING"),
     }
-    assert [
-        (item["method"], item["field_names"]) for item in store.forms.values()
-    ] == [("POST", ["display_name"])]
+    assert [(item["method"], item["field_names"]) for item in store.forms.values()] == [
+        ("POST", ["display_name"])
+    ]
     assert "INVENTORY_UPDATED" in store.event_types
     assert store.assessment.state is AssessmentState.EXECUTION
 

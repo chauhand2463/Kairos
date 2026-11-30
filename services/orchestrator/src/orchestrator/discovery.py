@@ -563,9 +563,7 @@ def build_inventory(
 
     profile = evidence.context.auth_profile
     own_route = own_key
-    parameters: dict[
-        tuple[str, str, str, ParameterLocation, str], InventoryParameter
-    ] = {}
+    parameters: dict[tuple[str, str, str, ParameterLocation, str], InventoryParameter] = {}
     forms: dict[tuple[str, str, str], InventoryForm] = {}
 
     def add_parameter(
@@ -655,10 +653,12 @@ def build_inventory(
                 if (cleaned := _safe_parameter_name(raw)) is not None
             )
         )
-        key = (spec.method, action_url, profile)
-        previous = forms.get(key)
-        merged = tuple(dict.fromkeys((*previous.field_names, *field_names))) if previous else field_names
-        forms[key] = InventoryForm(
+        form_key = (spec.method, action_url, profile)
+        previous = forms.get(form_key)
+        merged = (
+            tuple(dict.fromkeys((*previous.field_names, *field_names))) if previous else field_names
+        )
+        forms[form_key] = InventoryForm(
             method=spec.method,
             action_url=action_url,
             path_template=template,

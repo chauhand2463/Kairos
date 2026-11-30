@@ -202,9 +202,7 @@ def test_build_inventory_extracts_forms_and_typed_parameters() -> None:
         parameter.owning_profile == "user_b" and parameter.evidence_ref == evidence.evidence_id
         for parameter in snapshot.parameters
     )
-    assert [
-        (form.method, form.action_url, form.field_names) for form in snapshot.forms
-    ] == [
+    assert [(form.method, form.action_url, form.field_names) for form in snapshot.forms] == [
         (
             "POST",
             f"{ORIGIN}/api/orders",

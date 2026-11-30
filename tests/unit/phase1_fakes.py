@@ -321,9 +321,7 @@ class FakeParameterRepository:
         key = (assessment_id, route_id, name, location, owning_profile)
         parameter_id = f"param_{len(self._store.parameters) + 1:04d}"
         self._store.parameters[key] = {
-            "parameter_id": self._store.parameters.get(key, {}).get(
-                "parameter_id", parameter_id
-            ),
+            "parameter_id": self._store.parameters.get(key, {}).get("parameter_id", parameter_id),
             "assessment_id": assessment_id,
             "route_id": route_id,
             "name": name,
