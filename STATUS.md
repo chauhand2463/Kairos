@@ -190,6 +190,9 @@ SQLAlchemy 2 models for **25 tables**: `assessments`, `scope_entries`,
 - Alembic migration `e71d4ea53cc4` creates the Phase 0 schema.
 - Alembic migration `b1f2a3c4d5e6` adds Phase 1 workflow controls and audit ordering.
 - Alembic migration `c3d4e5f6a7b8` adds `routes.observed_url` for evidence-backed inventory.
+- Alembic migration `d4e5f6a7b8c9` adds route parameters and discovered forms.
+- Alembic migration `e5f6a7b8c9d0` adds the declarative login recipe columns, the
+  `auth_sessions` table and secret-reference maps on `action_intents`.
 - `audit_events` and `evidence` are **append-only at the database level**:
   `reject_append_only_mutation()` + two triggers reject `UPDATE` and `DELETE`.
 - `upgrade → downgrade → upgrade` runs clean on an empty database.
@@ -232,7 +235,11 @@ egress-proxy health route, which is not target traffic.
 - `runner.py`: deterministic passive `GET` task construction, preflight, one execution per
   target, stored-execution recovery and idempotent re-runs. Evidence-backed inventory is
   persisted in the same transaction, integrity failures emit `INVENTORY_REJECTED`, and
-  completion waits for targets discovered during the current run
+  completion waits for targets discovered during the current run. Before execution it
+  authenticates each permitted declared profile once through the worker, persists the
+  resulting `AuthenticationResult` (a session reference, never a session value) and plans
+  replay intents that carry only `secret://` header references. Failed authentication is
+  recorded explicitly and never blocks anonymous passive discovery
 - `settings.py` / `cli.py`: local runner entry point
 
 The runner uses PostgreSQL as the durability boundary. **Temporal is not implemented.**
@@ -243,10 +250,16 @@ architecture.
 
 - `egress_proxy.py`: resolves and connects only through the scope-aware control path;
   denies on origin, path, private range or budget before DNS/connect; forwards the
-  pinned IP exchange
-- `control.py`: worker control API with `POST /preflight` and `POST /execute`,
-  authenticated with `X-Kairos-Worker-Token`
-- `models.py`: wire contracts for preflight and forward responses
+  pinned IP exchange. Repeated response headers (notably `set-cookie`) are preserved in
+  the forwarded mapping so every issued session cookie is observable
+- `control.py`: worker control API with `POST /preflight`, `POST /authenticate` and
+  `POST /execute`, authenticated with `X-Kairos-Worker-Token`. Authenticated intents resolve
+  header/body secret references locally immediately before the proxy call; captured request
+  bytes are redacted by header name and by resolved body value before evidence storage
+- `authentication.py`: declarative `API_JSON` / `UI_FORM` login through typed recipe fields
+  only, with cookie/header/JSON-body session extraction, an identity probe and redacted
+  HTTP-exchange evidence. No session value enters a contract, log or evidence artifact
+- `models.py`: wire contracts for preflight, authentication and forward responses
 - `cli.py`: `kairos-worker` and `kairos-egress-proxy` entry points
 
 Only `workers` may open target sockets. The proxy is the sole process attached to both
@@ -259,7 +272,7 @@ Seven screens, all fed by `tui/client.py` talking only to the local Application 
 | Key | Screen |
 |---|---|
 | `1` | Assessments — live list, health, state and request budget |
-| `2` | Detail — scope, tasks, executions, discovered routes and objects |
+| `2` | Detail — scope, authentication sessions, tasks, executions, discovered routes and objects |
 | `3` | Events — durable outbox replay plus live WebSocket updates |
 | `4` | Evidence — stored artifacts and redacted previews |
 | `5` | Audit — hash-chain verification |
@@ -307,9 +320,12 @@ ports**; the egress proxy is the sole bridge (ADR 009).
 `docker-compose.dev.yml` now also defines `api`, `runner`, `worker` and `egress-proxy`.
 The API is published on loopback `127.0.0.1:8000` for the host TUI; the proxy control
 route is published on loopback `127.0.0.1:8118` for local developer control. No lab
-ports are published. A shared object volume is mounted into `api` and `worker`.
-There is no platform Dockerfile yet: the services run the uv workspace from a bind
-mount. Migrations are not run automatically by these services.
+ports are published. A shared object volume is mounted into `api` and `worker`; a separate
+shared vault volume is mounted into both so credentials seeded through the API are
+resolvable by the isolated worker without any secret value crossing the control boundary.
+Credentials are never baked into the compose file or an image. There is no platform
+Dockerfile yet: the services run the uv workspace from a bind mount. Migrations are not
+run automatically by these services.
 
 ---
 
@@ -331,14 +347,16 @@ and import boundaries — but contains no working implementation for its final r
 | `services/correlation/` | empty. No dedup, no chain building |
 | `services/reporting/` | empty. No renderers |
 | Browser worker | not implemented; bounded passive HTTP GETs with link/JS/JSON extraction from captured response bytes are wired |
-| Authenticated workflows | auth profiles use the encrypted local SecretStore, but no login automation runs; discovered targets are always replayed as `anonymous` |
+| Browser-driven authenticated workflows | no browser worker; declarative HTTP login recipes, session probes and secret-referenced passive replay are implemented and tested |
 | Finding confirmation | the Validator verifies hashes/scope and caps at `PROBABLE`; no differential control can yet produce `CONFIRMED` |
 
 Phase 1 is a **narrow walking skeleton**, not a complete assessment product. It can
 create an explicitly authorized assessment, run a bounded deterministic passive GET sweep
 through the isolated proxy, extract in-scope links from verified response bytes, persist a
-route/object inventory, store hashed evidence and expose the result through the API/TUI.
-It cannot yet browse authenticated workflows, reason, correlate or report.
+route/object inventory, run declared login recipes with evidence-backed session probes,
+replay passive targets under established identities using secret references only, store
+hashed evidence and expose results through the API/TUI. It cannot yet drive a browser,
+reason, correlate or report.
 
 ---
 
@@ -351,9 +369,9 @@ It cannot yet browse authenticated workflows, reason, correlate or report.
 | 3 · Evidence before intelligence | worker stores canonical bytes + SHA-256; deterministic Validator re-hashes and checks scope; verdict capped at `PROBABLE` | strong against agent claims; no `CONFIRMED` shortcut |
 | 4 · Nothing incomplete renders as clean | `TERMINAL_ASSESSMENT_STATES` / `TERMINAL_TASK_STATUSES`, `PARTIAL_FAILURE`, `COMPLETED_WITH_LIMITATIONS`; runner records failure states | strong |
 | 5 · Workers are network-isolated | only `workers` may import `socket`/`http`; proxy is sole bridge into `internal: true` `lab-net`; no lab host ports | structural, verified |
-| 6 · Credentials are references | `AuthProfile` holds `secret://` refs; API token and worker token come from files/env, never request bodies; gitleaks passes | strong |
+| 6 · Credentials are references | `AuthProfile`, `AuthenticationResult` and `ActionIntent` hold only `secret://` refs; the worker resolves them locally from a shared encrypted vault and redacts request bytes before evidence storage; API/worker tokens come from files/env; gitleaks passes | strong |
 | 7 · Deterministic before probabilistic | policy validators, state machine, worker client, hashing and skill lint are pure/tested code | strong |
-| 8 · Contracts first | 44 core models + API DTOs, `extra="forbid"`, `schema_version`, 20 golden fixtures, compatibility gate | strong |
+| 8 · Contracts first | 47 core models + API DTOs, `extra="forbid"`, `schema_version`, 23 golden fixtures, compatibility gate | strong |
 
 ---
 
@@ -412,8 +430,10 @@ to crAPI. Each needs `required_evidence` and a `fixed_twin_expectation`.
 
 Evidence is hashed and stored, and the deterministic Validator checks integrity and scope
 but caps at `PROBABLE`; there is no differential control or `CONFIRMED` path yet. The proxy
-is implemented and tested with replay transports, but browser and authenticated workers do
-not exist. This is acceptable for a walking skeleton, not for a production assessment.
+is implemented and tested with replay transports, and the declarative HTTP authentication
+worker is implemented and tested with scripted forwards, but there is no browser worker and
+no differential control. This is acceptable for a walking skeleton, not for a production
+assessment.
 
 ---
 
@@ -424,7 +444,7 @@ not exist. This is acceptable for a walking skeleton, not for a production asses
 | **0** | Architecture, contracts, DB, skills, labs, ADRs 001–009 | **Done** |
 | **1** | API-backed TUI, policy engine, local durable runner, worker/proxy | **Walking skeleton implemented**; Temporal deferred (ADR 010) |
 | 2 | Full HTTP + browser discovery | Partial: bounded passive GETs plus link/JS/JSON extraction from verified response bytes; no browser worker |
-| 3 | Authenticated testing, auth profiles, object map | Partial: evidence-backed route/object inventory with observing profile; no login automation |
+| 3 | Authenticated testing, auth profiles, object map | Partial: evidence-backed route/object inventory with observing profile; declarative HTTP login, session probe and secret-referenced replay implemented; no browser-driven login |
 | 4 | Model gateway, agents, hypothesis generation | Not started |
 | 5 | Verification, evidence validation, confidence gating | Partial: deterministic integrity Validator only; no differential control or confidence engine |
 | 6 | Skill registry, signing, promotion pipeline | Not started |
@@ -453,7 +473,7 @@ $env:AIHACKER_TEST_DATABASE_URL = "postgresql+psycopg://aihacker:aihacker_dev_on
 uv run pytest -q tests/integration
 ```
 
-Expected: every command exits 0; 180 unit and 14 integration tests pass; the TUI mounts
+Expected: every command exits 0; 200 unit and 14 integration tests pass; the TUI mounts
 all seven screens; gitleaks reports no leaks. To inspect the shell interactively run
 `uv run kairos` in a real terminal (the headless check is what CI and this file use).
 
@@ -471,3 +491,4 @@ all seven screens; gitleaks reports no leaks. To inspect the shell interactively
 | 2026-11-29 | Added the deterministic evidence Validator: re-hashes object-store bytes, enforces assessment/task scope, ignores agent claims and caps verdict at `PROBABLE` until a differential control exists. Added six unit tests. |
 | 2026-11-29 | Fixed the integration WebSocket fixture to replay a real second outbox event and supplied the Phase 1 `audit_events.seq` in append-only trigger fixtures. Integration: 13 passed. |
 | 2026-11-29 | Added evidence-driven passive discovery: verified proxy response bytes are parsed for HTML/JSON/JS URL candidates, templated, deduplicated, policy-rechecked and persisted as a route/object inventory. Added `routes.observed_url` migration, typed inventory API/TUI DTOs and endpoint, integrity-rejection and idempotence tests. Unit: 180 passed; integration: 14 passed. |
+| 2026-11-30 | Implemented the declarative authenticated-workflows slice: typed login recipes in `AuthProfile`, `AuthenticationResult`, secret-reference maps on `ActionIntent`, `POST /authenticate` in the isolated worker, cookie/header/JSON-body extraction with an identity probe, redacted HTTP-exchange evidence, `auth_sessions` persistence and secret-referenced passive replay in the runner, an auth-session view in the API/TUI, a shared cross-process-locked vault volume, and multiple-`set-cookie` preservation in the proxy. Tightened recipe validation to require a reusable session token source. Recorded compatibility notes for the additive schema changes. Unit: 200 passed; integration: 14 passed; full local gate green. |
