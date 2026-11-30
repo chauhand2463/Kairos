@@ -12,7 +12,7 @@
 Phase 0 is complete. Phase 1 now has a real local walking skeleton: a token-authenticated
 Application API, a deterministic local durable runner, an isolated worker, a scope-aware
 egress proxy, hashed evidence storage, bounded evidence-driven passive discovery with a
-route/object inventory, ordered outbox events and an API-backed Textual shell. The old
+route/parameter/form/object inventory, ordered outbox events and an API-backed Textual shell. The old
 read-only Phase 0 viewer (`apps/tui/src/tui/phase0.py` and
 `tests/unit/test_tui_phase0.py`) has been deleted.
 
@@ -35,19 +35,20 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 | 1 · Worker + egress proxy | **Implemented (narrow)** | `workers/src/workers/` |
 | 1 · Independent evidence Validator | **Implemented (capped at `PROBABLE`)** | `services/verification/` |
 | 1 · Temporal deployment | **Stub — deliberately deferred** | ADR 010 |
+| 2 · Form/parameter inventory | **Implemented (passive, evidence-backed)** | `services/orchestrator/src/orchestrator/discovery.py`, `infrastructure/database/src/aihacker_database/models.py` |
 
 **Measured size**
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches) | 120 |
-| Python lines | ~13,200 |
-| Pydantic contract models | 44 core + shared API DTOs (inventory DTOs included) |
-| Exported JSON Schemas | 22 |
-| Golden round-trip fixtures | 20 |
-| Database tables | 22 |
+| Python files (excl. `.venv`, caches) | 121 |
+| Python lines | ~13,600 |
+| Pydantic contract models | 46 core + shared API DTOs (inventory DTOs included) |
+| Exported JSON Schemas | 24 |
+| Golden round-trip fixtures | 22 |
+| Database tables | 24 |
 | ADRs | 10 |
-| Unit tests | 180 passing |
+| Unit tests | 184 passing |
 | Integration tests | 14 (8 database + 6 API) — **passed**, see §2 |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
