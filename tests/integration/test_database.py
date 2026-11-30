@@ -18,6 +18,8 @@ EXPECTED_TABLES = {
     "auth_profiles",
     "assets",
     "routes",
+    "route_parameters",
+    "forms",
     "tasks",
     "agent_runs",
     "action_intents",

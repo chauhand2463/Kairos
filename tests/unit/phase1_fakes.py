@@ -107,6 +107,8 @@ class InMemoryWorkflowStore:
         self.executions: dict[str, ExecutionResult] = {}
         self.evidence: dict[str, Evidence] = {}
         self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.parameters: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+        self.forms: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.objects: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
@@ -299,6 +301,90 @@ class FakeRouteRepository:
         ]
 
 
+class FakeParameterRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        route_id: str,
+        name: str,
+        location: str,
+        observed_type: str,
+        source: str,
+        owning_profile: str,
+        evidence_ref: str | None,
+        first_seen_at: datetime,
+    ) -> str:
+        key = (assessment_id, route_id, name, location, owning_profile)
+        parameter_id = f"param_{len(self._store.parameters) + 1:04d}"
+        self._store.parameters[key] = {
+            "parameter_id": self._store.parameters.get(key, {}).get(
+                "parameter_id", parameter_id
+            ),
+            "assessment_id": assessment_id,
+            "route_id": route_id,
+            "name": name,
+            "location": location,
+            "observed_type": observed_type,
+            "source": source,
+            "owning_profile": owning_profile,
+            "evidence_ref": evidence_ref,
+            "first_seen_at": first_seen_at,
+        }
+        return str(self._store.parameters[key]["parameter_id"])
+
+    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+        return [
+            item
+            for (item_assessment, _, _, _, _), item in sorted(self._store.parameters.items())
+            if item_assessment == assessment_id
+        ]
+
+
+class FakeFormRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        route_id: str | None,
+        method: str,
+        action_url: str,
+        path_template: str,
+        field_names: Any,
+        owning_profile: str,
+        evidence_ref: str | None,
+        first_seen_at: datetime,
+    ) -> str:
+        key = (assessment_id, method, action_url, owning_profile)
+        form_id = f"form_{len(self._store.forms) + 1:04d}"
+        self._store.forms[key] = {
+            "form_id": self._store.forms.get(key, {}).get("form_id", form_id),
+            "assessment_id": assessment_id,
+            "route_id": route_id,
+            "method": method,
+            "action_url": action_url,
+            "path_template": path_template,
+            "field_names": list(field_names),
+            "owning_profile": owning_profile,
+            "evidence_ref": evidence_ref,
+            "first_seen_at": first_seen_at,
+        }
+        return str(self._store.forms[key]["form_id"])
+
+    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+        return [
+            item
+            for (item_assessment, _, _, _), item in sorted(self._store.forms.items())
+            if item_assessment == assessment_id
+        ]
+
+
 class FakeObjectRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
         self._store = store
@@ -361,6 +447,8 @@ class FakeUnitOfWork:
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)
         self.routes = FakeRouteRepository(store)
+        self.parameters = FakeParameterRepository(store)
+        self.forms = FakeFormRepository(store)
         self.objects = FakeObjectRepository(store)
         self.audit = FakeAuditRepository(store)
         self.outbox = FakeOutboxRepository(store)

@@ -143,6 +143,10 @@ class KairosApp(App[None]):
                 yield DataTable(id="executions-table", classes="status-table")
                 yield Static("Discovered routes", classes="section-title")
                 yield DataTable(id="routes-table", classes="status-table")
+                yield Static("Parameters", classes="section-title")
+                yield DataTable(id="parameters-table", classes="status-table")
+                yield Static("Forms", classes="section-title")
+                yield DataTable(id="forms-table", classes="status-table")
                 yield Static("Discovered objects", classes="section-title")
                 yield DataTable(id="objects-table", classes="status-table")
 
@@ -459,6 +463,39 @@ class KairosApp(App[None]):
                     route.evidence_ref or "—",
                 )
                 for route in inventory.routes
+            ]
+            if inventory is not None
+            else [],
+        )
+        self._fill_table(
+            "#parameters-table",
+            ("Route", "Name", "Location", "Type", "Source", "Profile"),
+            [
+                (
+                    f"{parameter.route_method} {parameter.route_path_template}",
+                    parameter.name,
+                    parameter.location.value,
+                    parameter.observed_type.value,
+                    parameter.source,
+                    parameter.owning_profile,
+                )
+                for parameter in inventory.parameters
+            ]
+            if inventory is not None
+            else [],
+        )
+        self._fill_table(
+            "#forms-table",
+            ("Method", "Action", "Fields", "Profile", "Evidence"),
+            [
+                (
+                    form.method,
+                    form.action_url,
+                    ", ".join(form.field_names) or "—",
+                    form.owning_profile,
+                    form.evidence_ref or "—",
+                )
+                for form in inventory.forms
             ]
             if inventory is not None
             else [],

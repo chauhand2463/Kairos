@@ -128,6 +128,57 @@ class Route(Base):
     evidence_ref: Mapped[str | None] = mapped_column(String(128))
 
 
+class RouteParameter(Base):
+    __tablename__ = "route_parameters"
+    __table_args__ = (
+        UniqueConstraint(
+            "assessment_id", "route_id", "name", "location", "owning_profile"
+        ),
+        CheckConstraint("length(name) > 0", name="route_parameter_name_nonempty"),
+    )
+
+    parameter_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    route_id: Mapped[str] = mapped_column(
+        ForeignKey("routes.route_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    location: Mapped[str] = mapped_column(String(32), nullable=False)
+    observed_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    owning_profile: Mapped[str] = mapped_column(String(128), nullable=False)
+    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DiscoveredForm(Base):
+    __tablename__ = "forms"
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "method", "action_url", "owning_profile"),
+    )
+
+    form_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    route_id: Mapped[str | None] = mapped_column(
+        ForeignKey("routes.route_id", ondelete="SET NULL"), index=True
+    )
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    action_url: Mapped[str] = mapped_column(String(2000), nullable=False)
+    path_template: Mapped[str] = mapped_column(String(2000), nullable=False)
+    field_names: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    owning_profile: Mapped[str] = mapped_column(String(128), nullable=False)
+    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Task(Base):
     __tablename__ = "tasks"
 

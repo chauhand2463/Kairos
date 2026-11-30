@@ -19,20 +19,26 @@ from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
-from policy_engine.validators import intent_violations, path_allowed
+from policy_engine.validators import intent_violations, origin_violations, path_allowed
 
 from contracts.action import ActionIntent, Target
 from contracts.assessment import EngagementRules
-from contracts.enums import ActionType, RiskLevel
+from contracts.enums import ActionType, ParameterLocation, ParameterType, RiskLevel
 from contracts.evidence import Evidence
+from contracts.validation import ALLOWED_HTTP_METHODS, validate_parameter_name
 
 MAX_DISCOVERY_TARGETS = 8
 MAX_OBSERVED_TARGETS = 8
 MAX_PASSIVE_TARGETS = MAX_DISCOVERY_TARGETS + MAX_OBSERVED_TARGETS
 MAX_INVENTORY_OBJECTS = 32
+MAX_INVENTORY_PARAMETERS = 128
+MAX_INVENTORY_FORMS = 32
+MAX_FORM_FIELDS = 64
+MAX_QUERY_PARAMETERS = 64
+MAX_JSON_PARAMETERS = 64
 MAX_EXTRACTED_LINKS = 200
 MAX_ARTIFACT_BYTES = 2_000_000
 
@@ -77,6 +83,34 @@ class InventoryRoute:
 
 
 @dataclass(frozen=True, slots=True)
+class InventoryParameter:
+    """A route parameter observed in query strings, forms or JSON bodies."""
+
+    route_method: str
+    path_template: str
+    name: str
+    location: ParameterLocation
+    observed_type: ParameterType
+    source: str
+    owning_profile: str
+    evidence_ref: str
+    first_seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryForm:
+    """An HTML form discovered in a verified response body."""
+
+    method: str
+    action_url: str
+    path_template: str
+    field_names: tuple[str, ...]
+    owning_profile: str
+    evidence_ref: str
+    first_seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class InventoryObject:
     """An object identifier first seen by an authenticated or anonymous role."""
 
@@ -90,6 +124,8 @@ class InventoryObject:
 @dataclass(frozen=True, slots=True)
 class InventorySnapshot:
     routes: tuple[InventoryRoute, ...]
+    parameters: tuple[InventoryParameter, ...]
+    forms: tuple[InventoryForm, ...]
     objects: tuple[InventoryObject, ...]
 
 
@@ -143,18 +179,119 @@ def endpoint_key(method: str, path: str) -> str:
     return f"{method.upper()} {normalize_path(path)}"
 
 
-class _LinkParser(HTMLParser):
+@dataclass(frozen=True, slots=True)
+class _FormSpec:
+    action: str
+    method: str
+    fields: tuple[tuple[str, str], ...]
+
+
+_FORM_FIELD_TAGS = frozenset({"input", "select", "textarea", "button"})
+_FORM_NUMBER_TYPES = frozenset({"number", "range"})
+
+
+class _PageParser(HTMLParser):
+    """Bounded HTML parser for links, forms and their named controls."""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.links: list[str] = []
+        self.forms: list[_FormSpec] = []
+        self._form: dict[str, Any] | None = None
+
+    def _flush_form(self) -> None:
+        if self._form is None:
+            return
+        fields = tuple(self._form["fields"][:MAX_FORM_FIELDS])
+        self.forms.append(
+            _FormSpec(
+                action=str(self._form["action"]),
+                method=str(self._form["method"]),
+                fields=fields,
+            )
+        )
+        self._form = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attribute = _HTML_LINK_ATTRIBUTES.get(tag.lower())
-        if attribute is None:
+        lowered = tag.lower()
+        attribute = _HTML_LINK_ATTRIBUTES.get(lowered)
+        if attribute is not None:
+            for key, value in attrs:
+                if key.lower() == attribute and value and len(self.links) < MAX_EXTRACTED_LINKS:
+                    self.links.append(value)
+        values = {key.lower(): value for key, value in attrs}
+        if lowered == "form":
+            self._flush_form()
+            method = (values.get("method") or "GET").upper()
+            self._form = {
+                "action": values.get("action") or "",
+                "method": method if method in ALLOWED_HTTP_METHODS else "GET",
+                "fields": [],
+            }
             return
-        for key, value in attrs:
-            if key.lower() == attribute and value and len(self.links) < MAX_EXTRACTED_LINKS:
-                self.links.append(value)
+        if lowered not in _FORM_FIELD_TAGS or self._form is None:
+            return
+        name = values.get("name")
+        if not name:
+            return
+        input_type = (values.get("type") or "").lower() if lowered == "input" else ""
+        self._form["fields"].append((name, input_type))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "form":
+            self._flush_form()
+
+    def close(self) -> None:
+        self._flush_form()
+        super().close()
+
+
+def _parse_html(text: str) -> _PageParser:
+    parser = _PageParser()
+    with suppress(ValueError):
+        parser.feed(text)
+        parser.close()
+    return parser
+
+
+def _safe_parameter_name(value: str) -> str | None:
+    try:
+        return validate_parameter_name(value)
+    except ValueError:
+        return None
+
+
+def _observed_parameter_type(value: str) -> ParameterType:
+    text = value.strip()
+    if not text:
+        return ParameterType.UNKNOWN
+    if text.lower() in {"true", "false"}:
+        return ParameterType.BOOLEAN
+    if re.fullmatch(r"-?\d{1,19}", text):
+        return ParameterType.INTEGER
+    if re.fullmatch(r"-?(?:\d+\.\d+|\d+[eE][+-]?\d+)", text):
+        return ParameterType.NUMBER
+    return ParameterType.STRING
+
+
+def _form_field_type(input_type: str) -> ParameterType:
+    if input_type in _FORM_NUMBER_TYPES:
+        return ParameterType.NUMBER
+    if input_type in {"checkbox", "radio"}:
+        return ParameterType.BOOLEAN
+    return ParameterType.STRING
+
+
+def _content_type(headers: dict[str, str]) -> str:
+    return headers.get("content-type", "").lower()
+
+
+def _extract_form_specs(artifact_bytes: bytes) -> tuple[_FormSpec, ...]:
+    body, headers = _artifact_parts(artifact_bytes)
+    text = body.decode("utf-8", errors="replace")
+    if "html" not in _content_type(headers) and not text.lstrip().startswith("<"):
+        return ()
+    return tuple(_parse_html(text).forms[:MAX_INVENTORY_FORMS])
 
 
 def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
@@ -214,8 +351,7 @@ def extract_candidate_urls(artifact_bytes: bytes) -> tuple[str, ...]:
     links: list[str] = []
 
     if "html" in content_type or text.lstrip().startswith("<"):
-        parser = _LinkParser()
-        parser.feed(text)
+        parser = _parse_html(text)
         links.extend(parser.links)
     if "json" in content_type or "javascript" in content_type or not links:
         with suppress(json.JSONDecodeError):
@@ -339,6 +475,58 @@ def _objects_from_url(url: str, evidence: Evidence) -> Iterator[InventoryObject]
         )
 
 
+def _route_in_scope(rules: EngagementRules, origin: str, path: str) -> bool:
+    """True only when both the origin and the path are explicitly in scope."""
+
+    return not origin_violations(rules, origin) and path_allowed(rules, path)
+
+
+def _query_pairs(url: str) -> tuple[tuple[str, str], ...]:
+    with suppress(ValueError):
+        pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+        return tuple(pairs[:MAX_QUERY_PARAMETERS])
+    return ()
+
+
+def _json_pairs(body: bytes, content_type: str) -> tuple[tuple[str, ParameterType], ...]:
+    """Return top-level JSON keys and their observed scalar types."""
+
+    text = body.decode("utf-8", errors="replace")
+    stripped = text.lstrip()
+    if "json" not in content_type and not stripped.startswith(("{", "[")):
+        return ()
+    with suppress(json.JSONDecodeError):
+        payload = json.loads(text)
+        objects: list[dict[str, Any]] = []
+        if isinstance(payload, dict):
+            objects.append(payload)
+        elif isinstance(payload, list):
+            objects.extend(item for item in payload[:8] if isinstance(item, dict))
+        pairs: list[tuple[str, ParameterType]] = []
+        for item in objects:
+            for key, value in item.items():
+                observed: ParameterType
+                if isinstance(value, bool):
+                    observed = ParameterType.BOOLEAN
+                elif isinstance(value, int):
+                    observed = ParameterType.INTEGER
+                elif isinstance(value, float):
+                    observed = ParameterType.NUMBER
+                elif isinstance(value, str):
+                    observed = _observed_parameter_type(value)
+                elif isinstance(value, list):
+                    observed = ParameterType.ARRAY
+                elif isinstance(value, dict):
+                    observed = ParameterType.OBJECT
+                else:
+                    observed = ParameterType.UNKNOWN
+                pairs.append((str(key), observed))
+                if len(pairs) >= MAX_JSON_PARAMETERS:
+                    return tuple(pairs)
+        return tuple(pairs)
+    return ()
+
+
 def build_inventory(
     evidence: Evidence,
     artifact_bytes: bytes,
@@ -346,7 +534,7 @@ def build_inventory(
     *,
     now: datetime,
 ) -> InventorySnapshot:
-    """Build evidence-backed route and object inventory from one observation."""
+    """Build evidence-backed route, form, parameter and object inventory."""
 
     candidates = observed_targets(evidence, artifact_bytes, rules, now=now)
     candidate_urls = [f"{item.target.origin}{item.target.path}" for item in candidates]
@@ -373,6 +561,138 @@ def build_inventory(
             observed_url=evidence.target.url,
         )
 
+    profile = evidence.context.auth_profile
+    own_route = own_key
+    parameters: dict[
+        tuple[str, str, str, ParameterLocation, str], InventoryParameter
+    ] = {}
+    forms: dict[tuple[str, str, str], InventoryForm] = {}
+
+    def add_parameter(
+        route: tuple[str, str],
+        name: str,
+        location: ParameterLocation,
+        observed_type: ParameterType,
+        source: str,
+    ) -> None:
+        cleaned = _safe_parameter_name(name)
+        if cleaned is None:
+            return
+        key = (route[0], route[1], cleaned, location, profile)
+        existing = parameters.get(key)
+        if existing is None:
+            parameters[key] = InventoryParameter(
+                route_method=route[0],
+                path_template=route[1],
+                name=cleaned,
+                location=location,
+                observed_type=observed_type,
+                source=source,
+                owning_profile=profile,
+                evidence_ref=evidence.evidence_id,
+                first_seen_at=evidence.observed_at,
+            )
+        elif (
+            existing.observed_type is ParameterType.UNKNOWN
+            and observed_type is not ParameterType.UNKNOWN
+        ):
+            parameters[key] = InventoryParameter(
+                route_method=existing.route_method,
+                path_template=existing.path_template,
+                name=existing.name,
+                location=existing.location,
+                observed_type=observed_type,
+                source=existing.source,
+                owning_profile=existing.owning_profile,
+                evidence_ref=existing.evidence_ref,
+                first_seen_at=existing.first_seen_at,
+            )
+
+    # Query parameters are read from the raw observed links and the evidence
+    # URL. The normalized inventory routes drop query strings, so using those
+    # routes here would silently discard every parameter.
+    for raw in dict.fromkeys([evidence.target.url, *extract_candidate_urls(artifact_bytes)]):
+        resolved = _resolve_candidate(evidence.target.url, raw)
+        if resolved is None:
+            continue
+        origin, path = resolved
+        if not _route_in_scope(rules, origin, path):
+            continue
+        route = own_route if raw == evidence.target.url else ("GET", normalize_path(path))
+        try:
+            absolute = urljoin(evidence.target.url, raw)
+        except ValueError:
+            continue
+        for name, value in _query_pairs(absolute):
+            add_parameter(
+                route,
+                name,
+                ParameterLocation.QUERY,
+                _observed_parameter_type(value),
+                "query_string",
+            )
+
+    # JSON response keys are body parameters of the request that returned them.
+    body, headers = _artifact_parts(artifact_bytes)
+    for name, observed_type in _json_pairs(body, _content_type(headers)):
+        add_parameter(own_route, name, ParameterLocation.BODY, observed_type, "json_body")
+
+    # Forms are recorded only when their action stays inside the engagement.
+    for spec in _extract_form_specs(artifact_bytes):
+        resolved = _resolve_candidate(evidence.target.url, spec.action)
+        if resolved is None:
+            continue
+        origin, path = resolved
+        if not _route_in_scope(rules, origin, path):
+            continue
+        template = normalize_path(path)
+        route = (spec.method, template)
+        action_url = f"{origin}{path}"
+        field_names = tuple(
+            dict.fromkeys(
+                cleaned
+                for raw, _input_type in spec.fields
+                if (cleaned := _safe_parameter_name(raw)) is not None
+            )
+        )
+        key = (spec.method, action_url, profile)
+        previous = forms.get(key)
+        merged = tuple(dict.fromkeys((*previous.field_names, *field_names))) if previous else field_names
+        forms[key] = InventoryForm(
+            method=spec.method,
+            action_url=action_url,
+            path_template=template,
+            field_names=merged[:MAX_FORM_FIELDS],
+            owning_profile=profile,
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=evidence.observed_at,
+        )
+        if route not in route_keys:
+            route_keys[route] = InventoryRoute(
+                method=route[0],
+                path_template=route[1],
+                evidence_ref=evidence.evidence_id,
+                first_seen_at=evidence.observed_at,
+                observed_url=action_url,
+            )
+        for raw, input_type in spec.fields:
+            add_parameter(
+                route,
+                raw,
+                ParameterLocation.FORM,
+                _form_field_type(input_type),
+                "form_field",
+            )
+        absolute = urljoin(evidence.target.url, spec.action)
+        for name, value in _query_pairs(absolute):
+            add_parameter(
+                route,
+                name,
+                ParameterLocation.QUERY,
+                _observed_parameter_type(value),
+                "form_action",
+            )
+
     objects: dict[tuple[str, str, str], InventoryObject] = {}
     for url in dict.fromkeys(route_urls):
         for observed in _objects_from_url(url, evidence):
@@ -383,6 +703,17 @@ def build_inventory(
     return InventorySnapshot(
         routes=tuple(
             sorted(route_keys.values(), key=lambda route: (route.method, route.path_template))
+        ),
+        parameters=tuple(
+            sorted(
+                parameters.values(),
+                key=lambda item: (item.path_template, item.name, item.location.value),
+            )[:MAX_INVENTORY_PARAMETERS]
+        ),
+        forms=tuple(
+            sorted(forms.values(), key=lambda form: (form.method, form.action_url))[
+                :MAX_INVENTORY_FORMS
+            ]
         ),
         objects=tuple(
             sorted(objects.values(), key=lambda obj: (obj.object_type, obj.object_value))[

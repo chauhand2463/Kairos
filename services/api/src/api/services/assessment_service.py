@@ -28,7 +28,9 @@ from contracts.api_models import (
     CreateAssessmentRequest,
     EvidenceListResponse,
     EvidenceView,
+    InventoryForm,
     InventoryObject,
+    InventoryParameter,
     InventoryRoute,
     InventorySnapshot,
     LifecycleRequest,
@@ -51,6 +53,8 @@ from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     ActionType,
     AssessmentState,
+    ParameterLocation,
+    ParameterType,
 )
 from contracts.interfaces import ObjectStore
 
@@ -117,6 +121,8 @@ class AssessmentService:
 
         with self._uow_factory() as unit:
             self._require(unit, assessment_id)
+            route_records = unit.routes.list(assessment_id)
+            route_index = {route.route_id: route for route in route_records}
             routes = [
                 InventoryRoute(
                     method=route.method,
@@ -125,7 +131,34 @@ class AssessmentService:
                     evidence_ref=route.evidence_ref,
                     first_seen_at=route.first_seen_at,
                 )
-                for route in unit.routes.list(assessment_id)
+                for route in route_records
+            ]
+            parameters = [
+                InventoryParameter(
+                    route_method=route.method,
+                    route_path_template=route.path_template,
+                    name=parameter.name,
+                    location=ParameterLocation(parameter.location),
+                    observed_type=ParameterType(parameter.observed_type),
+                    source=parameter.source,
+                    owning_profile=parameter.owning_profile,
+                    evidence_ref=parameter.evidence_ref,
+                    first_seen_at=parameter.first_seen_at,
+                )
+                for parameter in unit.parameters.list(assessment_id)
+                if (route := route_index.get(parameter.route_id)) is not None
+            ]
+            forms = [
+                InventoryForm(
+                    method=form.method,
+                    action_url=form.action_url,
+                    path_template=form.path_template,
+                    field_names=list(form.field_names),
+                    owning_profile=form.owning_profile,
+                    evidence_ref=form.evidence_ref,
+                    first_seen_at=form.first_seen_at,
+                )
+                for form in unit.forms.list(assessment_id)
             ]
             objects = [
                 InventoryObject(
@@ -137,7 +170,13 @@ class AssessmentService:
                 )
                 for item in unit.objects.list(assessment_id)
             ]
-            return InventorySnapshot(assessment_id=assessment_id, routes=routes, objects=objects)
+            return InventorySnapshot(
+                assessment_id=assessment_id,
+                routes=routes,
+                parameters=parameters,
+                forms=forms,
+                objects=objects,
+            )
 
     def list_audit(
         self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0

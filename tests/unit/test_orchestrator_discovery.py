@@ -16,6 +16,7 @@ from orchestrator.discovery import (
 )
 
 from contracts.assessment import EngagementRules
+from contracts.enums import ParameterLocation, ParameterType
 from tests.fixtures.samples import LATER, NOW, ORIGIN, sample_engagement_rules, sample_evidence
 
 
@@ -164,3 +165,70 @@ def test_build_inventory_keeps_owning_profile_and_templates_ids() -> None:
     ]
     assert all(item.owning_profile == "user_b" for item in snapshot.objects)
     assert all(item.evidence_ref == evidence.evidence_id for item in snapshot.objects)
+
+
+def test_build_inventory_extracts_forms_and_typed_parameters() -> None:
+    evidence = sample_evidence()
+    body = (
+        b'<html><a href="/api/orders?status=open&page=2">orders</a>'
+        b'<form method="post" action="/api/orders">'
+        b'<input name="sku" type="text">'
+        b'<input name="quantity" type="number">'
+        b'<input name="express" type="checkbox">'
+        b'<input name="bad name" type="text">'
+        b"</form></html>"
+    )
+
+    snapshot = build_inventory(
+        evidence, _response_artifact(body), sample_engagement_rules(), now=NOW
+    )
+
+    assert [(route.method, route.path_template) for route in snapshot.routes] == [
+        ("GET", "/api/orders"),
+        ("GET", "/api/orders/{id}"),
+        ("POST", "/api/orders"),
+    ]
+    assert [
+        (parameter.name, parameter.location, parameter.observed_type)
+        for parameter in snapshot.parameters
+    ] == [
+        ("express", ParameterLocation.FORM, ParameterType.BOOLEAN),
+        ("page", ParameterLocation.QUERY, ParameterType.INTEGER),
+        ("quantity", ParameterLocation.FORM, ParameterType.NUMBER),
+        ("sku", ParameterLocation.FORM, ParameterType.STRING),
+        ("status", ParameterLocation.QUERY, ParameterType.STRING),
+    ]
+    assert all(
+        parameter.owning_profile == "user_b" and parameter.evidence_ref == evidence.evidence_id
+        for parameter in snapshot.parameters
+    )
+    assert [
+        (form.method, form.action_url, form.field_names) for form in snapshot.forms
+    ] == [
+        (
+            "POST",
+            f"{ORIGIN}/api/orders",
+            ("sku", "quantity", "express"),
+        )
+    ]
+
+
+def test_build_inventory_skips_forms_and_parameters_outside_scope() -> None:
+    evidence = sample_evidence()
+    body = (
+        b'<html><a href="/api/orders?status=open">orders</a>'
+        b'<form method="post" action="/admin/login">'
+        b'<input name="password" type="password">'
+        b"</form></html>"
+    )
+
+    snapshot = build_inventory(
+        evidence, _response_artifact(body), sample_engagement_rules(), now=NOW
+    )
+
+    assert snapshot.forms == ()
+    assert all(route.path_template != "/admin/login" for route in snapshot.routes)
+    assert all(parameter.name != "password" for parameter in snapshot.parameters)
+    assert [(parameter.name, parameter.location) for parameter in snapshot.parameters] == [
+        ("status", ParameterLocation.QUERY)
+    ]

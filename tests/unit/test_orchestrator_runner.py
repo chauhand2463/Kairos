@@ -489,7 +489,11 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
     store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
     seed_intent = build_intents(ASSESSMENT_ID, rules)[0]
     seed_request = b'{"method":"GET"}'
-    seed_response = _response_artifact(b'<html><a href="/api/users/42">users</a></html>')
+    seed_response = _response_artifact(
+        b'<html><a href="/api/users/42?tab=profile">users</a>'
+        b'<form method="post" action="/api/users/42">'
+        b'<input name="display_name" type="text"></form></html>'
+    )
     seed_evidence = _evidence_for_artifacts(seed_intent, seed_request, seed_response, suffix="seed")
     observed = observed_targets(seed_evidence, seed_response, rules, now=UNIT_TEST_NOW)
     candidate_intent = next(
@@ -527,7 +531,18 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
 
     assert runner.run_once() == 1
     assert ("asmt_001", "GET", "/api/users/{id}") in store.routes
+    assert ("asmt_001", "POST", "/api/users/{id}") in store.routes
     assert ("asmt_001", "users", "42", "anonymous") in store.objects
+    assert {
+        (item["name"], item["location"], item["observed_type"])
+        for item in store.parameters.values()
+    } == {
+        ("tab", "QUERY", "STRING"),
+        ("display_name", "FORM", "STRING"),
+    }
+    assert [
+        (item["method"], item["field_names"]) for item in store.forms.values()
+    ] == [("POST", ["display_name"])]
     assert "INVENTORY_UPDATED" in store.event_types
     assert store.assessment.state is AssessmentState.EXECUTION
 

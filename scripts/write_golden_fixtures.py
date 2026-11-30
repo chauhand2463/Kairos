@@ -7,9 +7,14 @@ Run only when a contract change is intentional and versioned:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-from tests.fixtures.samples import sample_contracts
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests.fixtures.samples import sample_contracts  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_DIR = REPO_ROOT / "tests" / "fixtures" / "golden"

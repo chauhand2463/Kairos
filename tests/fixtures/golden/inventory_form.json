@@ -1,0 +1,13 @@
+{
+  "action_url": "https://shop.example.test:443/api/orders",
+  "evidence_ref": "ev_001",
+  "field_names": [
+    "quantity",
+    "sku"
+  ],
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "method": "POST",
+  "owning_profile": "user_b",
+  "path_template": "/api/orders",
+  "schema_version": "1.0"
+}

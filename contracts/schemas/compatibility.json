@@ -29,7 +29,7 @@
     "enums": {
       "notes": {},
       "schema_version": "1.0",
-      "sha256": "7fb9b9849dcf5c0efde67220a90e4c6f83224e0280ea35bca1a7af9401331e98"
+      "sha256": "5f2d52229dab8f96ea3d0a874040b47acbbf163ec807e9ee805c3d1b08e8d43e"
     },
     "evidence": {
       "notes": {},
@@ -51,10 +51,20 @@
       "schema_version": "1.0",
       "sha256": "763d25d7dc6f4507d2983cb8bf5887b07ba735f5347744f22feaf7d01072f00f"
     },
+    "inventory_form": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "58bb642f003cc39c17db3f7f42390d133e69052344ec0df2fcb0c83b9bf708e5"
+    },
     "inventory_object": {
       "notes": {},
       "schema_version": "1.0",
       "sha256": "e0834458ff6fc91878d28db4d8b810560999d3ed7b39ae422e535e3aa4a0b323"
+    },
+    "inventory_parameter": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "18ca9a90d3447dc3d5a006118df4c75c1ca2112497d64f853698f575e1fb3d92"
     },
     "inventory_route": {
       "notes": {},
@@ -64,7 +74,7 @@
     "inventory_snapshot": {
       "notes": {},
       "schema_version": "1.0",
-      "sha256": "d5519466799612d9e7138a1d037e0f673d041459885c0b25230b2b756d7a28ec"
+      "sha256": "3f8398bd1c45f8040b4013bb921e85450fded109f7df0c9f4f57289070abf7c1"
     },
     "model_request": {
       "notes": {},

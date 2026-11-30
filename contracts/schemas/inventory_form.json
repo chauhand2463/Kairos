@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "description": "An HTML form observed in verified response bytes.",
+  "properties": {
+    "action_url": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Action Url",
+      "type": "string"
+    },
+    "evidence_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evidence Ref"
+    },
+    "field_names": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "title": "Field Names",
+      "type": "array"
+    },
+    "first_seen_at": {
+      "format": "date-time",
+      "title": "First Seen At",
+      "type": "string"
+    },
+    "method": {
+      "title": "Method",
+      "type": "string"
+    },
+    "owning_profile": {
+      "title": "Owning Profile",
+      "type": "string"
+    },
+    "path_template": {
+      "title": "Path Template",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "method",
+    "action_url",
+    "path_template",
+    "owning_profile",
+    "first_seen_at"
+  ],
+  "title": "InventoryForm",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

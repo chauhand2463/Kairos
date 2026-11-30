@@ -90,6 +90,38 @@ class ObjectRecord:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class ParameterRecord:
+    """A route parameter observed in verified evidence."""
+
+    parameter_id: str
+    assessment_id: str
+    route_id: str
+    name: str
+    location: str
+    observed_type: str
+    source: str
+    owning_profile: str
+    evidence_ref: str | None
+    first_seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class FormRecord:
+    """An HTML form observed in verified evidence."""
+
+    form_id: str
+    assessment_id: str
+    route_id: str | None
+    method: str
+    action_url: str
+    path_template: str
+    field_names: tuple[str, ...]
+    owning_profile: str
+    evidence_ref: str | None
+    first_seen_at: datetime
+
+
 def _assessment_contract(row: models.Assessment) -> Assessment:
     return Assessment(
         assessment_id=row.assessment_id,
@@ -906,6 +938,171 @@ class RouteRepository:
         ]
 
 
+class ParameterRepository:
+    """Route parameters backed by observed response evidence."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        route_id: str,
+        name: str,
+        location: str,
+        observed_type: str,
+        source: str,
+        owning_profile: str,
+        evidence_ref: str | None,
+        first_seen_at: datetime,
+    ) -> str:
+        existing = self._session.scalar(
+            select(models.RouteParameter).where(
+                models.RouteParameter.assessment_id == assessment_id,
+                models.RouteParameter.route_id == route_id,
+                models.RouteParameter.name == name,
+                models.RouteParameter.location == location,
+                models.RouteParameter.owning_profile == owning_profile,
+            )
+        )
+        if existing is not None:
+            existing.observed_type = observed_type
+            existing.source = source
+            if evidence_ref is not None:
+                existing.evidence_ref = evidence_ref
+            self._session.flush()
+            return existing.parameter_id
+        parameter_id = f"param_{uuid.uuid4().hex[:24]}"
+        self._session.add(
+            models.RouteParameter(
+                parameter_id=parameter_id,
+                assessment_id=assessment_id,
+                route_id=route_id,
+                name=name,
+                location=location,
+                observed_type=observed_type,
+                source=source,
+                owning_profile=owning_profile,
+                evidence_ref=evidence_ref,
+                first_seen_at=first_seen_at,
+            )
+        )
+        self._session.flush()
+        return parameter_id
+
+    def list(self, assessment_id: str) -> list[ParameterRecord]:
+        rows = (
+            self._session.execute(
+                select(models.RouteParameter)
+                .where(models.RouteParameter.assessment_id == assessment_id)
+                .order_by(
+                    models.RouteParameter.route_id,
+                    models.RouteParameter.location,
+                    models.RouteParameter.name,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            ParameterRecord(
+                parameter_id=row.parameter_id,
+                assessment_id=row.assessment_id,
+                route_id=row.route_id,
+                name=row.name,
+                location=row.location,
+                observed_type=row.observed_type,
+                source=row.source,
+                owning_profile=row.owning_profile,
+                evidence_ref=row.evidence_ref,
+                first_seen_at=row.first_seen_at,
+            )
+            for row in rows
+        ]
+
+
+class FormRepository:
+    """HTML forms backed by observed response evidence."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(
+        self,
+        *,
+        assessment_id: str,
+        route_id: str | None,
+        method: str,
+        action_url: str,
+        path_template: str,
+        field_names: Sequence[str],
+        owning_profile: str,
+        evidence_ref: str | None,
+        first_seen_at: datetime,
+    ) -> str:
+        existing = self._session.scalar(
+            select(models.DiscoveredForm).where(
+                models.DiscoveredForm.assessment_id == assessment_id,
+                models.DiscoveredForm.method == method,
+                models.DiscoveredForm.action_url == action_url,
+                models.DiscoveredForm.owning_profile == owning_profile,
+            )
+        )
+        names = list(dict.fromkeys(field_names))
+        if existing is not None:
+            existing.route_id = route_id
+            existing.path_template = path_template
+            existing.field_names = names
+            if evidence_ref is not None:
+                existing.evidence_ref = evidence_ref
+            self._session.flush()
+            return existing.form_id
+        form_id = f"form_{uuid.uuid4().hex[:24]}"
+        self._session.add(
+            models.DiscoveredForm(
+                form_id=form_id,
+                assessment_id=assessment_id,
+                route_id=route_id,
+                method=method,
+                action_url=action_url,
+                path_template=path_template,
+                field_names=names,
+                owning_profile=owning_profile,
+                evidence_ref=evidence_ref,
+                first_seen_at=first_seen_at,
+            )
+        )
+        self._session.flush()
+        return form_id
+
+    def list(self, assessment_id: str) -> list[FormRecord]:
+        rows = (
+            self._session.execute(
+                select(models.DiscoveredForm)
+                .where(models.DiscoveredForm.assessment_id == assessment_id)
+                .order_by(models.DiscoveredForm.method, models.DiscoveredForm.action_url)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            FormRecord(
+                form_id=row.form_id,
+                assessment_id=row.assessment_id,
+                route_id=row.route_id,
+                method=row.method,
+                action_url=row.action_url,
+                path_template=row.path_template,
+                field_names=tuple(str(value) for value in row.field_names),
+                owning_profile=row.owning_profile,
+                evidence_ref=row.evidence_ref,
+                first_seen_at=row.first_seen_at,
+            )
+            for row in rows
+        ]
+
+
 class ObjectRepository:
     """Discovered object identifiers and the auth profile that observed them."""
 
@@ -987,6 +1184,8 @@ class UnitOfWork:
         self.outbox = OutboxRepository(session)
         self.objects = ObjectRepository(session)
         self.routes = RouteRepository(session)
+        self.parameters = ParameterRepository(session)
+        self.forms = FormRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

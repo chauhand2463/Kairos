@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "ParameterLocation": {
+      "enum": [
+        "PATH",
+        "QUERY",
+        "FORM",
+        "BODY",
+        "HEADER",
+        "COOKIE"
+      ],
+      "title": "ParameterLocation",
+      "type": "string"
+    },
+    "ParameterType": {
+      "enum": [
+        "STRING",
+        "INTEGER",
+        "NUMBER",
+        "BOOLEAN",
+        "ARRAY",
+        "OBJECT",
+        "UNKNOWN"
+      ],
+      "title": "ParameterType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A route parameter observed in evidence, never generated from a guess.",
+  "properties": {
+    "evidence_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evidence Ref"
+    },
+    "first_seen_at": {
+      "format": "date-time",
+      "title": "First Seen At",
+      "type": "string"
+    },
+    "location": {
+      "$ref": "#/$defs/ParameterLocation"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "observed_type": {
+      "$ref": "#/$defs/ParameterType"
+    },
+    "owning_profile": {
+      "title": "Owning Profile",
+      "type": "string"
+    },
+    "route_method": {
+      "title": "Route Method",
+      "type": "string"
+    },
+    "route_path_template": {
+      "title": "Route Path Template",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "route_method",
+    "route_path_template",
+    "name",
+    "location",
+    "observed_type",
+    "source",
+    "owning_profile",
+    "first_seen_at"
+  ],
+  "title": "InventoryParameter",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

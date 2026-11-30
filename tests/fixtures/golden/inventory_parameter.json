@@ -1,0 +1,12 @@
+{
+  "evidence_ref": "ev_001",
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "location": "QUERY",
+  "name": "include",
+  "observed_type": "STRING",
+  "owning_profile": "user_b",
+  "route_method": "GET",
+  "route_path_template": "/api/orders/{id}",
+  "schema_version": "1.0",
+  "source": "query_string"
+}

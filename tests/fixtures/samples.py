@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from contracts.action import ActionIntent, Target
-from contracts.api_models import InventoryObject, InventoryRoute, InventorySnapshot
+from contracts.api_models import (
+    InventoryForm,
+    InventoryObject,
+    InventoryParameter,
+    InventoryRoute,
+    InventorySnapshot,
+)
 from contracts.assessment import (
     Assessment,
     AuthorizationGrant,
@@ -28,6 +34,8 @@ from contracts.enums import (
     ExecutionStatus,
     LoginType,
     ModelOutcome,
+    ParameterLocation,
+    ParameterType,
     RiskLevel,
     SeverityRating,
     SkillCategory,
@@ -401,6 +409,32 @@ def sample_inventory_route() -> InventoryRoute:
     )
 
 
+def sample_inventory_parameter() -> InventoryParameter:
+    return InventoryParameter(
+        route_method="GET",
+        route_path_template="/api/orders/{id}",
+        name="include",
+        location=ParameterLocation.QUERY,
+        observed_type=ParameterType.STRING,
+        source="query_string",
+        owning_profile="user_b",
+        evidence_ref="ev_001",
+        first_seen_at=NOW,
+    )
+
+
+def sample_inventory_form() -> InventoryForm:
+    return InventoryForm(
+        method="POST",
+        action_url=f"{ORIGIN}/api/orders",
+        path_template="/api/orders",
+        field_names=["quantity", "sku"],
+        owning_profile="user_b",
+        evidence_ref="ev_001",
+        first_seen_at=NOW,
+    )
+
+
 def sample_inventory_object() -> InventoryObject:
     return InventoryObject(
         object_type="order",
@@ -415,6 +449,8 @@ def sample_inventory_snapshot() -> InventorySnapshot:
     return InventorySnapshot(
         assessment_id="asmt_001",
         routes=[sample_inventory_route()],
+        parameters=[sample_inventory_parameter()],
+        forms=[sample_inventory_form()],
         objects=[sample_inventory_object()],
     )
 
@@ -439,6 +475,8 @@ def sample_contracts() -> dict[str, ContractModel]:
         "model_response": sample_model_response(),
         "skill_manifest": sample_skill_manifest(),
         "inventory_route": sample_inventory_route(),
+        "inventory_parameter": sample_inventory_parameter(),
+        "inventory_form": sample_inventory_form(),
         "inventory_object": sample_inventory_object(),
         "inventory_snapshot": sample_inventory_snapshot(),
     }

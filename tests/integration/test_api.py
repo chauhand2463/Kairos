@@ -216,13 +216,35 @@ def test_inventory_endpoint_returns_only_stored_evidence_backed_inventory(
     assessment_id = _create(client, auth)
     factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
     with factory() as unit:
-        unit.routes.upsert(
+        route_id = unit.routes.upsert(
             assessment_id=assessment_id,
             method="GET",
             path_template="/api/users/{id}",
             evidence_ref="evd_inventory",
             first_seen_at=datetime.now(UTC),
             observed_url="http://aegis-shop:8000/api/users/42",
+        )
+        unit.parameters.upsert(
+            assessment_id=assessment_id,
+            route_id=route_id,
+            name="include",
+            location="QUERY",
+            observed_type="STRING",
+            source="query_string",
+            owning_profile="user_a",
+            evidence_ref="evd_inventory",
+            first_seen_at=datetime.now(UTC),
+        )
+        unit.forms.upsert(
+            assessment_id=assessment_id,
+            route_id=route_id,
+            method="POST",
+            action_url="http://aegis-shop:8000/api/users/42",
+            path_template="/api/users/{id}",
+            field_names=["display_name"],
+            owning_profile="user_a",
+            evidence_ref="evd_inventory",
+            first_seen_at=datetime.now(UTC),
         )
         unit.objects.upsert(
             assessment_id=assessment_id,
@@ -239,6 +261,12 @@ def test_inventory_endpoint_returns_only_stored_evidence_backed_inventory(
     assert body["assessment_id"] == assessment_id
     assert [route["path_template"] for route in body["routes"]] == ["/api/users/{id}"]
     assert body["routes"][0]["observed_url"] == "http://aegis-shop:8000/api/users/42"
+    assert [
+        (item["name"], item["location"], item["observed_type"]) for item in body["parameters"]
+    ] == [("include", "QUERY", "STRING")]
+    assert [
+        (item["method"], item["field_names"]) for item in body["forms"]
+    ] == [("POST", ["display_name"])]
     assert [(item["object_type"], item["object_value"]) for item in body["objects"]] == [
         ("users", "42")
     ]

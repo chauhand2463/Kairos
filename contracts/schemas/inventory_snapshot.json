@@ -1,5 +1,71 @@
 {
   "$defs": {
+    "InventoryForm": {
+      "additionalProperties": false,
+      "description": "An HTML form observed in verified response bytes.",
+      "properties": {
+        "action_url": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Action Url",
+          "type": "string"
+        },
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "field_names": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Field Names",
+          "type": "array"
+        },
+        "first_seen_at": {
+          "format": "date-time",
+          "title": "First Seen At",
+          "type": "string"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "owning_profile": {
+          "title": "Owning Profile",
+          "type": "string"
+        },
+        "path_template": {
+          "title": "Path Template",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "action_url",
+        "path_template",
+        "owning_profile",
+        "first_seen_at"
+      ],
+      "title": "InventoryForm",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
     "InventoryObject": {
       "additionalProperties": false,
       "description": "An object identifier first observed by a specific role or profile.",
@@ -50,6 +116,77 @@
         "created_at"
       ],
       "title": "InventoryObject",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "InventoryParameter": {
+      "additionalProperties": false,
+      "description": "A route parameter observed in evidence, never generated from a guess.",
+      "properties": {
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "first_seen_at": {
+          "format": "date-time",
+          "title": "First Seen At",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/ParameterLocation"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "observed_type": {
+          "$ref": "#/$defs/ParameterType"
+        },
+        "owning_profile": {
+          "title": "Owning Profile",
+          "type": "string"
+        },
+        "route_method": {
+          "title": "Route Method",
+          "type": "string"
+        },
+        "route_path_template": {
+          "title": "Route Path Template",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "route_method",
+        "route_path_template",
+        "name",
+        "location",
+        "observed_type",
+        "source",
+        "owning_profile",
+        "first_seen_at"
+      ],
+      "title": "InventoryParameter",
       "type": "object",
       "x-schema-version": "1.0"
     },
@@ -105,6 +242,31 @@
       "title": "InventoryRoute",
       "type": "object",
       "x-schema-version": "1.0"
+    },
+    "ParameterLocation": {
+      "enum": [
+        "PATH",
+        "QUERY",
+        "FORM",
+        "BODY",
+        "HEADER",
+        "COOKIE"
+      ],
+      "title": "ParameterLocation",
+      "type": "string"
+    },
+    "ParameterType": {
+      "enum": [
+        "STRING",
+        "INTEGER",
+        "NUMBER",
+        "BOOLEAN",
+        "ARRAY",
+        "OBJECT",
+        "UNKNOWN"
+      ],
+      "title": "ParameterType",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -114,11 +276,25 @@
       "title": "Assessment Id",
       "type": "string"
     },
+    "forms": {
+      "items": {
+        "$ref": "#/$defs/InventoryForm"
+      },
+      "title": "Forms",
+      "type": "array"
+    },
     "objects": {
       "items": {
         "$ref": "#/$defs/InventoryObject"
       },
       "title": "Objects",
+      "type": "array"
+    },
+    "parameters": {
+      "items": {
+        "$ref": "#/$defs/InventoryParameter"
+      },
+      "title": "Parameters",
       "type": "array"
     },
     "routes": {

@@ -583,14 +583,42 @@ class Phase1Runner:
             )
             return
         snapshot = build_inventory(evidence, response_bytes, rules, now=now)
+        route_ids: dict[tuple[str, str], str] = {}
         for route in snapshot.routes:
-            unit.routes.upsert(
+            route_ids[(route.method, route.path_template)] = unit.routes.upsert(
                 assessment_id=evidence.assessment_id,
                 method=route.method,
                 path_template=route.path_template,
                 evidence_ref=route.evidence_ref,
                 first_seen_at=route.first_seen_at,
                 observed_url=route.observed_url,
+            )
+        for parameter in snapshot.parameters:
+            route_id = route_ids.get((parameter.route_method, parameter.path_template))
+            if route_id is None:
+                continue
+            unit.parameters.upsert(
+                assessment_id=evidence.assessment_id,
+                route_id=route_id,
+                name=parameter.name,
+                location=parameter.location.value,
+                observed_type=parameter.observed_type.value,
+                source=parameter.source,
+                owning_profile=parameter.owning_profile,
+                evidence_ref=parameter.evidence_ref,
+                first_seen_at=parameter.first_seen_at,
+            )
+        for form in snapshot.forms:
+            unit.forms.upsert(
+                assessment_id=evidence.assessment_id,
+                route_id=route_ids.get((form.method, form.path_template)),
+                method=form.method,
+                action_url=form.action_url,
+                path_template=form.path_template,
+                field_names=form.field_names,
+                owning_profile=form.owning_profile,
+                evidence_ref=form.evidence_ref,
+                first_seen_at=form.first_seen_at,
             )
         for item in snapshot.objects:
             unit.objects.upsert(
@@ -608,6 +636,8 @@ class Phase1Runner:
             {
                 "evidence_id": evidence.evidence_id,
                 "routes": len(snapshot.routes),
+                "parameters": len(snapshot.parameters),
+                "forms": len(snapshot.forms),
                 "objects": len(snapshot.objects),
             },
         )

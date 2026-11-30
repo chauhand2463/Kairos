@@ -96,6 +96,23 @@
       "PROVIDER_FAILURE",
       "BLOCKED"
     ],
+    "ParameterLocation": [
+      "PATH",
+      "QUERY",
+      "FORM",
+      "BODY",
+      "HEADER",
+      "COOKIE"
+    ],
+    "ParameterType": [
+      "STRING",
+      "INTEGER",
+      "NUMBER",
+      "BOOLEAN",
+      "ARRAY",
+      "OBJECT",
+      "UNKNOWN"
+    ],
     "RiskLevel": [
       "PASSIVE",
       "LOW",

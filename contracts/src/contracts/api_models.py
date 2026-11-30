@@ -428,6 +428,8 @@ class InventorySnapshot(ContractModel):
 
     assessment_id: str
     routes: list[InventoryRoute] = Field(default_factory=list)
+    parameters: list[InventoryParameter] = Field(default_factory=list)
+    forms: list[InventoryForm] = Field(default_factory=list)
     objects: list[InventoryObject] = Field(default_factory=list)
 
     @field_validator("assessment_id")
