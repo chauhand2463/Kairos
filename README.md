@@ -1,4 +1,4 @@
-# AI Hacker / Kairos
+Kairos
 
 An evidence-driven, policy-controlled **black-box** security assessment platform.
 The platform observes targets only from the outside; it never reads a target's source
