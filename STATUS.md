@@ -80,7 +80,7 @@ from CI.
 | Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **valid** |
 | Lab egress | `juice-shop` → `http://example.com` | **blocked** (`EAI_AGAIN`) |
 | Lab host ports | `docker port aegis-shop / juice-shop / crapi-web` | **none**, by ADR 009 |
-| CI on GitHub | — | **never run**: local root commit exists, but there is no remote |
+| CI on GitHub | `.github/workflows/ci.yml` | **green**: all five jobs (`lint`, `types`, `unit`, `integration (compose)`, `schema compatibility`) completed successfully on `main` |
 
 The four enforced import rules (all passing):
 

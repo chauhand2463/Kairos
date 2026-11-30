@@ -4,6 +4,12 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
+
+# Superseded pushes on the same ref need not occupy a runner.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -78,6 +84,8 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      - name: Validate compose config
+        run: docker compose -f docker-compose.dev.yml config --quiet
       - name: Start PostgreSQL from compose
         run: docker compose -f docker-compose.dev.yml up -d --wait postgres
       - name: Install workspace
