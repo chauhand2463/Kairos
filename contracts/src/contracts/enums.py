@@ -214,6 +214,25 @@ class ApplicationType(StrEnum):
     SPA = "SPA"
 
 
+class ParameterLocation(StrEnum):
+    PATH = "PATH"
+    QUERY = "QUERY"
+    FORM = "FORM"
+    BODY = "BODY"
+    HEADER = "HEADER"
+    COOKIE = "COOKIE"
+
+
+class ParameterType(StrEnum):
+    STRING = "STRING"
+    INTEGER = "INTEGER"
+    NUMBER = "NUMBER"
+    BOOLEAN = "BOOLEAN"
+    ARRAY = "ARRAY"
+    OBJECT = "OBJECT"
+    UNKNOWN = "UNKNOWN"
+
+
 class SourceType(StrEnum):
     VENDOR_ADVISORY = "VENDOR_ADVISORY"
     STANDARD = "STANDARD"
@@ -274,6 +293,8 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "SkillStatus": SkillStatus,
     "SkillCategory": SkillCategory,
     "ApplicationType": ApplicationType,
+    "ParameterLocation": ParameterLocation,
+    "ParameterType": ParameterType,
     "SourceType": SourceType,
     "StepOp": StepOp,
 }

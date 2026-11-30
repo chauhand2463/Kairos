@@ -14,6 +14,7 @@ ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 SECRET_REF_PATTERN = re.compile(r"^secret://[A-Za-z0-9][A-Za-z0-9._/-]*$")
 EVIDENCE_REQUIREMENT_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+PARAMETER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:\-\[\]]{0,199}$")
 SKILL_REF_PATTERN = re.compile(
     r"^[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$"
 )
@@ -61,6 +62,12 @@ def validate_evidence_requirement(value: str) -> str:
 def validate_token(value: str) -> str:
     if not TOKEN_PATTERN.fullmatch(value):
         raise ValueError("value must be a lowercase snake_case token")
+    return value
+
+
+def validate_parameter_name(value: str) -> str:
+    if not PARAMETER_NAME_PATTERN.fullmatch(value):
+        raise ValueError("parameter name contains unsupported characters")
     return value
 
 
