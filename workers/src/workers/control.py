@@ -56,7 +56,14 @@ class ProxyClient:
         self._transport = transport
 
     def preflight(self, request: PreflightRequest) -> dict[str, Any]:
-        return self._post("/preflight", request.model_dump(mode="json"))
+        # The proxy wraps its report as {"report": ...}. Return the report
+        # itself so the worker control API exposes exactly one wrapper and
+        # the runner can validate the payload as a PreflightReport.
+        payload = self._post("/preflight", request.model_dump(mode="json"))
+        report = payload.get("report")
+        if not isinstance(report, dict):
+            raise RuntimeError("proxy preflight response is missing the report")
+        return report
 
     def forward(self, payload: dict[str, Any]) -> ForwardResponse:
         return ForwardResponse.model_validate(self._post("/forward", payload))

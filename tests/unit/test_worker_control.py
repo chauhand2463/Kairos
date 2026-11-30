@@ -13,6 +13,7 @@ from evidence.hashing import canonical_json_bytes, sha256_hex
 from fastapi.testclient import TestClient
 
 from contracts.action import ActionIntent, Target
+from contracts.api_models import PreflightCheck, PreflightReport
 from contracts.enums import ActionType, Decision, ErrorCode, ExecutionStatus, RiskLevel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
@@ -125,9 +126,21 @@ def test_proxy_client_sends_auth_and_typed_payloads() -> None:
     assert sent.headers["X-Kairos-Worker-Token"] == "unit-token"
     assert json.loads(sent.content)["assessment_id"] == ASSESSMENT_ID
 
-    proxy.preflight(PreflightRequest(assessment_id=ASSESSMENT_ID, origin=ORIGIN))
-    assert str(transport.requests[1].url) == "http://proxy.invalid:8118/preflight"
-    assert json.loads(transport.requests[1].content) == {
+    report = PreflightReport(
+        assessment_id=ASSESSMENT_ID,
+        passed=True,
+        checks=[PreflightCheck(name="scope", passed=True, detail="within scope")],
+        checked_at=UNIT_TEST_NOW,
+    )
+    preflight_transport = RecordingTransport(
+        content=json.dumps({"report": report.model_dump(mode="json")}).encode("utf-8")
+    )
+    preflight_proxy = ProxyClient(PROXY_URL, "unit-token", transport=preflight_transport)
+    assert preflight_proxy.preflight(
+        PreflightRequest(assessment_id=ASSESSMENT_ID, origin=ORIGIN)
+    ) == report.model_dump(mode="json")
+    assert str(preflight_transport.requests[0].url) == "http://proxy.invalid:8118/preflight"
+    assert json.loads(preflight_transport.requests[0].content) == {
         "schema_version": "1.0",
         "assessment_id": ASSESSMENT_ID,
         "origin": ORIGIN,
@@ -259,3 +272,47 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
         assert accepted.json()["execution"]["status"] == "SUCCEEDED"
     assert len(transport.requests) == 1
     assert len(store.puts) == 2
+
+
+def test_proxy_host_uses_its_own_environment_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KAIROS_WORKER_HOST", "10.0.0.1")
+    monkeypatch.setenv("KAIROS_PROXY_HOST", "10.0.0.2")
+    settings = WorkerSettings.from_env()
+    assert settings.host == "10.0.0.1"
+    assert settings.proxy_host == "10.0.0.2"
+
+
+def test_proxy_host_falls_back_to_worker_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KAIROS_PROXY_HOST", raising=False)
+    monkeypatch.setenv("KAIROS_WORKER_HOST", "10.0.0.1")
+    assert WorkerSettings.from_env().proxy_host == "10.0.0.1"
+
+
+def test_worker_preflight_exposes_exactly_one_report_wrapper() -> None:
+    """Regression: the runner validates response['report'] as a PreflightReport."""
+    report = PreflightReport(
+        assessment_id=ASSESSMENT_ID,
+        passed=True,
+        checks=[PreflightCheck(name="scope", passed=True, detail="within scope")],
+        checked_at=UNIT_TEST_NOW,
+    )
+    transport = RecordingTransport(
+        content=json.dumps({"report": report.model_dump(mode="json")}).encode("utf-8")
+    )
+    proxy = ProxyClient(PROXY_URL, "unit-token", transport=transport)
+    app = create_worker_app(
+        _settings(),
+        proxy=proxy,
+        object_store=InMemoryObjectStore(),
+        secrets=InMemorySecretStore(),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/preflight",
+            json={"assessment_id": ASSESSMENT_ID, "origin": ORIGIN},
+            headers={"X-Kairos-Worker-Token": "unit-token"},
+        )
+
+    assert response.status_code == 200
+    assert PreflightReport.model_validate(response.json()["report"]) == report

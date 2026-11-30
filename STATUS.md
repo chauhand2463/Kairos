@@ -71,7 +71,7 @@ from CI.
 | Format | `uv run ruff format --check .` | **146 files already formatted** |
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src` (CI's trust-critical set) | **No issues in 32 source files** |
 | Import boundaries | `uv run lint-imports` | **4 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **200 passed** |
+| Unit + property | `uv run pytest -q tests/unit` | **203 passed** |
 | Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **14 passed** (8 database + 6 API) |
 | TUI headless | `uv run kairos --check` | **7 screens mounted with the fake client; no network used** |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
@@ -89,6 +89,26 @@ The four enforced import rules (all passing):
 3. `contracts` sits below everything and imports nothing above it.
 4. No package except `workers` may import `socket`, `socketserver` or `http`
    (plus `ruff` bans `urllib.request`, `http.client`, `http.server` outside `workers/`).
+
+### 2.1 Live TUI end-to-end assessment — verified 2026-11-30
+
+A headless Textual pilot drove the real API against the local Aegis Shop lab, using only
+the target URL (no source, internals or `ground_truth.yaml`). It created
+`asmt_a7d02ec4125d` with origin `http://aegis-shop:8000`, approver `security-owner` and
+private CIDR `172.29.2.0/24`, then started it. The runner advanced
+`CREATED → PREFLIGHT → … → COMPLETED`, produced one `SUCCEEDED` passive `GET /` task and
+one `HTTP_EXCHANGE` evidence record with hashed request/response object references. All
+health flags were green (`database_ok`, `object_store_ok`, `egress_proxy_ok`,
+`workflow_engine: local-durable-runner`).
+
+Three runtime defects were found and fixed during this run, each with a regression test:
+
+- `WorkerSettings` bound the egress proxy to `KAIROS_WORKER_HOST` (loopback), so the worker
+  got `502` reaching it. The proxy now has its own `proxy_host` / `KAIROS_PROXY_HOST`.
+- `ProxyClient.preflight` returned the proxy's whole `{"report": …}` envelope, so the worker
+  control API nested it twice and the runner's `PreflightReport` validation failed. It now
+  unwraps at the client boundary, leaving exactly one wrapper.
+- The worker could not `uv sync` at runtime on the isolated `worker-net` (see §7.4).
 
 ---
 
@@ -405,19 +425,25 @@ ADR 002 selected Temporal as the target workflow engine. Phase 1 needs a local d
 runner first. ADR 010 records that conflict and the deferral; ADR 002 was not silently
 edited. Do not describe the local runner as Temporal.
 
-### 7.3 Git repository exists, but CI has still never run
+### 7.3 CI is green on `main` (previously stale)
 
-There is a local root commit (`159abc3 Phase 0 baseline: contracts, policy, labs, and gate`),
-but no remote. The workflow in `.github/workflows/ci.yml` has never executed. "CI green on
-a fresh clone" remains unproven end to end; `uv sync --frozen --all-packages` and every
-local gate command pass here.
+The stale claim that CI had never run has been corrected. The remote is
+`https://github.com/chauhand2463/Kairos.git`, `main` is the default branch with no branch
+protection, and CI run `46435472262` completed with all five jobs green (`lint`, `types`,
+`unit`, `integration (compose)`, `schema compatibility`). Local gate commands pass too.
 
-### 7.4 Compose services are config-validated, not fully smoke-tested
+### 7.4 Compose services now bake dependencies at build time
 
 `docker compose -f docker-compose.dev.yml config --quiet` passes. The four platform
-services have no dedicated Dockerfile: they run the uv workspace from a bind mount, so
-first start pulls/uv-syncs dependencies. Database migrations are still a separate
-`uv run alembic upgrade head` step.
+services (api, worker, runner, egress-proxy) previously ran `uv run --frozen --no-dev …`
+against a bind mount, which tried to download packages at runtime. That is impossible for
+the worker because `worker-net` is `internal: true` (ADR 007/009) — it produced a DNS
+error resolving `files.pythonhosted.org` and left `worker:8120` refusing connections. A
+root `Dockerfile` now installs the frozen workspace into `/opt/aihacker-venv` at build
+time; the services run the entrypoints directly with no runtime `uv sync`. `.dockerignore`
+keeps `.git`, `.venv` and `.kairos` (token/vault) out of the image. Database migrations are
+still a separate `uv run alembic upgrade head` step (already applied locally, head
+`e5f6a7b8c9d0`).
 
 ### 7.5 Scoring surface is still thin
 
@@ -492,3 +518,4 @@ all seven screens; gitleaks reports no leaks. To inspect the shell interactively
 | 2026-11-29 | Fixed the integration WebSocket fixture to replay a real second outbox event and supplied the Phase 1 `audit_events.seq` in append-only trigger fixtures. Integration: 13 passed. |
 | 2026-11-29 | Added evidence-driven passive discovery: verified proxy response bytes are parsed for HTML/JSON/JS URL candidates, templated, deduplicated, policy-rechecked and persisted as a route/object inventory. Added `routes.observed_url` migration, typed inventory API/TUI DTOs and endpoint, integrity-rejection and idempotence tests. Unit: 180 passed; integration: 14 passed. |
 | 2026-11-30 | Implemented the declarative authenticated-workflows slice: typed login recipes in `AuthProfile`, `AuthenticationResult`, secret-reference maps on `ActionIntent`, `POST /authenticate` in the isolated worker, cookie/header/JSON-body extraction with an identity probe, redacted HTTP-exchange evidence, `auth_sessions` persistence and secret-referenced passive replay in the runner, an auth-session view in the API/TUI, a shared cross-process-locked vault volume, and multiple-`set-cookie` preservation in the proxy. Tightened recipe validation to require a reusable session token source. Recorded compatibility notes for the additive schema changes. Unit: 200 passed; integration: 14 passed; full local gate green. |
+| 2026-11-30 | Verified a live TUI end-to-end assessment against Aegis Shop: created and started the assessment, reached `COMPLETED` with one `SUCCEEDED` task and hashed `HTTP_EXCHANGE` evidence. Fixed three runtime defects found in the process: the proxy bound to the worker host (added `KAIROS_PROXY_HOST` / `proxy_host`), `ProxyClient.preflight` double-wrapped the report envelope, and platform services `uv sync`-ed at runtime on an internal network (added a root `Dockerfile` + `.dockerignore` to bake dependencies at build time and widened health windows). Added three unit regression tests. Corrected the stale §7.3 CI and §7.4 Dockerfile notes. |

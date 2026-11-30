@@ -14,6 +14,7 @@ class WorkerSettings:
     proxy_url: str
     object_root: Path
     host: str = "127.0.0.1"
+    proxy_host: str = "127.0.0.1"
     proxy_port: int = 8118
     worker_port: int = 8120
     worker_id: str = "worker-local-1"
@@ -32,6 +33,9 @@ class WorkerSettings:
             proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             host=os.environ.get("KAIROS_WORKER_HOST", "127.0.0.1"),
+            proxy_host=os.environ.get(
+                "KAIROS_PROXY_HOST", os.environ.get("KAIROS_WORKER_HOST", "127.0.0.1")
+            ),
             proxy_port=int(os.environ.get("KAIROS_PROXY_PORT", "8118")),
             worker_port=int(os.environ.get("KAIROS_WORKER_PORT", "8120")),
             worker_id=os.environ.get("KAIROS_WORKER_ID", "worker-local-1"),

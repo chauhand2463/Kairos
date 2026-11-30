@@ -1,0 +1,13 @@
+.git
+.venv
+.kairos
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+htmlcov
+dist
+build
+*.egg-info
+labs/aegis-shop/node_modules

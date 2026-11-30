@@ -23,7 +23,7 @@ def proxy_main() -> None:
     settings = WorkerSettings.from_env()
     uvicorn.run(
         create_proxy_app(settings),
-        host=settings.host,
+        host=settings.proxy_host,
         port=settings.proxy_port,
         log_level="info",
     )

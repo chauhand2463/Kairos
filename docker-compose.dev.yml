@@ -94,14 +94,12 @@ services:
   # target ports are published.
   # ---------------------------------------------------------------------------
   api:
-    image: ghcr.io/astral-sh/uv:python3.12-trixie-slim
+    build:
+      context: .
+      dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
     command:
-      - uv
-      - run
-      - --frozen
-      - --no-dev
       - kairos-api
       - serve
       - --host
@@ -109,9 +107,6 @@ services:
       - --port
       - "8000"
     environment:
-      UV_PROJECT_ENVIRONMENT: /opt/aihacker-venv
-      UV_PYTHON_DOWNLOADS: "0"
-      UV_CACHE_DIR: /opt/uv-cache
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_API_HOST: 0.0.0.0
@@ -143,26 +138,23 @@ services:
         - "python"
         - "-c"
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      # Generous grace period for a fresh build/first start (DB init, token
+      # provisioning and dependent services) before health failures stop peers.
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 60s
+      retries: 60
+      start_period: 300s
     restart: unless-stopped
 
   runner:
-    image: ghcr.io/astral-sh/uv:python3.12-trixie-slim
+    build:
+      context: .
+      dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
     command:
-      - uv
-      - run
-      - --frozen
-      - --no-dev
       - kairos-runner
     environment:
-      UV_PROJECT_ENVIRONMENT: /opt/aihacker-venv
-      UV_PYTHON_DOWNLOADS: "0"
-      UV_CACHE_DIR: /opt/uv-cache
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_URL: http://worker:8120
       KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
@@ -179,19 +171,14 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ghcr.io/astral-sh/uv:python3.12-trixie-slim
+    build:
+      context: .
+      dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
     command:
-      - uv
-      - run
-      - --frozen
-      - --no-dev
       - kairos-worker
     environment:
-      UV_PROJECT_ENVIRONMENT: /opt/aihacker-venv
-      UV_PYTHON_DOWNLOADS: "0"
-      UV_CACHE_DIR: /opt/uv-cache
       # WorkerSettings requires a DSN but the worker never writes PostgreSQL.
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
@@ -217,26 +204,23 @@ services:
         - "python"
         - "-c"
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8120/health', timeout=3)"
+      # Generous grace period for a fresh build/first start (DB init, token
+      # provisioning and dependent services) before health failures stop peers.
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 60s
+      retries: 60
+      start_period: 300s
     restart: unless-stopped
 
   egress-proxy:
-    image: ghcr.io/astral-sh/uv:python3.12-trixie-slim
+    build:
+      context: .
+      dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
     command:
-      - uv
-      - run
-      - --frozen
-      - --no-dev
       - kairos-egress-proxy
     environment:
-      UV_PROJECT_ENVIRONMENT: /opt/aihacker-venv
-      UV_PYTHON_DOWNLOADS: "0"
-      UV_CACHE_DIR: /opt/uv-cache
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       KAIROS_PROXY_HOST: 0.0.0.0
@@ -258,10 +242,12 @@ services:
         - "python"
         - "-c"
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8118/health', timeout=3)"
+      # Generous grace period for a fresh build/first start (DB init, token
+      # provisioning and dependent services) before health failures stop peers.
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 60s
+      retries: 60
+      start_period: 300s
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
