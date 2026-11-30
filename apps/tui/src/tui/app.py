@@ -137,6 +137,8 @@ class KairosApp(App[None]):
                 yield Static(id="detail-banner", classes="banner")
                 yield Static("Scope", classes="section-title")
                 yield DataTable(id="scope-table", classes="status-table")
+                yield Static("Authentication", classes="section-title")
+                yield DataTable(id="auth-table", classes="status-table")
                 yield Static("Tasks", classes="section-title")
                 yield DataTable(id="tasks-table", classes="status-table")
                 yield Static("Executions", classes="section-title")
@@ -425,6 +427,26 @@ class KairosApp(App[None]):
                 )
                 for entry in detail.scope_entries
             ],
+        )
+        sessions = {session.profile_id: session for session in detail.auth_sessions}
+        auth_rows = []
+        for profile in detail.auth_profiles:
+            session = sessions.get(profile.profile_id)
+            auth_rows.append(
+                (
+                    profile.profile_id,
+                    profile.role,
+                    profile.login_type.value,
+                    session.status.value if session is not None else "PENDING",
+                    str(session.probe_status) if session and session.probe_status else "—",
+                    str(len(session.evidence_ids)) if session is not None else "0",
+                    session.error_code.value if session and session.error_code else "—",
+                )
+            )
+        self._fill_table(
+            "#auth-table",
+            ("Profile", "Role", "Login", "Session", "Probe", "Evidence", "Error"),
+            auth_rows,
         )
         self._fill_table(
             "#tasks-table",

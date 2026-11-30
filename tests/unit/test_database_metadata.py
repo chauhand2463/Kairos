@@ -19,6 +19,7 @@ EXPECTED_TABLES = {
     "assessments",
     "scope_entries",
     "auth_profiles",
+    "auth_sessions",
     "assets",
     "routes",
     "route_parameters",

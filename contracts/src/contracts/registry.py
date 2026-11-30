@@ -12,6 +12,7 @@ from contracts.api_models import (
 )
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import AuditEvent
+from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
@@ -26,6 +27,7 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "EngagementRules": EngagementRules,
     "ScopeEntry": ScopeEntry,
     "AuthProfile": AuthProfile,
+    "AuthenticationResult": AuthenticationResult,
     "Task": Task,
     "Target": Target,
     "ActionIntent": ActionIntent,

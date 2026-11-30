@@ -38,6 +38,11 @@
       "FAILED",
       "CANCELLED"
     ],
+    "AuthenticationStatus": [
+      "ESTABLISHED",
+      "FAILED",
+      "BLOCKED"
+    ],
     "ConfidenceStatus": [
       "CONFIRMED",
       "PROBABLE",
@@ -118,6 +123,12 @@
       "LOW",
       "CONTROLLED",
       "STATE_CHANGING"
+    ],
+    "SessionTokenSource": [
+      "NONE",
+      "COOKIE",
+      "HEADER",
+      "JSON_BODY"
     ],
     "SeverityRating": [
       "CRITICAL",

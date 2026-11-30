@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -39,6 +40,30 @@ async def test_secret_store_rejects_non_reference_and_missing_refs(tmp_path: Pat
         await store.put("plain-password", "value")
     with pytest.raises(KeyError, match="not found"):
         await store.resolve("secret://assessments/asmt_1/missing")
+
+
+async def test_two_store_instances_share_one_vault_without_losing_writes(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault.bin"
+    key = tmp_path / "vault.key"
+    writer = EncryptedLocalSecretStore(vault, key)
+    reader = EncryptedLocalSecretStore(vault, key)
+    refs = [
+        "secret://assessments/asmt_1/user/username",
+        "secret://assessments/asmt_1/user/password",
+        "secret://assessments/asmt_1/user/session",
+    ]
+
+    await asyncio.gather(
+        *(writer.put(ref, f"value-{index}") for index, ref in enumerate(refs)),
+        *(reader.put(f"{ref}-extra", f"extra-{index}") for index, ref in enumerate(refs)),
+    )
+
+    for index, ref in enumerate(refs):
+        assert await reader.resolve(ref) == f"value-{index}"
+        assert await writer.resolve(f"{ref}-extra") == f"extra-{index}"
+    assert not (tmp_path / "vault.bin.lock").exists()
 
 
 def test_redaction_covers_headers_bearer_json_and_query_strings() -> None:

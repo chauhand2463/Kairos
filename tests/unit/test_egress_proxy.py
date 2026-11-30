@@ -26,7 +26,7 @@ from tests.unit.phase1_fakes import (
     InMemoryWorkflowStore,
     RecordingTransport,
 )
-from workers.egress_proxy import EgressProxy, create_proxy_app
+from workers.egress_proxy import EgressProxy, _header_map, create_proxy_app
 from workers.models import ForwardRequest, PreflightRequest
 from workers.settings import WorkerSettings
 
@@ -287,3 +287,19 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
         assert accepted.status_code == 200
         assert accepted.json()["report"]["passed"] is True
     assert transport.requests == []
+
+
+def test_header_map_preserves_repeated_set_cookie_values() -> None:
+    headers = httpx.Headers(
+        [
+            ("set-cookie", "csrf=abc; Path=/"),
+            ("set-cookie", "aegis_session=tok_123; Path=/; HttpOnly"),
+            ("content-type", "application/json"),
+        ]
+    )
+
+    mapped = _header_map(headers)
+
+    assert mapped["content-type"] == "application/json"
+    assert "csrf=abc" in mapped["set-cookie"]
+    assert "aegis_session=tok_123" in mapped["set-cookie"]

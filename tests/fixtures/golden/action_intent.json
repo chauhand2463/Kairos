@@ -3,10 +3,19 @@
   "action_type": "HTTP_REQUEST",
   "assessment_id": "asmt_001",
   "auth_profile": "user_a",
+  "body_secret_refs": {
+    "username": "secret://assessments/asmt_001/user_a/username"
+  },
   "expected_evidence": [
     "request_response_pair",
     "ownership_context"
   ],
+  "header_secret_refs": {
+    "cookie": "secret://assessments/asmt_001/user_a/session"
+  },
+  "header_templates": {
+    "cookie": "{value}"
+  },
   "max_attempts": 2,
   "purpose": "Replay the owner request under a second user session.",
   "risk_level": "LOW",

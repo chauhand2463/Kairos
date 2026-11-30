@@ -15,6 +15,8 @@ SECRET_REF_PATTERN = re.compile(r"^secret://[A-Za-z0-9][A-Za-z0-9._/-]*$")
 EVIDENCE_REQUIREMENT_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 PARAMETER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:\-\[\]]{0,199}$")
+HEADER_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,99}$")
+JSON_PATH_PATTERN = re.compile(r"^\$[A-Za-z0-9_.\-\[\]]*$")
 SKILL_REF_PATTERN = re.compile(
     r"^[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$"
 )
@@ -68,6 +70,29 @@ def validate_token(value: str) -> str:
 def validate_parameter_name(value: str) -> str:
     if not PARAMETER_NAME_PATTERN.fullmatch(value):
         raise ValueError("parameter name contains unsupported characters")
+    return value
+
+
+def validate_header_name(value: str) -> str:
+    if not HEADER_NAME_PATTERN.fullmatch(value):
+        raise ValueError("header name contains unsupported characters")
+    return value
+
+
+def validate_json_path(value: str) -> str:
+    if not JSON_PATH_PATTERN.fullmatch(value):
+        raise ValueError("JSON path must start with '$' and contain simple keys or indexes")
+    return value
+
+
+def validate_absolute_http_url(value: str) -> str:
+    if not value.startswith(("http://", "https://")):
+        raise ValueError("URL must be an absolute HTTP URL")
+    if any(char in value for char in ("\r", "\n", "\t", " ")):
+        raise ValueError("URL must not contain raw whitespace")
+    parts = urlsplit(value)
+    if not parts.netloc or parts.username is not None or parts.password is not None:
+        raise ValueError("URL must contain a host and must not contain credentials")
     return value
 
 

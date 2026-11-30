@@ -1,12 +1,29 @@
 {
   "assessment_id": "asmt_001",
+  "identity_json_path": "$.user",
+  "identity_secret_ref": "secret://assessments/asmt_001/user_a/username",
+  "login_method": "POST",
   "login_type": "UI_FORM",
   "login_url": "https://shop.example.test:443/login",
   "name": "Primary test user",
+  "password_field": "password",
   "password_secret_ref": "secret://assessments/asmt_001/user_a/password",
+  "probe_expected_statuses": [
+    200
+  ],
+  "probe_method": "GET",
   "profile_id": "user_a",
   "role": "user",
   "schema_version": "1.0",
+  "session_header": "cookie",
+  "session_header_template": "{value}",
   "session_probe_path": "/api/me",
+  "session_secret_ref": "secret://assessments/asmt_001/user_a/session",
+  "session_token_name": "aegis_session",
+  "session_token_source": "COOKIE",
+  "success_statuses": [
+    200
+  ],
+  "username_field": "username",
   "username_secret_ref": "secret://assessments/asmt_001/user_a/username"
 }

@@ -38,6 +38,7 @@ from contracts.assessment import (
     EngagementRules,
     EngagementTarget,
 )
+from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     ActionType,
     AssessmentState,
@@ -349,17 +350,38 @@ class FakeKairosClient:
                     role=profile.role,
                     login_type=profile.login_type,
                     username_secret_ref=(
-                        f"secret://fake/{assessment_id}/{profile.profile_id}/username"
+                        credential_secret_ref(assessment_id, profile.profile_id, "username")
                         if profile.login_type is not LoginType.NONE
                         else None
                     ),
                     password_secret_ref=(
-                        f"secret://fake/{assessment_id}/{profile.profile_id}/password"
+                        credential_secret_ref(assessment_id, profile.profile_id, "password")
                         if profile.login_type is not LoginType.NONE
                         else None
                     ),
                     login_url=profile.login_url,
                     session_probe_path=profile.session_probe_path,
+                    login_method=profile.login_method,
+                    username_field=profile.username_field,
+                    password_field=profile.password_field,
+                    success_statuses=profile.success_statuses,
+                    session_token_source=profile.session_token_source,
+                    session_token_name=profile.session_token_name,
+                    session_header=profile.session_header,
+                    session_header_template=profile.session_header_template,
+                    session_secret_ref=(
+                        session_secret_ref(assessment_id, profile.profile_id)
+                        if profile.login_type is not LoginType.NONE
+                        else None
+                    ),
+                    probe_method=profile.probe_method,
+                    probe_expected_statuses=profile.probe_expected_statuses,
+                    identity_json_path=profile.identity_json_path,
+                    identity_secret_ref=(
+                        credential_secret_ref(assessment_id, profile.profile_id, "username")
+                        if profile.identity_json_path is not None
+                        else None
+                    ),
                 )
             )
         detail = AssessmentDetail(

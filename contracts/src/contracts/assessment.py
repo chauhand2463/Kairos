@@ -13,13 +13,18 @@ from contracts.enums import (
     ActionType,
     AssessmentState,
     LoginType,
+    SessionTokenSource,
 )
 from contracts.validation import (
     require_aware_datetime,
+    validate_absolute_http_url,
     validate_explicit_origin,
+    validate_header_name,
     validate_http_method,
     validate_id,
+    validate_json_path,
     validate_origin_pattern,
+    validate_parameter_name,
     validate_path,
     validate_secret_ref,
     validate_token,
@@ -166,6 +171,19 @@ class AuthProfile(ContractModel):
     password_secret_ref: str | None = None
     login_url: str | None = Field(default=None, max_length=2000)
     session_probe_path: str | None = None
+    login_method: str = "POST"
+    username_field: str | None = None
+    password_field: str | None = None
+    success_statuses: list[int] = Field(default_factory=lambda: [200], min_length=1)
+    session_token_source: SessionTokenSource = SessionTokenSource.NONE
+    session_token_name: str | None = Field(default=None, max_length=200)
+    session_header: str | None = None
+    session_header_template: str | None = Field(default=None, max_length=500)
+    session_secret_ref: str | None = None
+    probe_method: str = "GET"
+    probe_expected_statuses: list[int] = Field(default_factory=lambda: [200], min_length=1)
+    identity_json_path: str | None = Field(default=None, max_length=500)
+    identity_secret_ref: str | None = None
 
     @field_validator("profile_id", "assessment_id")
     @classmethod
@@ -182,18 +200,102 @@ class AuthProfile(ContractModel):
     def _validate_secret_refs(cls, value: str | None) -> str | None:
         return None if value is None else validate_secret_ref(value)
 
+    @field_validator("login_url")
+    @classmethod
+    def _validate_login_url(cls, value: str | None) -> str | None:
+        return None if value is None else validate_absolute_http_url(value)
+
     @field_validator("session_probe_path")
     @classmethod
     def _validate_probe_path(cls, value: str | None) -> str | None:
         return None if value is None else validate_path(value)
 
+    @field_validator("login_method", "probe_method")
+    @classmethod
+    def _validate_methods(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("success_statuses", "probe_expected_statuses")
+    @classmethod
+    def _validate_statuses(cls, values: list[int]) -> list[int]:
+        if any(not 100 <= value <= 599 for value in values):
+            raise ValueError("HTTP status codes must be between 100 and 599")
+        return list(dict.fromkeys(values))
+
+    @field_validator("username_field", "password_field")
+    @classmethod
+    def _validate_field_names(cls, value: str | None) -> str | None:
+        return None if value is None else validate_parameter_name(value)
+
+    @field_validator("session_header")
+    @classmethod
+    def _validate_session_header(cls, value: str | None) -> str | None:
+        return None if value is None else validate_header_name(value)
+
+    @field_validator("session_secret_ref", "identity_secret_ref")
+    @classmethod
+    def _validate_auth_refs(cls, value: str | None) -> str | None:
+        return None if value is None else validate_secret_ref(value)
+
+    @field_validator("identity_json_path")
+    @classmethod
+    def _validate_identity_path(cls, value: str | None) -> str | None:
+        return None if value is None else validate_json_path(value)
+
     @model_validator(mode="after")
     def _check_login_shape(self) -> Self:
         if self.login_type is LoginType.NONE:
-            if self.username_secret_ref is not None or self.password_secret_ref is not None:
-                raise ValueError("anonymous profiles must not carry credential references")
-        elif self.login_type in (LoginType.UI_FORM, LoginType.API_JSON) and (
-            self.username_secret_ref is None or self.password_secret_ref is None
-        ):
-            raise ValueError("form and API logins require username and password references")
+            forbidden = (
+                self.username_secret_ref,
+                self.password_secret_ref,
+                self.login_url,
+                self.session_probe_path,
+                self.username_field,
+                self.password_field,
+                self.session_secret_ref,
+                self.identity_json_path,
+                self.identity_secret_ref,
+            )
+            if any(value is not None for value in forbidden):
+                raise ValueError("anonymous profiles must not carry login configuration")
+            if self.session_token_source is not SessionTokenSource.NONE:
+                raise ValueError("anonymous profiles must not extract a session token")
+            return self
+
+        if self.login_type not in (LoginType.UI_FORM, LoginType.API_JSON):
+            raise ValueError("only UI_FORM and API_JSON login profiles may be configured")
+        required = (
+            self.username_secret_ref,
+            self.password_secret_ref,
+            self.login_url,
+            self.session_probe_path,
+            self.username_field,
+            self.password_field,
+            self.session_secret_ref,
+            self.session_header,
+        )
+        if any(value is None for value in required):
+            raise ValueError(
+                "authenticated profiles require credential refs, fields, login URL, "
+                "session probe, session secret ref and session header"
+            )
+        if self.session_token_source is SessionTokenSource.NONE:
+            raise ValueError("authenticated profiles must declare a session token source")
+        if not self.session_token_name:
+            raise ValueError("session token extraction requires session_token_name")
+        if self.session_token_source is SessionTokenSource.JSON_BODY:
+            validate_json_path(self.session_token_name or "")
+        elif self.session_token_source is SessionTokenSource.COOKIE:
+            validate_parameter_name(self.session_token_name or "")
+        elif self.session_token_source is SessionTokenSource.HEADER:
+            validate_header_name(self.session_token_name or "")
+        if self.session_header_template is not None:
+            if "{value}" not in self.session_header_template:
+                raise ValueError("session_header_template must contain a '{value}' placeholder")
+            if any(char in self.session_header_template for char in ("\r", "\n")):
+                raise ValueError("session_header_template must not contain line breaks")
+        if (self.identity_json_path is None) != (self.identity_secret_ref is None):
+            raise ValueError("identity_json_path and identity_secret_ref must be set together")
+        if self.identity_json_path is not None:
+            validate_json_path(self.identity_json_path)
         return self

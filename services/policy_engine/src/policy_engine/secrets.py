@@ -6,23 +6,33 @@ import asyncio
 import contextlib
 import json
 import os
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from contracts.validation import validate_secret_ref
 
+_LOCK_TIMEOUT_SECONDS = 10.0
+_STALE_LOCK_SECONDS = 30.0
+
 
 class EncryptedLocalSecretStore:
     """Fernet-encrypted file-backed SecretStore.
 
-    Secret values never leave via ``repr`` or error messages. References must
+    A single vault file may be shared by multiple processes (e.g. the API that
+    seeds credentials and the isolated worker that resolves them). Writes are
+    serialized both in-process and across processes with an atomic lock file.
+    Secret values never leave via ``repr`` or error messages; references must
     always conform to ``secret://...``.
     """
 
     def __init__(self, vault_path: Path, key_path: Path | None = None) -> None:
         self._vault_path = vault_path
         self._key_path = key_path or vault_path.with_suffix(".key")
+        self._lock_path = vault_path.with_name(f"{vault_path.name}.lock")
         self._lock = asyncio.Lock()
         self._fernet = Fernet(self._load_or_create_key())
 
@@ -38,6 +48,40 @@ class EncryptedLocalSecretStore:
         with contextlib.suppress(OSError):  # Windows ACL differences
             os.chmod(self._key_path, 0o600)
         return key
+
+    @asynccontextmanager
+    async def _exclusive(self) -> AsyncIterator[None]:
+        """Serialize vault access across processes via an atomic lock file."""
+
+        async with self._lock:
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    fd = os.open(self._lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.write(fd, str(os.getpid()).encode("ascii"))
+                    os.close(fd)
+                    break
+                except FileExistsError:
+                    self._clear_stale_lock()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("timed out acquiring the vault lock") from None
+                    await asyncio.sleep(0.01)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    self._lock_path.unlink()
+
+    def _clear_stale_lock(self) -> None:
+        """Recover a lock left behind by a crashed process."""
+
+        try:
+            age = time.time() - self._lock_path.stat().st_mtime
+        except OSError:
+            return
+        if age > _STALE_LOCK_SECONDS:
+            with contextlib.suppress(OSError):
+                self._lock_path.unlink()
 
     def _read_map(self) -> dict[str, str]:
         if not self._vault_path.exists():
@@ -58,13 +102,13 @@ class EncryptedLocalSecretStore:
         self._vault_path.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(data, sort_keys=True).encode("utf-8")
         encrypted = self._fernet.encrypt(raw)
-        tmp_path = self._vault_path.with_suffix(".tmp")
+        tmp_path = self._vault_path.with_name(f"{self._vault_path.name}.tmp")
         tmp_path.write_bytes(encrypted)
         tmp_path.replace(self._vault_path)
 
     async def resolve(self, ref: str) -> str:
         validate_secret_ref(ref)
-        async with self._lock:
+        async with self._exclusive():
             mapping = self._read_map()
             if ref not in mapping:
                 raise KeyError(f"secret reference not found: {ref}")
@@ -72,14 +116,14 @@ class EncryptedLocalSecretStore:
 
     async def put(self, ref: str, value: str) -> None:
         validate_secret_ref(ref)
-        async with self._lock:
+        async with self._exclusive():
             mapping = self._read_map()
             mapping[ref] = value
             self._write_map(mapping)
 
     async def delete(self, ref: str) -> None:
         validate_secret_ref(ref)
-        async with self._lock:
+        async with self._exclusive():
             mapping = self._read_map()
             if ref in mapping:
                 del mapping[ref]
@@ -87,7 +131,7 @@ class EncryptedLocalSecretStore:
 
     async def exists(self, ref: str) -> bool:
         validate_secret_ref(ref)
-        async with self._lock:
+        async with self._exclusive():
             return ref in self._read_map()
 
     def __repr__(self) -> str:

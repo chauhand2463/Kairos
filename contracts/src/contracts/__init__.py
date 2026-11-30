@@ -39,6 +39,12 @@ from contracts.assessment import (
     ScopeEntry,
 )
 from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.auth import (
+    AuthenticationResult,
+    credential_secret_ref,
+    secret_path_component,
+    session_secret_ref,
+)
 from contracts.base import CURRENT_SCHEMA_VERSION, ContractModel
 from contracts.enums import (
     ALL_ENUMS,
@@ -50,6 +56,7 @@ from contracts.enums import (
     AgentRole,
     ApplicationType,
     AssessmentState,
+    AuthenticationStatus,
     ConfidenceStatus,
     Decision,
     ErrorCode,
@@ -60,6 +67,7 @@ from contracts.enums import (
     ParameterLocation,
     ParameterType,
     RiskLevel,
+    SessionTokenSource,
     SeverityRating,
     SkillCategory,
     SkillStatus,
@@ -137,6 +145,8 @@ __all__ = [
     "AuditVerificationResult",
     "AuthProfile",
     "AuthProfileDraft",
+    "AuthenticationResult",
+    "AuthenticationStatus",
     "AuthorizationGrant",
     "CancelAssessmentRequest",
     "Collector",
@@ -191,6 +201,7 @@ __all__ = [
     "ScopeEntry",
     "ScopeUpdateRequest",
     "SecretStore",
+    "SessionTokenSource",
     "SeverityRating",
     "SkillAccounts",
     "SkillCategory",
@@ -219,6 +230,9 @@ __all__ = [
     "Validator",
     "VerificationLevel",
     "Worker",
+    "credential_secret_ref",
     "max_risk",
+    "secret_path_component",
+    "session_secret_ref",
     "step_risk",
 ]

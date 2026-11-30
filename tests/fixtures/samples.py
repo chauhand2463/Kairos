@@ -22,12 +22,14 @@ from contracts.assessment import (
     ScopeEntry,
 )
 from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
 from contracts.enums import (
     ActionType,
     AgentRole,
     ApplicationType,
     AssessmentState,
+    AuthenticationStatus,
     ConfidenceStatus,
     Decision,
     EvidenceType,
@@ -37,6 +39,7 @@ from contracts.enums import (
     ParameterLocation,
     ParameterType,
     RiskLevel,
+    SessionTokenSource,
     SeverityRating,
     SkillCategory,
     SkillStatus,
@@ -143,6 +146,16 @@ def sample_auth_profile() -> AuthProfile:
         password_secret_ref="secret://assessments/asmt_001/user_a/password",
         login_url=f"{ORIGIN}/login",
         session_probe_path="/api/me",
+        login_method="POST",
+        username_field="username",
+        password_field="password",
+        session_token_source=SessionTokenSource.COOKIE,
+        session_token_name="aegis_session",
+        session_header="cookie",
+        session_header_template="{value}",
+        session_secret_ref="secret://assessments/asmt_001/user_a/session",
+        identity_json_path="$.user",
+        identity_secret_ref="secret://assessments/asmt_001/user_a/username",
     )
 
 
@@ -180,6 +193,9 @@ def sample_action_intent() -> ActionIntent:
         max_attempts=2,
         timeout_seconds=15,
         scope_reference="scope_001",
+        body_secret_refs={"username": "secret://assessments/asmt_001/user_a/username"},
+        header_secret_refs={"cookie": "secret://assessments/asmt_001/user_a/session"},
+        header_templates={"cookie": "{value}"},
     )
 
 
@@ -445,6 +461,18 @@ def sample_inventory_object() -> InventoryObject:
     )
 
 
+def sample_authentication_result() -> AuthenticationResult:
+    return AuthenticationResult(
+        assessment_id="asmt_001",
+        profile_id="user_a",
+        status=AuthenticationStatus.ESTABLISHED,
+        session_secret_ref="secret://assessments/asmt_001/user_a/session",
+        evidence_ids=["ev_auth_login", "ev_auth_probe"],
+        probe_status=200,
+        observed_at=NOW,
+    )
+
+
 def sample_inventory_snapshot() -> InventorySnapshot:
     return InventorySnapshot(
         assessment_id="asmt_001",
@@ -461,6 +489,7 @@ def sample_contracts() -> dict[str, ContractModel]:
         "engagement_rules": sample_engagement_rules(),
         "scope_entry": sample_scope_entry(),
         "auth_profile": sample_auth_profile(),
+        "authentication_result": sample_authentication_result(),
         "task": sample_task(),
         "target": sample_target(),
         "action_intent": sample_action_intent(),

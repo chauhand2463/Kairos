@@ -54,6 +54,20 @@ def _encoded(value: object) -> str:
     return base64.b64encode(canonical_json_bytes(value)).decode("ascii")
 
 
+def _header_map(headers: httpx.Headers) -> dict[str, str]:
+    """Collapse multi-valued headers into one deterministic mapping.
+
+    ``dict(httpx.Headers)`` keeps only the last value for repeated names such
+    as ``set-cookie``; joining them keeps every cookie observable to the
+    session extractor without changing the response contract.
+    """
+
+    grouped: dict[str, list[str]] = {}
+    for key, value in headers.multi_items():
+        grouped.setdefault(key, []).append(value)
+    return {key: ", ".join(values) for key, values in grouped.items()}
+
+
 def _host_header(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
@@ -236,14 +250,14 @@ class EgressProxy:
         response_bytes = canonical_json_bytes(
             {
                 "status": response.status_code,
-                "headers": dict(response.headers),
+                "headers": _header_map(response.headers),
                 "body_b64": base64.b64encode(response.content).decode("ascii"),
             }
         )
         return ForwardResponse(
             decision=resolved,
             status=response.status_code,
-            headers=dict(response.headers),
+            headers=_header_map(response.headers),
             body_b64=base64.b64encode(response.content).decode("ascii"),
             request_b64=_encoded({"bytes": request_bytes.decode("utf-8")}),
             response_b64=_encoded({"bytes": response_bytes.decode("utf-8")}),

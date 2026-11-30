@@ -9,6 +9,17 @@
       ],
       "title": "LoginType",
       "type": "string"
+    },
+    "SessionTokenSource": {
+      "description": "Where an authenticated exchange carries the established session.",
+      "enum": [
+        "NONE",
+        "COOKIE",
+        "HEADER",
+        "JSON_BODY"
+      ],
+      "title": "SessionTokenSource",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -16,6 +27,36 @@
   "properties": {
     "assessment_id": {
       "title": "Assessment Id",
+      "type": "string"
+    },
+    "identity_json_path": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Identity Json Path"
+    },
+    "identity_secret_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Identity Secret Ref"
+    },
+    "login_method": {
+      "default": "POST",
+      "title": "Login Method",
       "type": "string"
     },
     "login_type": {
@@ -40,6 +81,18 @@
       "title": "Name",
       "type": "string"
     },
+    "password_field": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Password Field"
+    },
     "password_secret_ref": {
       "anyOf": [
         {
@@ -51,6 +104,19 @@
       ],
       "default": null,
       "title": "Password Secret Ref"
+    },
+    "probe_expected_statuses": {
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "Probe Expected Statuses",
+      "type": "array"
+    },
+    "probe_method": {
+      "default": "GET",
+      "title": "Probe Method",
+      "type": "string"
     },
     "profile_id": {
       "title": "Profile Id",
@@ -67,6 +133,31 @@
       "title": "Schema Version",
       "type": "string"
     },
+    "session_header": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Header"
+    },
+    "session_header_template": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Header Template"
+    },
     "session_probe_path": {
       "anyOf": [
         {
@@ -78,6 +169,55 @@
       ],
       "default": null,
       "title": "Session Probe Path"
+    },
+    "session_secret_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Secret Ref"
+    },
+    "session_token_name": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Token Name"
+    },
+    "session_token_source": {
+      "$ref": "#/$defs/SessionTokenSource",
+      "default": "NONE"
+    },
+    "success_statuses": {
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "Success Statuses",
+      "type": "array"
+    },
+    "username_field": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Username Field"
     },
     "username_secret_ref": {
       "anyOf": [

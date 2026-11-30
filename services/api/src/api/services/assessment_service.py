@@ -49,10 +49,12 @@ from contracts.assessment import (
     EngagementTarget,
     ScopeEntry,
 )
+from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     ActionType,
     AssessmentState,
+    LoginType,
     ParameterLocation,
     ParameterType,
 )
@@ -553,6 +555,7 @@ class AssessmentService:
             rules=rules,
             scope_entries=unit.scope.list(assessment_id),
             auth_profiles=unit.auth_profiles.list(assessment_id),
+            auth_sessions=unit.auth_sessions.list(assessment_id),
             tasks=unit.tasks.list(assessment_id),
             executions=unit.executions.list(assessment_id),
             evidence=unit.evidence.list(assessment_id),
@@ -616,10 +619,10 @@ class AssessmentService:
         username_ref: str | None = None
         password_ref: str | None = None
         if draft.username is not None:
-            username_ref = f"secret://assessments/{assessment_id}/{draft.profile_id}/username"
+            username_ref = credential_secret_ref(assessment_id, draft.profile_id, "username")
             asyncio.run(self._secrets.put(username_ref, draft.username))
         if draft.password is not None:
-            password_ref = f"secret://assessments/{assessment_id}/{draft.profile_id}/password"
+            password_ref = credential_secret_ref(assessment_id, draft.profile_id, "password")
             asyncio.run(self._secrets.put(password_ref, draft.password))
         profile = AuthProfile(
             profile_id=draft.profile_id,
@@ -631,6 +634,23 @@ class AssessmentService:
             password_secret_ref=password_ref,
             login_url=draft.login_url,
             session_probe_path=draft.session_probe_path,
+            login_method=draft.login_method,
+            username_field=draft.username_field,
+            password_field=draft.password_field,
+            success_statuses=draft.success_statuses,
+            session_token_source=draft.session_token_source,
+            session_token_name=draft.session_token_name,
+            session_header=draft.session_header,
+            session_header_template=draft.session_header_template,
+            session_secret_ref=(
+                session_secret_ref(assessment_id, draft.profile_id)
+                if draft.login_type is not LoginType.NONE
+                else None
+            ),
+            probe_method=draft.probe_method,
+            probe_expected_statuses=draft.probe_expected_statuses,
+            identity_secret_ref=(username_ref if draft.identity_json_path is not None else None),
+            identity_json_path=draft.identity_json_path,
         )
         return cast("AuthProfile", unit.auth_profiles.create(profile))
 

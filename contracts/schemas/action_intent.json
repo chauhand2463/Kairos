@@ -71,6 +71,13 @@
       "title": "Auth Profile",
       "type": "string"
     },
+    "body_secret_refs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Body Secret Refs",
+      "type": "object"
+    },
     "expected_evidence": {
       "items": {
         "type": "string"
@@ -78,6 +85,20 @@
       "minItems": 1,
       "title": "Expected Evidence",
       "type": "array"
+    },
+    "header_secret_refs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Header Secret Refs",
+      "type": "object"
+    },
+    "header_templates": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Header Templates",
+      "type": "object"
     },
     "max_attempts": {
       "default": 1,

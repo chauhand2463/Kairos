@@ -32,6 +32,9 @@ volumes:
   crapi_postgres_data:
   crapi_mongo_data:
   kairos_objects:
+  # Worker-only vault. Credentials are seeded out of band by the operator;
+  # no target credential value is baked into this file or any image.
+  kairos_vault:
 
 services:
   # ---------------------------------------------------------------------------
@@ -116,14 +119,17 @@ services:
       # /health reports egress_proxy_ok; the proxy health route is open on control-net.
       KAIROS_WORKER_URL: http://egress-proxy:8118
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
-      KAIROS_VAULT_PATH: /app/.kairos/secrets.bin
-      KAIROS_VAULT_KEY_PATH: /app/.kairos/secrets.key
+      # Shares one vault with the worker: the API seeds credential values from
+      # drafts, the worker resolves them locally. Both are secret:// refs outside.
+      KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - .:/app
       - ./.kairos:/app/.kairos
       - kairos_objects:/app/.kairos/objects
+      - kairos_vault:/app/.kairos/vault
     networks:
       - control-net
     depends_on:
@@ -194,9 +200,12 @@ services:
       KAIROS_WORKER_HOST: 0.0.0.0
       KAIROS_WORKER_PORT: "8120"
       KAIROS_WORKER_ID: worker-compose-1
+      KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
     volumes:
       - .:/app
       - kairos_objects:/app/.kairos/objects
+      - kairos_vault:/app/.kairos/vault
     networks:
       - worker-net
     depends_on:

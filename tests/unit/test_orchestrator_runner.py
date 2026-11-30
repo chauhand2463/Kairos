@@ -14,8 +14,10 @@ from orchestrator.worker_client import WorkerUnavailable
 from contracts.action import ActionIntent
 from contracts.api_models import PreflightCheck, PreflightReport
 from contracts.assessment import EngagementRules
+from contracts.auth import AuthenticationResult
 from contracts.enums import (
     AssessmentState,
+    AuthenticationStatus,
     Decision,
     ErrorCode,
     EvidenceType,
@@ -27,7 +29,7 @@ from contracts.evidence import Evidence, EvidenceArtifacts
 from contracts.execution import ExecutionResult
 from contracts.policy import PolicyDecision
 from contracts.task import Task
-from tests.fixtures.samples import sample_engagement_rules
+from tests.fixtures.samples import sample_auth_profile, sample_engagement_rules
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
     FakeUnitOfWorkFactory,
@@ -46,17 +48,34 @@ class FakeWorkerClient:
         report: PreflightReport | None = None,
         response: dict[str, Any] | None = None,
         responses: dict[str, dict[str, Any]] | None = None,
+        authentications: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.report = report
         self.response = response
         self.responses = responses or {}
+        self.authentications = authentications or {}
         self.preflight_calls: list[dict[str, str]] = []
         self.execute_calls: list[dict[str, Any]] = []
+        self.authenticate_calls: list[dict[str, Any]] = []
 
     def preflight(self, *, assessment_id: str, origin: str) -> dict[str, Any]:
         self.preflight_calls.append({"assessment_id": assessment_id, "origin": origin})
         assert self.report is not None
         return {"report": self.report.model_dump(mode="json")}
+
+    def authenticate(self, *, assessment_id: str, profile: dict[str, Any]) -> dict[str, Any]:
+        self.authenticate_calls.append(profile)
+        profile_id = str(profile["profile_id"])
+        if profile_id in self.authentications:
+            return self.authentications[profile_id]
+        failed = AuthenticationResult(
+            assessment_id=assessment_id,
+            profile_id=profile_id,
+            status=AuthenticationStatus.FAILED,
+            error_code=ErrorCode.WORKER_FAILURE,
+            observed_at=UNIT_TEST_NOW,
+        )
+        return {"authentication": failed.model_dump(mode="json"), "evidence": []}
 
     def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
         self.execute_calls.append(intent)
@@ -552,6 +571,85 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
         candidate_intent.action_id,
     ]
     assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def _established(profile_id: str = "user_a") -> dict[str, Any]:
+    result = AuthenticationResult(
+        assessment_id=ASSESSMENT_ID,
+        profile_id=profile_id,
+        status=AuthenticationStatus.ESTABLISHED,
+        session_secret_ref=f"secret://assessments/{ASSESSMENT_ID}/{profile_id}/session",
+        evidence_ids=[],
+        probe_status=200,
+        observed_at=UNIT_TEST_NOW,
+    )
+    return {"authentication": result.model_dump(mode="json"), "evidence": []}
+
+
+def test_authenticate_profiles_persists_session_and_evidence_before_execution() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.AUTHORIZED, rules=rules)
+    profile = sample_auth_profile()
+    store.auth_profiles[profile.profile_id] = profile
+    worker = FakeWorkerClient(
+        report=_report(),
+        authentications={"user_a": _established()},
+    )
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 1  # AUTHORIZED -> EXECUTION
+
+    assert [item["profile_id"] for item in worker.authenticate_calls] == ["user_a"]
+    session = store.auth_sessions[deterministic_id("ses", ASSESSMENT_ID, "user_a")]
+    assert session.status is AuthenticationStatus.ESTABLISHED
+    assert session.session_secret_ref == profile.session_secret_ref
+    assert "AUTHENTICATION_COMPLETED" in store.event_types
+    # The session value itself never appears in any persisted state.
+    assert all(
+        "tok_" not in repr(value)
+        for value in (*store.auth_sessions.values(), *store.audit, *store.outbox)
+    )
+
+
+def test_authenticated_replay_intents_carry_only_secret_references() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    profile = sample_auth_profile()
+    store.auth_profiles[profile.profile_id] = profile
+    store.auth_sessions["ses_asmt_001_user_a"] = AuthenticationResult.model_validate(
+        _established()["authentication"]
+    )
+    runner = _runner(store, FakeWorkerClient(report=_report()))
+
+    with runner._uow_factory() as unit:
+        intents = runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+
+    replay = [intent for intent in intents if intent.auth_profile == "user_a"]
+    assert replay, "an established session must produce replay intents"
+    assert all(intent.risk_level is RiskLevel.PASSIVE for intent in replay)
+    assert all(
+        intent.header_secret_refs == {"cookie": str(profile.session_secret_ref)}
+        for intent in replay
+    )
+    assert all(intent.header_templates == {"cookie": "{value}"} for intent in replay)
+    # No literal session or credential value is embedded in the intent.
+    assert all(
+        "secret://" in ref for intent in replay for ref in intent.header_secret_refs.values()
+    )
+
+
+def test_failed_authentication_still_runs_anonymous_discovery() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.AUTHORIZED, rules=rules)
+    store.auth_profiles["user_a"] = sample_auth_profile()
+    worker = FakeWorkerClient(report=_report())  # defaults to a FAILED auth result
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 1
+    session = store.auth_sessions[deterministic_id("ses", ASSESSMENT_ID, "user_a")]
+    assert session.status is AuthenticationStatus.FAILED
+    assert store.tasks, "anonymous passive tasks must still be created"
+    assert all(task.auth_profile_id == "anonymous" for task in store.tasks.values())
 
 
 def test_integrity_mismatch_rejects_inventory_and_does_not_invent_targets() -> None:

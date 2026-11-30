@@ -16,6 +16,7 @@ from contracts.action import ActionIntent, Target
 from contracts.enums import ActionType, Decision, ErrorCode, ExecutionStatus, RiskLevel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
+from contracts.fakes import InMemorySecretStore
 from contracts.policy import PolicyDecision
 from tests.unit.phase1_fakes import UNIT_TEST_NOW, InMemoryObjectStore, RecordingTransport
 from workers.control import ProxyClient, Worker, create_worker_app
@@ -227,7 +228,9 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
     response, _, _ = _response_payload()
     proxy, transport = _proxy_client(response)
     store = InMemoryObjectStore()
-    app = create_worker_app(_settings(), proxy=proxy, object_store=store)
+    app = create_worker_app(
+        _settings(), proxy=proxy, object_store=store, secrets=InMemorySecretStore()
+    )
     payload: dict[str, Any] = {"intent": _intent().model_dump(mode="json")}
 
     with TestClient(app) as client:

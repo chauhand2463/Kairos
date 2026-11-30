@@ -85,7 +85,50 @@ class AuthProfile(Base):
     password_secret_ref: Mapped[str | None] = mapped_column(String(500))
     login_url: Mapped[str | None] = mapped_column(String(2000))
     session_probe_path: Mapped[str | None] = mapped_column(String(2000))
+    login_method: Mapped[str] = mapped_column(String(16), nullable=False, default="POST")
+    username_field: Mapped[str | None] = mapped_column(String(200))
+    password_field: Mapped[str | None] = mapped_column(String(200))
+    success_statuses: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[200]'::jsonb")
+    )
+    session_token_source: Mapped[str] = mapped_column(String(32), nullable=False, default="NONE")
+    session_token_name: Mapped[str | None] = mapped_column(String(200))
+    session_header: Mapped[str | None] = mapped_column(String(100))
+    session_header_template: Mapped[str | None] = mapped_column(String(500))
+    session_secret_ref: Mapped[str | None] = mapped_column(String(500))
+    probe_method: Mapped[str] = mapped_column(String(16), nullable=False, default="GET")
+    probe_expected_statuses: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[200]'::jsonb")
+    )
+    identity_json_path: Mapped[str | None] = mapped_column(String(500))
+    identity_secret_ref: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (UniqueConstraint("assessment_id", "profile_id"),)
+
+    session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("auth_profiles.profile_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_secret_ref: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    probe_status: Mapped[int | None] = mapped_column(Integer)
+    evidence_refs: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
@@ -242,6 +285,15 @@ class ActionIntent(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
     scope_reference: Mapped[str | None] = mapped_column(String(128))
+    body_secret_refs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    header_secret_refs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    header_templates: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

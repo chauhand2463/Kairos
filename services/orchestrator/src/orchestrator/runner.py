@@ -14,15 +14,18 @@ from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 from aihacker_database import AssessmentRow, UnitOfWorkFactory, record_intent
 from contracts.action import ActionIntent, Target
 from contracts.api_models import PreflightReport
-from contracts.assessment import EngagementRules
+from contracts.assessment import AuthProfile, EngagementRules
+from contracts.auth import AuthenticationResult
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     TERMINAL_TASK_STATUSES,
     ActionType,
     AssessmentState,
+    AuthenticationStatus,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
+    LoginType,
     RiskLevel,
     TaskStatus,
 )
@@ -68,22 +71,38 @@ def _object_key(ref: str) -> str:
     return ref[len(prefix) :]
 
 
-def _seed_intent(assessment_id: str, target: Target) -> ActionIntent:
+def _seed_intent(
+    assessment_id: str, target: Target, profile: AuthProfile | None = None
+) -> ActionIntent:
+    """Build one evidence-backed GET, optionally replayed under a live session."""
+
+    scope = [assessment_id, "passive", target.origin, target.path, target.method]
+    if profile is not None:
+        scope.append(profile.profile_id)
+    header_secret_refs: dict[str, str] = {}
+    header_templates: dict[str, str] = {}
+    if (
+        profile is not None
+        and profile.session_header is not None
+        and profile.session_secret_ref is not None
+    ):
+        header_secret_refs[profile.session_header] = profile.session_secret_ref
+        if profile.session_header_template is not None:
+            header_templates[profile.session_header] = profile.session_header_template
+    owner = "anonymous" if profile is None else profile.profile_id
     return ActionIntent(
-        action_id=deterministic_id(
-            "act", assessment_id, "passive", target.origin, target.path, target.method
-        ),
+        action_id=deterministic_id("act", *scope),
         assessment_id=assessment_id,
-        task_id=deterministic_id(
-            "tsk", assessment_id, "passive", target.origin, target.path, target.method
-        ),
+        task_id=deterministic_id("tsk", *scope),
         action_type=ActionType.HTTP_REQUEST,
         target=target,
-        auth_profile="anonymous",
+        auth_profile=owner,
         risk_level=RiskLevel.PASSIVE,
-        purpose=f"Authorized passive GET {target.path} through egress proxy",
+        purpose=f"Authorized passive GET {target.path} under {owner} through egress proxy",
         expected_evidence=["http_exchange"],
         timeout_seconds=15,
+        header_secret_refs=header_secret_refs,
+        header_templates=header_templates,
     )
 
 
@@ -241,7 +260,24 @@ class Phase1Runner:
         observed = self._observed_targets(unit, assessment_id, rules, now)[
             : total_limit - len(seeds)
         ]
-        return build_intents(assessment_id, rules, limit=total_limit, observed=observed)
+        base = build_intents(assessment_id, rules, limit=total_limit, observed=observed)
+        intents = list(base)
+        # Every established session replays the same evidence-backed target
+        # set under its own identity. Headers carry only secret references;
+        # the worker resolves them locally at execution time.
+        for session in unit.auth_sessions.list(assessment_id):
+            if session.status is not AuthenticationStatus.ESTABLISHED:
+                continue
+            profile = unit.auth_profiles.get(session.profile_id)
+            if profile is None or profile.login_type is LoginType.NONE:
+                continue
+            for intent in base:
+                if len(intents) >= total_limit:
+                    break
+                intents.append(_seed_intent(assessment_id, intent.target, profile))
+            if len(intents) >= total_limit:
+                break
+        return intents
 
     def _ensure_intent_tasks(
         self,
@@ -286,6 +322,63 @@ class Phase1Runner:
                     "path": intent.target.path,
                 },
             )
+
+    def _authenticate_profiles(
+        self, assessment_id: str, rules: EngagementRules, now: datetime
+    ) -> None:
+        """Authenticate each permitted, declared profile once, before execution.
+
+        A failed or unavailable login is recorded as a failed session; it never
+        blocks anonymous passive discovery and never exposes a session value to
+        the orchestrator.
+        """
+
+        with self._uow_factory() as unit:
+            profiles = [
+                profile
+                for profile in unit.auth_profiles.list(assessment_id)
+                if profile.login_type is not LoginType.NONE
+                and profile.profile_id in rules.permitted_profiles
+            ]
+            established = {session.profile_id for session in unit.auth_sessions.list(assessment_id)}
+        for profile in profiles:
+            if profile.profile_id in established:
+                continue
+            try:
+                response = self._worker.authenticate(
+                    assessment_id=assessment_id, profile=profile.model_dump(mode="json")
+                )
+                result = AuthenticationResult.model_validate(response["authentication"])
+                evidence = [Evidence.model_validate(item) for item in response.get("evidence", [])]
+            except WorkerUnavailable:
+                result = AuthenticationResult(
+                    assessment_id=assessment_id,
+                    profile_id=profile.profile_id,
+                    status=AuthenticationStatus.FAILED,
+                    error_code=ErrorCode.WORKER_FAILURE,
+                    observed_at=now,
+                )
+                evidence = []
+            except (KeyError, ValueError) as exc:
+                raise RunnerError(
+                    f"worker returned an invalid authentication result: {exc}"
+                ) from exc
+            with self._uow_factory() as unit:
+                current = unit.assessments.get(assessment_id)
+                if current is None or current.assessment.state is not AssessmentState.AUTHORIZED:
+                    return
+                session_id = deterministic_id("ses", assessment_id, profile.profile_id)
+                unit.auth_sessions.upsert(session_id, result)
+                for item in evidence:
+                    if unit.evidence.get(item.evidence_id) is None:
+                        unit.evidence.create(item)
+                self._event(
+                    unit,
+                    assessment_id,
+                    now,
+                    "AUTHENTICATION_COMPLETED",
+                    {"profile_id": profile.profile_id, "status": result.status.value},
+                )
 
     # ------------------------------------------------------------------ stages
     def _preflight(self, row: AssessmentRow) -> bool:
@@ -350,8 +443,9 @@ class Phase1Runner:
             rules = unit.assessments.get_rules(assessment_id)
         if rules is None:
             raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
-        intents = build_intents(assessment_id, rules)
         now = self._clock()
+        self._authenticate_profiles(assessment_id, rules, now)
+        intents = build_intents(assessment_id, rules)
         with self._uow_factory() as unit:
             current = unit.assessments.get(assessment_id)
             if current is None or current.assessment.state is not AssessmentState.AUTHORIZED:

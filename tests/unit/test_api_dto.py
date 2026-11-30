@@ -44,6 +44,13 @@ def test_auth_profile_draft_repr_hides_credentials() -> None:
         name="User A",
         role="user",
         login_type="UI_FORM",
+        login_url="http://shop.test:8000/login",
+        session_probe_path="/api/me",
+        username_field="username",
+        password_field="password",
+        session_header="cookie",
+        session_token_source="COOKIE",
+        session_token_name="aegis_session",
         username="alice",
         password="super-secret-value",
     )
@@ -51,6 +58,23 @@ def test_auth_profile_draft_repr_hides_credentials() -> None:
     assert "alice" not in rendered
     assert "super-secret-value" not in rendered
     assert "user_a" in rendered
+
+
+def test_authenticated_draft_requires_a_reusable_session_source() -> None:
+    with pytest.raises(ValidationError, match="session token source"):
+        AuthProfileDraft(
+            profile_id="user_a",
+            name="User A",
+            role="user",
+            login_type="UI_FORM",
+            login_url="http://shop.test:8000/login",
+            session_probe_path="/api/me",
+            username_field="username",
+            password_field="password",
+            session_header="cookie",
+            username="alice",
+            password="super-secret-value",
+        )
 
 
 def test_anonymous_profile_rejects_credentials() -> None:

@@ -25,13 +25,16 @@ from aihacker_database import models
 from contracts.action import ActionIntent
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.auth import AuthenticationResult
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
+    AuthenticationStatus,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
     RiskLevel,
+    SessionTokenSource,
     TaskStatus,
 )
 from contracts.evidence import Evidence
@@ -168,6 +171,19 @@ def _profile_contract(row: models.AuthProfile) -> AuthProfile:
         password_secret_ref=row.password_secret_ref,
         login_url=row.login_url,
         session_probe_path=row.session_probe_path,
+        login_method=row.login_method,
+        username_field=row.username_field,
+        password_field=row.password_field,
+        success_statuses=list(row.success_statuses),
+        session_token_source=SessionTokenSource(row.session_token_source),
+        session_token_name=row.session_token_name,
+        session_header=row.session_header,
+        session_header_template=row.session_header_template,
+        session_secret_ref=row.session_secret_ref,
+        probe_method=row.probe_method,
+        probe_expected_statuses=list(row.probe_expected_statuses),
+        identity_json_path=row.identity_json_path,
+        identity_secret_ref=row.identity_secret_ref,
     )
 
 
@@ -442,6 +458,19 @@ class AuthProfileRepository:
             password_secret_ref=profile.password_secret_ref,
             login_url=profile.login_url,
             session_probe_path=profile.session_probe_path,
+            login_method=profile.login_method,
+            username_field=profile.username_field,
+            password_field=profile.password_field,
+            success_statuses=list(profile.success_statuses),
+            session_token_source=profile.session_token_source.value,
+            session_token_name=profile.session_token_name,
+            session_header=profile.session_header,
+            session_header_template=profile.session_header_template,
+            session_secret_ref=profile.session_secret_ref,
+            probe_method=profile.probe_method,
+            probe_expected_statuses=list(profile.probe_expected_statuses),
+            identity_json_path=profile.identity_json_path,
+            identity_secret_ref=profile.identity_secret_ref,
         )
         self._session.add(row)
         self._session.flush()
@@ -462,6 +491,51 @@ class AuthProfileRepository:
             .all()
         )
         return [_profile_contract(row) for row in rows]
+
+
+class AuthSessionRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(self, session_id: str, result: AuthenticationResult) -> AuthenticationResult:
+        row = self._session.get(models.AuthSession, session_id)
+        if row is None:
+            row = models.AuthSession(session_id=session_id)
+            self._session.add(row)
+        row.assessment_id = result.assessment_id
+        row.profile_id = result.profile_id
+        row.session_secret_ref = result.session_secret_ref or ""
+        row.status = result.status.value
+        row.probe_status = result.probe_status
+        row.evidence_refs = list(result.evidence_ids)
+        row.error_code = result.error_code.value if result.error_code is not None else None
+        row.updated_at = result.observed_at
+        self._session.flush()
+        return result
+
+    def list(self, assessment_id: str) -> builtins.list[AuthenticationResult]:
+        rows = (
+            self._session.execute(
+                select(models.AuthSession)
+                .where(models.AuthSession.assessment_id == assessment_id)
+                .order_by(models.AuthSession.profile_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            AuthenticationResult(
+                assessment_id=row.assessment_id,
+                profile_id=row.profile_id,
+                status=AuthenticationStatus(row.status),
+                session_secret_ref=row.session_secret_ref or None,
+                evidence_ids=list(row.evidence_refs),
+                error_code=ErrorCode(row.error_code) if row.error_code else None,
+                probe_status=row.probe_status,
+                observed_at=row.updated_at,
+            )
+            for row in rows
+        ]
 
 
 class TaskRepository:
@@ -1177,6 +1251,7 @@ class UnitOfWork:
         self.assessments = AssessmentRepository(session)
         self.scope = ScopeRepository(session)
         self.auth_profiles = AuthProfileRepository(session)
+        self.auth_sessions = AuthSessionRepository(session)
         self.tasks = TaskRepository(session)
         self.executions = ExecutionRepository(session)
         self.evidence = EvidenceRepository(session)
@@ -1243,6 +1318,9 @@ def record_intent(unit: UnitOfWork, intent: ActionIntent, *, now: datetime) -> N
             max_attempts=intent.max_attempts,
             timeout_seconds=intent.timeout_seconds,
             scope_reference=intent.scope_reference,
+            body_secret_refs=dict(intent.body_secret_refs),
+            header_secret_refs=dict(intent.header_secret_refs),
+            header_templates=dict(intent.header_templates),
         )
     )
     unit.session.flush()

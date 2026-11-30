@@ -2,9 +2,11 @@
   "schema_version": "1.0",
   "schemas": {
     "action_intent": {
-      "notes": {},
+      "notes": {
+        "1.0": "Additive body_secret_refs, header_secret_refs and header_templates maps; all default to empty."
+      },
       "schema_version": "1.0",
-      "sha256": "751c8470b79cc4943c17d684bc2ee5292ec190e4a7aeff8ba4e84dce99734680"
+      "sha256": "6f59ffbff97fc1d43988e1e17cc8541ad38b0daee1b994e58306b3e2b89f75d6"
     },
     "assessment": {
       "notes": {},
@@ -17,9 +19,18 @@
       "sha256": "ed6987cb34bbe8187752461638fbf6e6e3477151f61439308c1010a98342ed8e"
     },
     "auth_profile": {
-      "notes": {},
+      "notes": {
+        "1.0": "Additive declarative login recipe fields; all new fields have defaults and existing anonymous profiles remain valid."
+      },
       "schema_version": "1.0",
-      "sha256": "a08d26db5bc304968b0a0d258da46fdad5fb5788435ddecdba2ef0e9d47911cd"
+      "sha256": "f60508ac172ca40192e3aad491ecb78e49bcc44f06b7418ecf02ce49b81b58d1"
+    },
+    "authentication_result": {
+      "notes": {
+        "1.0": "New contract for recipe-driven authentication outcomes; carries secret references only."
+      },
+      "schema_version": "1.0",
+      "sha256": "f5415212e09bf236ec4f9737d52948cfc7f3e0911e18f6aa298ff0810a4522de"
     },
     "engagement_rules": {
       "notes": {},
@@ -27,9 +38,11 @@
       "sha256": "de1264302211e2e6a497812f32e0fe49a8dad622c0e424071ab5221d37d42e92"
     },
     "enums": {
-      "notes": {},
+      "notes": {
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login."
+      },
       "schema_version": "1.0",
-      "sha256": "5f2d52229dab8f96ea3d0a874040b47acbbf163ec807e9ee805c3d1b08e8d43e"
+      "sha256": "8c13688b2bb2157f437bbcfb49b56bed2231910b6f1b242fb4958e5b89bc48db"
     },
     "evidence": {
       "notes": {},

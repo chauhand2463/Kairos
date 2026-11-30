@@ -12,8 +12,10 @@ import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.object_store import LocalContentObjectStore
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+from policy_engine.secrets import EncryptedLocalSecretStore
 
 from contracts.action import ActionIntent
+from contracts.assessment import AuthProfile
 from contracts.enums import ErrorCode, EvidenceType, ExecutionStatus
 from contracts.evidence import (
     Evidence,
@@ -23,7 +25,15 @@ from contracts.evidence import (
     EvidenceTarget,
 )
 from contracts.execution import ExecutionResult
-from workers.models import ExecuteRequest, ForwardResponse, PreflightRequest
+from contracts.interfaces import SecretStore
+from workers.authentication import (
+    AuthenticationService,
+    NullSecretStore,
+    resolve_headers,
+    sanitize_request_bytes,
+    sanitize_response_bytes,
+)
+from workers.models import AuthenticateRequest, ExecuteRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
 
 PROXY_AUTH_HEADER = "X-Kairos-Worker-Token"
@@ -87,28 +97,58 @@ class Worker:
         object_store: LocalContentObjectStore,
         settings: WorkerSettings,
         *,
+        secrets: SecretStore | None = None,
         clock: datetime | None = None,
     ) -> None:
         self._proxy = proxy
         self._objects = object_store
         self._settings = settings
+        self._secrets = secrets or NullSecretStore()
         self._clock = clock
 
     def preflight(self, request: PreflightRequest) -> dict[str, Any]:
         return self._proxy.preflight(request)
 
+    def authenticate(self, profile: AuthProfile) -> dict[str, Any]:
+        service = AuthenticationService(
+            self._proxy,
+            self._secrets,
+            self._objects,
+            self._settings,
+            clock=(lambda: self._clock) if self._clock is not None else None,
+        )
+        result, evidence = service.authenticate(profile)
+        return {
+            "authentication": result.model_dump(mode="json"),
+            "evidence": [item.model_dump(mode="json") for item in evidence],
+        }
+
     def execute(self, intent: ActionIntent) -> dict[str, Any]:
         now = self._clock or datetime.now(UTC)
+        headers = resolve_headers(
+            self._secrets,
+            intent,
+            {"accept": "*/*", "user-agent": "kairos-worker/0.1"},
+        )
+        body_b64: str | None = None
+        if intent.body_secret_refs:
+            resolved_body = {
+                name: asyncio.run(self._secrets.resolve(ref))
+                for name, ref in intent.body_secret_refs.items()
+            }
+            body_b64 = base64.b64encode(canonical_json_bytes(resolved_body)).decode("ascii")
         payload = self._proxy.forward(
             {
                 "assessment_id": intent.assessment_id,
                 "intent": intent.model_dump(mode="json"),
-                "headers": {"accept": "*/*", "user-agent": "kairos-worker/0.1"},
-                "body_b64": None,
+                "headers": headers,
+                "body_b64": body_b64,
             }
         )
         decision = payload.decision
-        request_bytes = self._decode(payload.request_b64)
+        request_bytes = sanitize_request_bytes(
+            self._decode(payload.request_b64), intent, self._secrets
+        )
         request_key = (
             f"raw/{intent.assessment_id}/{intent.action_id}/"
             f"{sha256_hex(request_bytes)[:16]}/request.json"
@@ -125,7 +165,7 @@ class Worker:
         response_ref: str | None = None
         evidence: Evidence | None = None
         if payload.response_b64 is not None and decision.decision.value == "ALLOW":
-            response_bytes = self._decode(payload.response_b64)
+            response_bytes = sanitize_response_bytes(self._decode(payload.response_b64))
             response_key = (
                 f"raw/{intent.assessment_id}/{intent.action_id}/"
                 f"{sha256_hex(response_bytes)[:16]}/response.json"
@@ -210,13 +250,18 @@ def create_worker_app(
     *,
     proxy: ProxyClient | None = None,
     object_store: LocalContentObjectStore | None = None,
+    secrets: SecretStore | None = None,
 ) -> FastAPI:
     resolved = settings or WorkerSettings.from_env()
+    secret_store = secrets or EncryptedLocalSecretStore(
+        resolved.vault_path, resolved.vault_key_path
+    )
     worker = Worker(
         proxy
         or ProxyClient(resolved.proxy_url, resolved.worker_token, timeout=resolved.timeout_seconds),
         object_store or LocalContentObjectStore(resolved.object_root),
         resolved,
+        secrets=secret_store,
     )
     app = FastAPI(title="KAIROS isolated worker", version="0.1.0")
     app.state.worker = worker
@@ -241,6 +286,13 @@ def create_worker_app(
     def preflight(request: PreflightRequest) -> dict[str, Any]:
         try:
             return {"report": worker.preflight(request)}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    @router.post("/authenticate", dependencies=[Depends(authorized)])
+    def authenticate(request: AuthenticateRequest) -> dict[str, Any]:
+        try:
+            return worker.authenticate(request.profile)
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 

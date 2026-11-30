@@ -14,7 +14,8 @@ import httpx
 from evidence.hashing import sha256_hex
 
 from aihacker_database import AssessmentRow, InvalidTransition
-from contracts.assessment import Assessment, EngagementRules
+from contracts.assessment import Assessment, AuthProfile, EngagementRules
+from contracts.auth import AuthenticationResult
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
@@ -106,6 +107,8 @@ class InMemoryWorkflowStore:
         self.tasks: dict[str, Task] = {}
         self.executions: dict[str, ExecutionResult] = {}
         self.evidence: dict[str, Evidence] = {}
+        self.auth_profiles: dict[str, AuthProfile] = {}
+        self.auth_sessions: dict[str, AuthenticationResult] = {}
         self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.parameters: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.forms: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -250,6 +253,37 @@ class FakeExecutionRepository:
         return result
 
 
+class FakeAuthProfileRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get(self, profile_id: str) -> AuthProfile | None:
+        return self._store.auth_profiles.get(profile_id)
+
+    def list(self, assessment_id: str) -> list[AuthProfile]:
+        return [
+            profile
+            for profile in self._store.auth_profiles.values()
+            if profile.assessment_id == assessment_id
+        ]
+
+
+class FakeAuthSessionRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def upsert(self, session_id: str, result: AuthenticationResult) -> AuthenticationResult:
+        self._store.auth_sessions[session_id] = result
+        return result
+
+    def list(self, assessment_id: str) -> list[AuthenticationResult]:
+        return [
+            result
+            for result in self._store.auth_sessions.values()
+            if result.assessment_id == assessment_id
+        ]
+
+
 class FakeEvidenceRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
         self._store = store
@@ -257,6 +291,9 @@ class FakeEvidenceRepository:
     def create(self, evidence: Evidence) -> Evidence:
         self._store.evidence[evidence.evidence_id] = evidence
         return evidence
+
+    def get(self, evidence_id: str) -> Evidence | None:
+        return self._store.evidence.get(evidence_id)
 
     def list(self, assessment_id: str) -> list[Evidence]:
         return [
@@ -441,6 +478,8 @@ class FakeUnitOfWork:
         self.store = store
         self.session = FakeSession(store)
         self.assessments = FakeAssessmentRepository(store)
+        self.auth_profiles = FakeAuthProfileRepository(store)
+        self.auth_sessions = FakeAuthSessionRepository(store)
         self.tasks = FakeTaskRepository(store)
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)

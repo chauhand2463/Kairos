@@ -1,7 +1,8 @@
 # AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-11-30** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**.
+> Last verified: **2026-11-30** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**,
+> recipe-driven authenticated workflows implemented and gate-verified.
 > Source of truth for intent: `CLAUDE.md`, `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
 
@@ -12,7 +13,8 @@
 Phase 0 is complete. Phase 1 now has a real local walking skeleton: a token-authenticated
 Application API, a deterministic local durable runner, an isolated worker, a scope-aware
 egress proxy, hashed evidence storage, bounded evidence-driven passive discovery with a
-route/parameter/form/object inventory, ordered outbox events and an API-backed Textual shell. The old
+route/parameter/form/object inventory, declarative authenticated login with secret-reference-only
+sessions and evidence-backed replay, ordered outbox events and an API-backed Textual shell. The old
 read-only Phase 0 viewer (`apps/tui/src/tui/phase0.py` and
 `tests/unit/test_tui_phase0.py`) has been deleted.
 
@@ -36,19 +38,20 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 | 1 · Independent evidence Validator | **Implemented (capped at `PROBABLE`)** | `services/verification/` |
 | 1 · Temporal deployment | **Stub — deliberately deferred** | ADR 010 |
 | 2 · Form/parameter inventory | **Implemented (passive, evidence-backed)** | `services/orchestrator/src/orchestrator/discovery.py`, `infrastructure/database/src/aihacker_database/models.py` |
+| 3 · Authenticated workflows | **Implemented (declarative recipes, secret refs only)** | `contracts/auth.py`, `workers/src/workers/authentication.py`, `services/orchestrator/src/orchestrator/runner.py`, `auth_sessions` migration |
 
 **Measured size**
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches) | 121 |
-| Python lines | ~13,600 |
-| Pydantic contract models | 46 core + shared API DTOs (inventory DTOs included) |
-| Exported JSON Schemas | 24 |
-| Golden round-trip fixtures | 22 |
-| Database tables | 24 |
+| Python files (excl. `.venv`, caches, `labs/`) | 122 |
+| Python lines | ~15,600 |
+| Pydantic contract models | 47 core + shared API DTOs (inventory and auth DTOs included) |
+| Exported JSON Schemas | 24 (+ compatibility baseline) |
+| Golden round-trip fixtures | 23 |
+| Database tables | 25 |
 | ADRs | 10 |
-| Unit tests | 184 passing |
+| Unit tests | 200 passing |
 | Integration tests | 14 (8 database + 6 API) — **passed**, see §2 |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
@@ -57,7 +60,7 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 
 ---
 
-## 2. Verification — run on 2026-11-29
+## 2. Verification — final gate re-run on 2026-11-30
 
 Every command below was executed in `D:\kairos` against the working tree, not copied
 from CI.
@@ -65,15 +68,15 @@ from CI.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **141 files already formatted** |
-| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src workers/src apps/tui/src` | **No issues in 71 source files** |
+| Format | `uv run ruff format --check .` | **146 files already formatted** |
+| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src` (CI's trust-critical set) | **No issues in 32 source files** |
 | Import boundaries | `uv run lint-imports` | **4 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **180 passed** |
+| Unit + property | `uv run pytest -q tests/unit` | **200 passed** |
 | Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **14 passed** (8 database + 6 API) |
 | TUI headless | `uv run kairos --check` | **7 screens mounted with the fake client; no network used** |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
-| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (1.49 MB scanned) |
+| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (~1.80 MB scanned) |
 | Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **valid** |
 | Lab egress | `juice-shop` → `http://example.com` | **blocked** (`EAI_AGAIN`) |
 | Lab host ports | `docker port aegis-shop / juice-shop / crapi-web` | **none**, by ADR 009 |

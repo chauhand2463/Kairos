@@ -17,29 +17,32 @@ from contracts.assessment import (
     ScopeEntry,
 )
 from contracts.audit import AuditEvent
+from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
-from contracts.enums import ErrorCode, LoginType, ParameterLocation, ParameterType, RiskLevel
+from contracts.enums import (
+    ErrorCode,
+    LoginType,
+    ParameterLocation,
+    ParameterType,
+    RiskLevel,
+    SessionTokenSource,
+)
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.policy import PolicyDecision
 from contracts.task import Task
 from contracts.validation import (
     require_aware_datetime,
+    validate_absolute_http_url,
+    validate_header_name,
     validate_http_method,
     validate_id,
+    validate_json_path,
     validate_origin_pattern,
     validate_parameter_name,
     validate_path,
     validate_token,
 )
-
-
-def _validate_absolute_http_url(value: str) -> str:
-    if not value.startswith(("http://", "https://")):
-        raise ValueError("URL must be an absolute HTTP URL")
-    if any(char in value for char in ("\r", "\n", "\t", " ")):
-        raise ValueError("URL must not contain raw whitespace")
-    return value
 
 
 class AuthProfileDraft(ContractModel):
@@ -53,6 +56,17 @@ class AuthProfileDraft(ContractModel):
     session_probe_path: str | None = None
     username: str | None = Field(default=None, max_length=500)
     password: str | None = Field(default=None, max_length=500)
+    login_method: str = "POST"
+    username_field: str | None = None
+    password_field: str | None = None
+    success_statuses: list[int] = Field(default_factory=lambda: [200], min_length=1)
+    session_token_source: SessionTokenSource = SessionTokenSource.NONE
+    session_token_name: str | None = Field(default=None, max_length=200)
+    session_header: str | None = None
+    session_header_template: str | None = Field(default=None, max_length=500)
+    probe_method: str = "GET"
+    probe_expected_statuses: list[int] = Field(default_factory=lambda: [200], min_length=1)
+    identity_json_path: str | None = Field(default=None, max_length=500)
 
     @field_validator("profile_id")
     @classmethod
@@ -64,20 +78,84 @@ class AuthProfileDraft(ContractModel):
     def _validate_role(cls, value: str) -> str:
         return validate_token(value)
 
+    @field_validator("login_url")
+    @classmethod
+    def _validate_login_url(cls, value: str | None) -> str | None:
+        return None if value is None else validate_absolute_http_url(value)
+
     @field_validator("session_probe_path")
     @classmethod
     def _validate_probe(cls, value: str | None) -> str | None:
         return None if value is None else validate_path(value)
+
+    @field_validator("login_method", "probe_method")
+    @classmethod
+    def _validate_methods(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("success_statuses", "probe_expected_statuses")
+    @classmethod
+    def _validate_statuses(cls, values: list[int]) -> list[int]:
+        if any(not 100 <= value <= 599 for value in values):
+            raise ValueError("HTTP status codes must be between 100 and 599")
+        return list(dict.fromkeys(values))
+
+    @field_validator("username_field", "password_field")
+    @classmethod
+    def _validate_field_names(cls, value: str | None) -> str | None:
+        return None if value is None else validate_parameter_name(value)
+
+    @field_validator("session_header")
+    @classmethod
+    def _validate_session_header(cls, value: str | None) -> str | None:
+        return None if value is None else validate_header_name(value)
+
+    @field_validator("identity_json_path")
+    @classmethod
+    def _validate_identity_path(cls, value: str | None) -> str | None:
+        return None if value is None else validate_json_path(value)
 
     @model_validator(mode="after")
     def _check_credentials(self) -> Self:
         if self.login_type is LoginType.NONE:
             if self.username is not None or self.password is not None:
                 raise ValueError("anonymous profiles must not carry credentials")
-        elif self.login_type in (LoginType.UI_FORM, LoginType.API_JSON) and (
-            not self.username or not self.password
+            if self.session_token_source is not SessionTokenSource.NONE:
+                raise ValueError("anonymous profiles must not extract a session token")
+            return self
+        if self.login_type not in (LoginType.UI_FORM, LoginType.API_JSON):
+            raise ValueError("only UI_FORM and API_JSON login profiles may be created")
+        required = (
+            self.username,
+            self.password,
+            self.login_url,
+            self.session_probe_path,
+            self.username_field,
+            self.password_field,
+            self.session_header,
+        )
+        if any(value is None or value == "" for value in required):
+            raise ValueError(
+                "authenticated profiles require credentials, field names, login URL, "
+                "session probe and session header"
+            )
+        if self.session_token_source is SessionTokenSource.NONE:
+            raise ValueError("authenticated profiles must declare a session token source")
+        if not self.session_token_name:
+            raise ValueError("session token extraction requires session_token_name")
+        if self.session_token_source is SessionTokenSource.JSON_BODY:
+            validate_json_path(self.session_token_name)
+        elif self.session_token_source is SessionTokenSource.COOKIE:
+            validate_parameter_name(self.session_token_name)
+        else:
+            validate_header_name(self.session_token_name)
+        if self.identity_json_path is not None:
+            validate_json_path(self.identity_json_path)
+        if (
+            self.session_header_template is not None
+            and "{value}" not in self.session_header_template
         ):
-            raise ValueError("UI_FORM and API_JSON profiles require username and password")
+            raise ValueError("session_header_template must contain a '{value}' placeholder")
         return self
 
     def __repr__(self) -> str:
@@ -239,6 +317,7 @@ class AssessmentDetail(ContractModel):
     rules: EngagementRules
     scope_entries: list[ScopeEntry] = Field(default_factory=list)
     auth_profiles: list[AuthProfile] = Field(default_factory=list)
+    auth_sessions: list[AuthenticationResult] = Field(default_factory=list)
     tasks: list[Task] = Field(default_factory=list)
     executions: list[ExecutionResult] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
@@ -284,7 +363,7 @@ class InventoryRoute(ContractModel):
     @field_validator("observed_url")
     @classmethod
     def _validate_observed_url(cls, value: str) -> str:
-        return _validate_absolute_http_url(value)
+        return validate_absolute_http_url(value)
 
     @field_validator("evidence_ref")
     @classmethod
@@ -365,7 +444,7 @@ class InventoryForm(ContractModel):
     @field_validator("action_url")
     @classmethod
     def _validate_action_url(cls, value: str) -> str:
-        return _validate_absolute_http_url(value)
+        return validate_absolute_http_url(value)
 
     @field_validator("path_template")
     @classmethod

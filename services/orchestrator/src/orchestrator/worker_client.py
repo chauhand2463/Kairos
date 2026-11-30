@@ -40,6 +40,14 @@ class WorkerClient:
             json={"assessment_id": assessment_id, "origin": origin},
         )
 
+    def authenticate(self, *, assessment_id: str, profile: dict[str, Any]) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/authenticate",
+            expect={200},
+            json={"assessment_id": assessment_id, "profile": profile},
+        )
+
     def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
         return self._request(
             "POST",

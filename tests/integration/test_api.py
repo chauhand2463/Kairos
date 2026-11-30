@@ -91,6 +91,13 @@ def _create_payload(**overrides: object) -> dict[str, object]:
                 "name": "User A",
                 "role": "user_a",
                 "login_type": "UI_FORM",
+                "login_url": "http://aegis-shop:8000/login",
+                "session_probe_path": "/api/me",
+                "username_field": "username",
+                "password_field": "password",
+                "session_token_source": "COOKIE",
+                "session_token_name": "aegis_session",
+                "session_header": "cookie",
                 "username": "alice",
                 "password": "phase1-secret-value",
             }

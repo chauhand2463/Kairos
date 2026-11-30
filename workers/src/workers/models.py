@@ -6,6 +6,7 @@ from typing import Any, Self
 
 from pydantic import Field, field_validator, model_validator
 
+from contracts.assessment import AuthProfile
 from contracts.base import ContractModel
 from contracts.policy import PolicyDecision
 from contracts.validation import validate_explicit_origin, validate_id
@@ -52,6 +53,22 @@ class ForwardRequest(ContractModel):
 
 class ExecuteRequest(ContractModel):
     intent: dict[str, Any]
+
+
+class AuthenticateRequest(ContractModel):
+    assessment_id: str
+    profile: AuthProfile
+
+    @field_validator("assessment_id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return validate_id(value)
+
+    @model_validator(mode="after")
+    def _check_assessment(self) -> Self:
+        if self.profile.assessment_id != self.assessment_id:
+            raise ValueError("profile assessment_id does not match the request")
+        return self
 
 
 class ForwardResponse(ContractModel):

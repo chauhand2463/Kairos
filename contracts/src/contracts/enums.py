@@ -185,6 +185,23 @@ class LoginType(StrEnum):
     NONE = "NONE"
 
 
+class SessionTokenSource(StrEnum):
+    """Where an authenticated exchange carries the established session."""
+
+    NONE = "NONE"
+    COOKIE = "COOKIE"
+    HEADER = "HEADER"
+    JSON_BODY = "JSON_BODY"
+
+
+class AuthenticationStatus(StrEnum):
+    """Outcome of a declarative login and session-probe sequence."""
+
+    ESTABLISHED = "ESTABLISHED"
+    FAILED = "FAILED"
+    BLOCKED = "BLOCKED"
+
+
 class SkillStatus(StrEnum):
     DRAFT = "DRAFT"
     CANDIDATE = "CANDIDATE"
@@ -290,6 +307,8 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "AgentRole": AgentRole,
     "ModelOutcome": ModelOutcome,
     "LoginType": LoginType,
+    "SessionTokenSource": SessionTokenSource,
+    "AuthenticationStatus": AuthenticationStatus,
     "SkillStatus": SkillStatus,
     "SkillCategory": SkillCategory,
     "ApplicationType": ApplicationType,

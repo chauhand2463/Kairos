@@ -1,0 +1,14 @@
+{
+  "assessment_id": "asmt_001",
+  "error_code": null,
+  "evidence_ids": [
+    "ev_auth_login",
+    "ev_auth_probe"
+  ],
+  "observed_at": "2026-11-28T12:00:00Z",
+  "probe_status": 200,
+  "profile_id": "user_a",
+  "schema_version": "1.0",
+  "session_secret_ref": "secret://assessments/asmt_001/user_a/session",
+  "status": "ESTABLISHED"
+}

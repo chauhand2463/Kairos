@@ -18,6 +18,8 @@ class WorkerSettings:
     worker_port: int = 8120
     worker_id: str = "worker-local-1"
     timeout_seconds: float = 15.0
+    vault_path: Path = Path(".kairos/secrets.bin")
+    vault_key_path: Path | None = None
 
     @classmethod
     def from_env(cls) -> WorkerSettings:
@@ -34,6 +36,10 @@ class WorkerSettings:
             worker_port=int(os.environ.get("KAIROS_WORKER_PORT", "8120")),
             worker_id=os.environ.get("KAIROS_WORKER_ID", "worker-local-1"),
             timeout_seconds=float(os.environ.get("KAIROS_PROXY_TIMEOUT", "15")),
+            vault_path=Path(os.environ.get("KAIROS_VAULT_PATH", ".kairos/secrets.bin")),
+            vault_key_path=(
+                Path(env) if (env := os.environ.get("KAIROS_VAULT_KEY_PATH")) else None
+            ),
         )
 
     def __repr__(self) -> str:
