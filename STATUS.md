@@ -125,10 +125,11 @@ Cross-boundary Protocols, each with an in-memory fake (`contracts/fakes.py`):
 `CreateAssessmentRequest` and `ScopeUpdateRequest` now require the explicit
 `allow_wildcard_origins=true` opt-in before a wildcard origin is accepted.
 
-**Proof it works:** 20 checked-in golden JSON fixtures in `tests/fixtures/golden/`
+**Proof it works:** 22 checked-in golden JSON fixtures in `tests/fixtures/golden/`
 round-trip through the models; `tests/unit/test_contract_roundtrip.py` fails if any
-field drifts. The inventory DTOs (`InventoryRoute`, `InventoryObject`,
-`InventorySnapshot`) are exported to JSON Schema and covered by the same gate.
+field drifts. The inventory DTOs (`InventoryRoute`, `InventoryParameter`,
+`InventoryForm`, `InventoryObject`, `InventorySnapshot`) are exported to JSON Schema
+and covered by the same gate.
 
 ### 3.2 `services/policy_engine/` — pure rules-of-engagement checks
 
@@ -170,9 +171,9 @@ independent differential control exists.
 
 ### 3.4 `infrastructure/database/` — schema, migrations and repositories
 
-SQLAlchemy 2 models for **22 tables**: `assessments`, `scope_entries`,
-`auth_profiles`, `assets`, `routes`, `tasks`, `agent_runs`, `action_intents`,
-`executions`, `skills`, `skill_versions`, `skill_sources`, `cve_records`,
+SQLAlchemy 2 models for **24 tables**: `assessments`, `scope_entries`,
+`auth_profiles`, `assets`, `routes`, `route_parameters`, `forms`, `tasks`, `agent_runs`,
+`action_intents`, `executions`, `skills`, `skill_versions`, `skill_sources`, `cve_records`,
 `evidence`, `hypotheses`, `findings`, `finding_evidence`, `model_calls`,
 `audit_events`, `report_artifacts`, `outbox`, `objects`.
 
