@@ -96,7 +96,7 @@ The four enforced import rules (all passing):
 
 ### 3.1 `contracts/` — the frozen boundaries
 
-44 core Pydantic v2 models, all `extra="forbid"`, immutable where it matters, every model
+47 core Pydantic v2 models, all `extra="forbid"`, immutable where it matters, every model
 carrying `schema_version`; plus the shared API/TUI DTO surface in
 `contracts/src/contracts/api_models.py`, exported from `contracts/__init__.py`.
 
@@ -105,6 +105,10 @@ Exported surface includes:
 - **Assessment domain** — `Assessment`, `EngagementRules`, `EngagementTarget`,
   `EngagementConstraints`, `AuthorizationGrant`, `ScopeEntry`, `AuthProfile`
 - **Action / execution** — `ActionIntent`, `Target`, `ExecutionResult`
+- **Authentication** — `AuthProfile` declarative login recipe (typed fields only, no shell
+  strings), `AuthenticationResult`, `secret://` reference builders, `SessionTokenSource`,
+  `AuthenticationStatus`; `ActionIntent` carries `body_secret_refs`, `header_secret_refs`
+  and `header_templates`, never a literal secret
 - **Decisioning** — `PolicyDecision`, `ValidationResult`
 - **Findings** — `Hypothesis`, `Finding`
 - **Evidence** — `Evidence`, `EvidenceArtifacts`, `EvidenceContext`, `EvidenceIntegrity`
@@ -128,7 +132,7 @@ Cross-boundary Protocols, each with an in-memory fake (`contracts/fakes.py`):
 `CreateAssessmentRequest` and `ScopeUpdateRequest` now require the explicit
 `allow_wildcard_origins=true` opt-in before a wildcard origin is accepted.
 
-**Proof it works:** 22 checked-in golden JSON fixtures in `tests/fixtures/golden/`
+**Proof it works:** 23 checked-in golden JSON fixtures in `tests/fixtures/golden/`
 round-trip through the models; `tests/unit/test_contract_roundtrip.py` fails if any
 field drifts. The inventory DTOs (`InventoryRoute`, `InventoryParameter`,
 `InventoryForm`, `InventoryObject`, `InventorySnapshot`) are exported to JSON Schema
@@ -155,7 +159,10 @@ Enforced today:
 Implemented in this package:
 
 - `secrets.py`: local Fernet-encrypted `SecretStore`; plaintext values are never
-  exposed through `repr`, API responses, audit events or outbox payloads
+  exposed through `repr`, API responses, audit events or outbox payloads. A single vault
+  file is shared by the API (credential seeding) and the isolated worker (resolution);
+  writes are serialized in-process and across processes by an atomic lock file, and
+  atomic promotion prevents partial writes. Stale locks are recoverable.
 - `redaction.py`: shared header/JSON/query scrubber used for evidence previews
 
 **Proof:** `tests/unit/test_policy_validators.py` (including Hypothesis property tests),
@@ -174,8 +181,8 @@ independent differential control exists.
 
 ### 3.4 `infrastructure/database/` — schema, migrations and repositories
 
-SQLAlchemy 2 models for **24 tables**: `assessments`, `scope_entries`,
-`auth_profiles`, `assets`, `routes`, `route_parameters`, `forms`, `tasks`, `agent_runs`,
+SQLAlchemy 2 models for **25 tables**: `assessments`, `scope_entries`,
+`auth_profiles`, `auth_sessions`, `assets`, `routes`, `route_parameters`, `forms`, `tasks`, `agent_runs`,
 `action_intents`, `executions`, `skills`, `skill_versions`, `skill_sources`, `cve_records`,
 `evidence`, `hypotheses`, `findings`, `finding_evidence`, `model_calls`,
 `audit_events`, `report_artifacts`, `outbox`, `objects`.
