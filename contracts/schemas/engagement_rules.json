@@ -150,6 +150,17 @@
       "title": "EngagementTarget",
       "type": "object",
       "x-schema-version": "1.0"
+    },
+    "ScanProfile": {
+      "description": "Ordered assessment depth. Each profile only adds bounded, non-destructive work.\n\n``WEAPONIZED`` is the maximum-coverage non-destructive profile. It never\npermits persistence, denial of service, data exfiltration or uncontrolled\nexploitation; those remain outside the platform entirely.",
+      "enum": [
+        "PASSIVE",
+        "ACTIVE",
+        "DEEP",
+        "WEAPONIZED"
+      ],
+      "title": "ScanProfile",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -158,6 +169,11 @@
     "allow_private_ranges": {
       "default": false,
       "title": "Allow Private Ranges",
+      "type": "boolean"
+    },
+    "allow_weaponized": {
+      "default": false,
+      "title": "Allow Weaponized",
       "type": "boolean"
     },
     "allow_wildcard_origins": {
@@ -209,6 +225,10 @@
       "minItems": 1,
       "title": "Permitted Profiles",
       "type": "array"
+    },
+    "scan_profile": {
+      "$ref": "#/$defs/ScanProfile",
+      "default": "PASSIVE"
     },
     "schema_version": {
       "default": "1.0",

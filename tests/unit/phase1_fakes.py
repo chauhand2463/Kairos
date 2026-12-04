@@ -13,12 +13,14 @@ from typing import Any
 import httpx
 from evidence.hashing import sha256_hex
 
-from aihacker_database import AssessmentRow, InvalidTransition
+from aihacker_database import AssessmentRow, InvalidTransition, RouteRecord
+from aihacker_database.repositories import ParameterRecord
 from contracts.assessment import Assessment, AuthProfile, EngagementRules
 from contracts.auth import AuthenticationResult
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
+from contracts.finding import Finding
 from contracts.interfaces import StoredObject
 from contracts.task import Task
 
@@ -107,6 +109,7 @@ class InMemoryWorkflowStore:
         self.tasks: dict[str, Task] = {}
         self.executions: dict[str, ExecutionResult] = {}
         self.evidence: dict[str, Evidence] = {}
+        self.findings_by_id: dict[str, Finding] = {}
         self.auth_profiles: dict[str, AuthProfile] = {}
         self.auth_sessions: dict[str, AuthenticationResult] = {}
         self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -330,9 +333,17 @@ class FakeRouteRepository:
         }
         return str(self._store.routes[key]["route_id"])
 
-    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+    def list(self, assessment_id: str) -> list[RouteRecord]:
         return [
-            route
+            RouteRecord(
+                route_id=str(route["route_id"]),
+                assessment_id=str(route["assessment_id"]),
+                method=str(route["method"]),
+                path_template=str(route["path_template"]),
+                observed_url=str(route["observed_url"]),
+                evidence_ref=route["evidence_ref"],
+                first_seen_at=route["first_seen_at"],
+            )
             for (route_assessment, _, _), route in sorted(self._store.routes.items())
             if route_assessment == assessment_id
         ]
@@ -371,9 +382,20 @@ class FakeParameterRepository:
         }
         return str(self._store.parameters[key]["parameter_id"])
 
-    def list(self, assessment_id: str) -> list[dict[str, Any]]:
+    def list(self, assessment_id: str) -> list[ParameterRecord]:
         return [
-            item
+            ParameterRecord(
+                parameter_id=str(item["parameter_id"]),
+                assessment_id=str(item["assessment_id"]),
+                route_id=str(item["route_id"]),
+                name=str(item["name"]),
+                location=str(item["location"]),
+                observed_type=str(item["observed_type"]),
+                source=str(item["source"]),
+                owning_profile=str(item["owning_profile"]),
+                evidence_ref=item["evidence_ref"],
+                first_seen_at=item["first_seen_at"],
+            )
             for (item_assessment, _, _, _, _), item in sorted(self._store.parameters.items())
             if item_assessment == assessment_id
         ]
@@ -471,6 +493,25 @@ class FakeOutboxRepository:
         self._store.outbox.append(kwargs)
 
 
+class FakeFindingRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get(self, finding_id: str) -> Finding | None:
+        return self._store.findings_by_id.get(finding_id)
+
+    def upsert(self, finding: Finding) -> Finding:
+        self._store.findings_by_id[finding.finding_id] = finding
+        return finding
+
+    def list(self, assessment_id: str) -> list[Finding]:
+        return [
+            finding
+            for finding in self._store.findings_by_id.values()
+            if finding.assessment_id == assessment_id
+        ]
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -483,6 +524,7 @@ class FakeUnitOfWork:
         self.tasks = FakeTaskRepository(store)
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)
+        self.findings = FakeFindingRepository(store)
         self.routes = FakeRouteRepository(store)
         self.parameters = FakeParameterRepository(store)
         self.forms = FakeFormRepository(store)

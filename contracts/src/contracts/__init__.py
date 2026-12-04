@@ -173,6 +173,7 @@ __all__ = [
     "FindingAffected",
     "FindingClassification",
     "FindingConfidence",
+    "FindingListResponse",
     "FindingProof",
     "FindingRemediation",
     "FindingSeverity",

@@ -22,7 +22,9 @@ SCAN_PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
     ScanProfile.PASSIVE: RiskLevel.PASSIVE,
     ScanProfile.ACTIVE: RiskLevel.CONTROLLED,
     ScanProfile.DEEP: RiskLevel.CONTROLLED,
-    ScanProfile.WEAPONIZED: RiskLevel.CONTROLLED,
+    # Only the explicitly opted-in profile may propose a state-changing action,
+    # and even then ``constraints.state_modification`` must also be true.
+    ScanProfile.WEAPONIZED: RiskLevel.STATE_CHANGING,
 }
 
 
@@ -101,11 +103,17 @@ def origin_violations(rules: EngagementRules, origin: str) -> tuple[Violation, .
 
 
 def path_allowed(rules: EngagementRules, path: str) -> bool:
-    """Excluded paths win over allowed paths, with segment-boundary prefixes."""
+    """Excluded paths win over allowed paths, with segment-boundary prefixes.
 
-    if any(_path_matches(excluded, path) for excluded in rules.target.excluded_paths):
+    A path may legitimately carry a query string (controlled active probes add
+    parameters). Scope is decided by the path component only, so an exact
+    allowed path such as ``/api/search`` still matches ``/api/search?q=...``.
+    """
+
+    path_only = path.split("?", 1)[0].split("#", 1)[0] or "/"
+    if any(_path_matches(excluded, path_only) for excluded in rules.target.excluded_paths):
         return False
-    return any(_path_matches(allowed, path) for allowed in rules.target.allowed_paths)
+    return any(_path_matches(allowed, path_only) for allowed in rules.target.allowed_paths)
 
 
 def _path_matches(rule: str, path: str) -> bool:

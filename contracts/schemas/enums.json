@@ -124,6 +124,12 @@
       "CONTROLLED",
       "STATE_CHANGING"
     ],
+    "ScanProfile": [
+      "PASSIVE",
+      "ACTIVE",
+      "DEEP",
+      "WEAPONIZED"
+    ],
     "SessionTokenSource": [
       "NONE",
       "COOKIE",

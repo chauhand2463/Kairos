@@ -5,6 +5,7 @@ description = "AI Hacker workspace member"
 requires-python = ">=3.12"
 dependencies = [
     "aihacker-contracts",
+    "httpx>=0.27",
 ]
 
 [build-system]

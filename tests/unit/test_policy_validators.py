@@ -18,7 +18,7 @@ from policy_engine.validators import (
 )
 
 from contracts.assessment import EngagementConstraints, EngagementRules, EngagementTarget
-from contracts.enums import ActionType, ErrorCode, RiskLevel
+from contracts.enums import ActionType, ErrorCode, RiskLevel, ScanProfile
 from contracts.validation import (
     origin_matches,
     validate_explicit_origin,
@@ -187,8 +187,16 @@ def test_state_changing_action_requires_engagement_opt_in() -> None:
         allowed_categories=["authorization"],
         state_modification=True,
     )
-    permitted = rules_with(constraints=constraints)
+    # A state-changing action needs a state-capable profile *and* the constraint.
+    permitted = rules_with(
+        constraints=constraints,
+        scan_profile=ScanProfile.WEAPONIZED,
+        allow_weaponized=True,
+    )
     assert intent_violations(permitted, intent, now=NOW) == ()
+
+    active_only = rules_with(constraints=constraints, scan_profile=ScanProfile.ACTIVE)
+    assert ErrorCode.UNAUTHORIZED_ACTION in codes(intent_violations(active_only, intent, now=NOW))
 
 
 def test_intent_rejects_unpermitted_profile_and_action_type() -> None:

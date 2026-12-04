@@ -1,5 +1,6 @@
 {
   "allow_private_ranges": false,
+  "allow_weaponized": false,
   "allow_wildcard_origins": false,
   "allowed_action_types": [
     "HTTP_REQUEST",
@@ -37,6 +38,7 @@
     "user_a",
     "user_b"
   ],
+  "scan_profile": "PASSIVE",
   "schema_version": "1.0",
   "target": {
     "allowed_paths": [

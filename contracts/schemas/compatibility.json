@@ -33,16 +33,18 @@
       "sha256": "f5415212e09bf236ec4f9737d52948cfc7f3e0911e18f6aa298ff0810a4522de"
     },
     "engagement_rules": {
-      "notes": {},
+      "notes": {
+        "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile."
+      },
       "schema_version": "1.0",
-      "sha256": "de1264302211e2e6a497812f32e0fe49a8dad622c0e424071ab5221d37d42e92"
+      "sha256": "964e130f949b59bbd1f2709bac023ad7fe5b710114eb026844c7776e65a4f8ae"
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, and the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED). Existing enum values are unchanged."
       },
       "schema_version": "1.0",
-      "sha256": "8c13688b2bb2157f437bbcfb49b56bed2231910b6f1b242fb4958e5b89bc48db"
+      "sha256": "a1f719389fc97aebfb7c6c9ae1f38dd6dda14cbf38c79448063f419cc7660ef3"
     },
     "evidence": {
       "notes": {},
