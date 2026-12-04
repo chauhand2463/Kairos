@@ -25,6 +25,34 @@ class RiskLevel(StrEnum):
     STATE_CHANGING = "STATE_CHANGING"
 
 
+class ScanProfile(StrEnum):
+    """Ordered assessment depth. Each profile only adds bounded, non-destructive work.
+
+    ``WEAPONIZED`` is the maximum-coverage non-destructive profile. It never
+    permits persistence, denial of service, data exfiltration or uncontrolled
+    exploitation; those remain outside the platform entirely.
+    """
+
+    PASSIVE = "PASSIVE"
+    ACTIVE = "ACTIVE"
+    DEEP = "DEEP"
+    WEAPONIZED = "WEAPONIZED"
+
+
+SCAN_PROFILE_RANK: Final[dict[ScanProfile, int]] = {
+    ScanProfile.PASSIVE: 0,
+    ScanProfile.ACTIVE: 1,
+    ScanProfile.DEEP: 2,
+    ScanProfile.WEAPONIZED: 3,
+}
+
+
+def profile_at_least(candidate: ScanProfile, minimum: ScanProfile) -> bool:
+    """True when ``candidate`` is at least as deep as ``minimum``."""
+
+    return SCAN_PROFILE_RANK[candidate] >= SCAN_PROFILE_RANK[minimum]
+
+
 RISK_RANK: Final[dict[RiskLevel, int]] = {
     RiskLevel.PASSIVE: 0,
     RiskLevel.LOW: 1,
@@ -295,6 +323,7 @@ STEP_OP_RISK: Final[dict[StepOp, RiskLevel]] = {
 ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ActionType": ActionType,
     "RiskLevel": RiskLevel,
+    "ScanProfile": ScanProfile,
     "AssessmentState": AssessmentState,
     "TaskStatus": TaskStatus,
     "ErrorCode": ErrorCode,

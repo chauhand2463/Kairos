@@ -25,10 +25,12 @@ from contracts.enums import (
     ParameterLocation,
     ParameterType,
     RiskLevel,
+    ScanProfile,
     SessionTokenSource,
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
+from contracts.finding import Finding
 from contracts.policy import PolicyDecision
 from contracts.task import Task
 from contracts.validation import (
@@ -186,6 +188,8 @@ class CreateAssessmentRequest(ContractModel):
     )
     permitted_profiles: list[str] = Field(default_factory=lambda: ["anonymous"], min_length=1)
     auth_profiles: list[AuthProfileDraft] = Field(default_factory=list)
+    scan_profile: ScanProfile = ScanProfile.PASSIVE
+    allow_weaponized: bool = False
     notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("engagement_id")
@@ -217,6 +221,8 @@ class CreateAssessmentRequest(ContractModel):
     def _check_wildcard_opt_in(self) -> Self:
         if not self.allow_wildcard_origins and any("*" in origin for origin in self.target_origins):
             raise ValueError("wildcard origins require allow_wildcard_origins=true")
+        if self.scan_profile is ScanProfile.WEAPONIZED and not self.allow_weaponized:
+            raise ValueError("WEAPONIZED scan profile requires allow_weaponized=true")
         return self
 
 
@@ -338,6 +344,11 @@ class TaskListResponse(ContractModel):
 
 class EvidenceListResponse(ContractModel):
     items: list[Evidence] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class FindingListResponse(ContractModel):
+    items: list[Finding] = Field(default_factory=list)
     total: int = Field(ge=0)
 
 

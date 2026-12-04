@@ -14,6 +14,7 @@ from contracts.api_models import (
     EventPage,
     EvidenceListResponse,
     EvidenceView,
+    FindingListResponse,
     InventoryForm,
     InventoryObject,
     InventoryParameter,

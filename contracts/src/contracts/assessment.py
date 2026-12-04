@@ -13,6 +13,7 @@ from contracts.enums import (
     ActionType,
     AssessmentState,
     LoginType,
+    ScanProfile,
     SessionTokenSource,
 )
 from contracts.validation import (
@@ -116,6 +117,8 @@ class EngagementRules(ContractModel):
     allow_wildcard_origins: bool = False
     allow_private_ranges: bool = False
     allowed_private_cidrs: list[str] = Field(default_factory=list)
+    scan_profile: ScanProfile = ScanProfile.PASSIVE
+    allow_weaponized: bool = False
     notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("engagement_id")
@@ -127,6 +130,12 @@ class EngagementRules(ContractModel):
     @classmethod
     def _validate_profiles(cls, values: list[str]) -> list[str]:
         return [validate_token(value) for value in values]
+
+    @model_validator(mode="after")
+    def _check_scan_profile(self) -> Self:
+        if self.scan_profile is ScanProfile.WEAPONIZED and not self.allow_weaponized:
+            raise ValueError("WEAPONIZED scan profile requires allow_weaponized=true")
+        return self
 
 
 class ScopeEntry(ContractModel):

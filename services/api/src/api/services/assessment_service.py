@@ -259,6 +259,8 @@ class AssessmentService:
             allow_wildcard_origins=request.allow_wildcard_origins,
             allow_private_ranges=request.allow_private_ranges,
             allowed_private_cidrs=request.allowed_private_cidrs,
+            scan_profile=request.scan_profile,
+            allow_weaponized=request.allow_weaponized,
             notes=request.notes,
         )
         assessment = Assessment(
