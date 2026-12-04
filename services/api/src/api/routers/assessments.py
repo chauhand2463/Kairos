@@ -16,6 +16,7 @@ from contracts.api_models import (
     CancelAssessmentRequest,
     CreateAssessmentRequest,
     EvidenceListResponse,
+    FindingListResponse,
     InventorySnapshot,
     LifecycleRequest,
     ProbeActionRequest,
@@ -108,3 +109,8 @@ def get_inventory(assessment_id: str, service: Service) -> InventorySnapshot:
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)
 def list_evidence(assessment_id: str, service: Service) -> EvidenceListResponse:
     return service.list_evidence(assessment_id)
+
+
+@router.get("/{assessment_id}/findings", response_model=FindingListResponse)
+def list_findings(assessment_id: str, service: Service) -> FindingListResponse:
+    return service.list_findings(assessment_id)

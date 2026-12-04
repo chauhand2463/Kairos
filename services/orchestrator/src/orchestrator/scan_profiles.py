@@ -1,0 +1,222 @@
+"""Scan-profile policy and bounded, non-destructive probe planning.
+
+Profiles only add deterministic work on top of passive discovery:
+
+``PASSIVE``    observed HTTP exchanges and response analysis only.
+``ACTIVE``     a small set of controlled reflection/error/redirect probes on
+               parameters that were already observed in evidence.
+``DEEP``       the same checks over a larger parameter and request budget.
+``WEAPONIZED`` maximum non-destructive coverage. It never sends persistence,
+               denial-of-service, exfiltration or state-changing payloads; that
+               line is structural, not a configuration option.
+
+The planner never invents an endpoint. A probe candidate must come from stored
+route/parameter inventory that is itself backed by verified evidence.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from evidence.hashing import canonical_json_bytes, sha256_hex
+from policy_engine.validators import intent_violations, path_allowed
+
+from contracts.action import ActionIntent, Target
+from contracts.assessment import EngagementRules
+from contracts.enums import (
+    ActionType,
+    ParameterLocation,
+    ParameterType,
+    RiskLevel,
+    ScanProfile,
+    profile_at_least,
+)
+from orchestrator.analysis import (
+    CHECK_OPEN_REDIRECT,
+    CHECK_REFLECTED_XSS,
+    CHECK_SQL_ERROR,
+)
+
+PROFILE_MAX_PROBES: dict[ScanProfile, int] = {
+    ScanProfile.PASSIVE: 0,
+    ScanProfile.ACTIVE: 12,
+    ScanProfile.DEEP: 24,
+    ScanProfile.WEAPONIZED: 48,
+}
+
+# A profile never exceeds CONTROLLED. STATE_CHANGING remains gated by the
+# engagement's own state_modification flag and is never planned here.
+PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
+    ScanProfile.PASSIVE: RiskLevel.PASSIVE,
+    ScanProfile.ACTIVE: RiskLevel.CONTROLLED,
+    ScanProfile.DEEP: RiskLevel.CONTROLLED,
+    ScanProfile.WEAPONIZED: RiskLevel.CONTROLLED,
+}
+
+CHECK_CATEGORY: dict[str, str] = {
+    CHECK_REFLECTED_XSS: "injection",
+    CHECK_SQL_ERROR: "injection",
+    CHECK_OPEN_REDIRECT: "access_control",
+}
+
+_CHECK_RISK: dict[str, RiskLevel] = {
+    CHECK_REFLECTED_XSS: RiskLevel.CONTROLLED,
+    CHECK_SQL_ERROR: RiskLevel.CONTROLLED,
+    CHECK_OPEN_REDIRECT: RiskLevel.CONTROLLED,
+}
+
+_REDIRECT_PARAMETER_NAMES = frozenset(
+    {
+        "next",
+        "url",
+        "uri",
+        "redirect",
+        "redirect_url",
+        "redirect_uri",
+        "return",
+        "return_to",
+        "returnto",
+        "continue",
+        "dest",
+        "destination",
+        "target",
+        "goto",
+    }
+)
+_TEMPLATE_RE = re.compile(r"\{[a-z]+\}")
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeCandidate:
+    """One observed parameter on an observed route, ready for a controlled probe."""
+
+    origin: str
+    method: str
+    observed_url: str
+    name: str
+    location: ParameterLocation
+    observed_type: ParameterType
+    owning_profile: str
+
+
+def _canary(check_id: str, assessment_id: str, path: str, parameter: str) -> str:
+    digest = sha256_hex(canonical_json_bytes([check_id, assessment_id, path, parameter]))[:16]
+    if check_id == CHECK_REFLECTED_XSS:
+        return f"<kx{digest}>"
+    if check_id == CHECK_OPEN_REDIRECT:
+        return f"https://kairos.invalid/kx{digest}"
+    return f"kx{digest}'"
+
+
+def _path_with_parameter(observed_url: str, name: str, value: str) -> str | None:
+    parts = urlsplit(observed_url)
+    path = parts.path or "/"
+    if _TEMPLATE_RE.search(path):
+        # A templated identifier is not a concrete route; probing it would be a
+        # guess. Only concrete, evidence-backed paths are eligible.
+        return None
+    pairs = [
+        (key, item) for key, item in parse_qsl(parts.query, keep_blank_values=True) if key != name
+    ]
+    pairs.append((name, value))
+    candidate = f"{path}?{urlencode(pairs)}"
+    return candidate if len(candidate) <= 2000 else None
+
+
+def _checks_for(candidate: ProbeCandidate, rules: EngagementRules) -> tuple[str, ...]:
+    if candidate.location is not ParameterLocation.QUERY:
+        return ()
+    checks: list[str] = []
+    if candidate.observed_type in (ParameterType.STRING, ParameterType.UNKNOWN):
+        checks.append(CHECK_REFLECTED_XSS)
+    if candidate.observed_type in (
+        ParameterType.STRING,
+        ParameterType.INTEGER,
+        ParameterType.NUMBER,
+        ParameterType.UNKNOWN,
+    ):
+        checks.append(CHECK_SQL_ERROR)
+    if candidate.name.lower() in _REDIRECT_PARAMETER_NAMES:
+        checks.append(CHECK_OPEN_REDIRECT)
+    allowed = set(rules.constraints.allowed_categories)
+    prohibited = set(rules.constraints.prohibited_categories)
+    return tuple(
+        check
+        for check in checks
+        if CHECK_CATEGORY[check] in allowed and CHECK_CATEGORY[check] not in prohibited
+    )
+
+
+def plan_active_probes(
+    assessment_id: str,
+    rules: EngagementRules,
+    candidates: list[ProbeCandidate],
+    *,
+    now: datetime,
+    limit: int | None = None,
+) -> list[ActionIntent]:
+    """Plan deterministic controlled probes from observed inventory only.
+
+    Planning is pure: no DNS, no socket, no clock read. Every generated intent
+    is re-validated with the same policy predicates the egress proxy uses.
+    """
+
+    profile = rules.scan_profile
+    if not profile_at_least(profile, ScanProfile.ACTIVE):
+        return []
+    if profile is ScanProfile.WEAPONIZED and not rules.allow_weaponized:
+        return []
+    requested = limit if limit is not None else PROFILE_MAX_PROBES[profile]
+    cap = min(requested, PROFILE_MAX_PROBES[profile])
+    if cap < 1:
+        return []
+
+    # Destructive testing is outside this planner regardless of profile. A
+    # caller that sets the flag still only receives controlled probes.
+    intents: list[ActionIntent] = []
+    seen: set[tuple[str, str, str]] = set()
+    for candidate in candidates:
+        if len(intents) >= cap:
+            break
+        if candidate.owning_profile != "anonymous":
+            # Never replay an authenticated observation anonymously; the
+            # session-reference plumbing belongs to the replay planner.
+            continue
+        if candidate.method.upper() != "GET":
+            continue
+        for check_id in _checks_for(candidate, rules):
+            if len(intents) >= cap:
+                break
+            canary = _canary(check_id, assessment_id, candidate.observed_url, candidate.name)
+            path = _path_with_parameter(candidate.observed_url, candidate.name, canary)
+            if path is None or not path_allowed(rules, path):
+                continue
+            key = (candidate.method.upper(), path, check_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            scope = [assessment_id, "active", check_id, path]
+            digest = sha256_hex(canonical_json_bytes(scope))[:20]
+            intent = ActionIntent(
+                action_id=f"act_{digest}",
+                assessment_id=assessment_id,
+                task_id=f"tsk_{digest}",
+                action_type=ActionType.HTTP_REQUEST,
+                target=Target(origin=candidate.origin, path=path, method="GET"),
+                auth_profile="anonymous",
+                risk_level=_CHECK_RISK[check_id],
+                purpose=(
+                    f"Controlled {check_id} probe of parameter {candidate.name!r} "
+                    f"on {urlsplit(candidate.observed_url).path}"
+                )[:300],
+                expected_evidence=["http_exchange"],
+                timeout_seconds=15,
+                scope_reference=None,
+            )
+            if intent_violations(rules, intent, now=now):
+                continue
+            intents.append(intent)
+    return intents

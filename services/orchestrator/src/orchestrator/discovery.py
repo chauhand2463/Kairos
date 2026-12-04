@@ -294,8 +294,8 @@ def _extract_form_specs(artifact_bytes: bytes) -> tuple[_FormSpec, ...]:
     return tuple(_parse_html(text).forms[:MAX_INVENTORY_FORMS])
 
 
-def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
-    """Decode the proxy envelope into response body bytes and headers.
+def decode_http_artifact(artifact_bytes: bytes) -> tuple[int | None, dict[str, str], bytes]:
+    """Decode the proxy envelope into status, headers and response body bytes.
 
     The proxy stores ``{"bytes": "<canonical-json-string>"}`` where the inner
     object carries ``status``, ``headers`` and base64 ``body_b64``. Plain body
@@ -304,7 +304,7 @@ def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
     """
 
     if len(artifact_bytes) > MAX_ARTIFACT_BYTES:
-        return b"", {}
+        return None, {}, b""
     raw = artifact_bytes
     with suppress(UnicodeDecodeError, json.JSONDecodeError):
         outer = json.loads(raw.decode("utf-8"))
@@ -313,22 +313,29 @@ def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return raw, {}
+        return None, {}, raw
     if not isinstance(payload, dict):
-        return raw, {}
+        return None, {}, raw
     raw_headers = payload.get("headers")
     headers = (
         {str(key).lower(): str(value) for key, value in raw_headers.items()}
         if isinstance(raw_headers, dict)
         else {}
     )
+    raw_status = payload.get("status")
+    status = raw_status if isinstance(raw_status, int) else None
     encoded = payload.get("body_b64")
     if not isinstance(encoded, str):
-        return raw, headers
+        return status, headers, raw
     try:
-        return base64.b64decode(encoded, validate=True), headers
+        return status, headers, base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):
-        return b"", headers
+        return status, headers, b""
+
+
+def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
+    _, headers, body = decode_http_artifact(artifact_bytes)
+    return body, headers
 
 
 def _json_strings(value: Any) -> Iterator[str]:

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 
@@ -26,6 +28,8 @@ from contracts.enums import (
     EvidenceType,
     ExecutionStatus,
     LoginType,
+    ParameterLocation,
+    ParameterType,
     RiskLevel,
     TaskStatus,
 )
@@ -34,6 +38,14 @@ from contracts.execution import ExecutionResult
 from contracts.interfaces import ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
+from orchestrator.analysis import (
+    CHECK_OPEN_REDIRECT,
+    CHECK_REFLECTED_XSS,
+    CHECK_SQL_ERROR,
+    detect_active_issue,
+    detect_passive_issues,
+    issues_to_findings,
+)
 from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
     MAX_OBSERVED_TARGETS,
@@ -43,6 +55,7 @@ from orchestrator.discovery import (
     discover_passive_targets,
     observed_targets,
 )
+from orchestrator.scan_profiles import ProbeCandidate, plan_active_probes
 from orchestrator.state_machine import (
     InvalidAssessmentTransition,
     next_phase1_state,
@@ -277,7 +290,37 @@ class Phase1Runner:
                 intents.append(_seed_intent(assessment_id, intent.target, profile))
             if len(intents) >= total_limit:
                 break
+        intents.extend(self._active_intents(unit, assessment_id, rules, now))
         return intents
+
+    def _active_intents(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> list[ActionIntent]:
+        """Plan controlled probes only from stored, evidence-backed parameters."""
+
+        routes = {route.route_id: route for route in unit.routes.list(assessment_id)}
+        candidates: list[ProbeCandidate] = []
+        for parameter in unit.parameters.list(assessment_id):
+            route = routes.get(parameter.route_id)
+            if route is None:
+                continue
+            parts = urlsplit(route.observed_url)
+            candidates.append(
+                ProbeCandidate(
+                    origin=f"{parts.scheme}://{parts.netloc}",
+                    method=route.method,
+                    observed_url=route.observed_url,
+                    name=parameter.name,
+                    location=ParameterLocation(parameter.location),
+                    observed_type=ParameterType(parameter.observed_type),
+                    owning_profile=parameter.owning_profile,
+                )
+            )
+        return plan_active_probes(assessment_id, rules, candidates, now=now)
 
     def _ensure_intent_tasks(
         self,
@@ -553,7 +596,9 @@ class Phase1Runner:
             unit.executions.create(execution)
             if evidence is not None:
                 unit.evidence.create(evidence)
-                self._record_inventory(unit, evidence, rules, now)
+                response_bytes = self._record_inventory(unit, evidence, rules, now)
+                if response_bytes is not None:
+                    self._record_findings(unit, evidence, pending, response_bytes, now)
             self._record_intent_outcome(
                 unit,
                 assessment_id,
@@ -649,11 +694,11 @@ class Phase1Runner:
         evidence: Evidence,
         rules: EngagementRules,
         now: datetime,
-    ) -> None:
+    ) -> bytes | None:
         if evidence.artifacts.response_ref is None:
-            return
+            return None
         if self._object_reader is None and self._objects is None:
-            return
+            return None
         try:
             request_bytes = self._read_object(evidence.artifacts.request_ref)
             response_bytes = self._read_object(evidence.artifacts.response_ref)
@@ -666,7 +711,7 @@ class Phase1Runner:
                 {"evidence_id": evidence.evidence_id, "reason": "artifact unavailable"},
             )
             logger.warning("inventory skipped for %s: %s", evidence.evidence_id, exc)
-            return
+            return None
         if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
             self._event(
                 unit,
@@ -675,7 +720,7 @@ class Phase1Runner:
                 "INVENTORY_REJECTED",
                 {"evidence_id": evidence.evidence_id, "reason": "integrity mismatch"},
             )
-            return
+            return None
         snapshot = build_inventory(evidence, response_bytes, rules, now=now)
         route_ids: dict[tuple[str, str], str] = {}
         for route in snapshot.routes:
@@ -735,6 +780,65 @@ class Phase1Runner:
                 "objects": len(snapshot.objects),
             },
         )
+        return response_bytes
+
+    @staticmethod
+    def _active_signal(intent: ActionIntent) -> tuple[str, str, str] | None:
+        """Recognize a controlled probe from its own canary, never from metadata."""
+
+        for name, value in parse_qsl(urlsplit(intent.target.path).query, keep_blank_values=True):
+            if value.startswith("<kx") and value.endswith(">"):
+                return CHECK_REFLECTED_XSS, value, name
+            if value.startswith("https://kairos.invalid/"):
+                return CHECK_OPEN_REDIRECT, value, name
+            if re.fullmatch(r"kx[0-9a-f]{16}'", value):
+                return CHECK_SQL_ERROR, value, name
+        return None
+
+    def _record_findings(
+        self,
+        unit: Any,
+        evidence: Evidence,
+        intent: ActionIntent,
+        response_bytes: bytes,
+        now: datetime,
+    ) -> None:
+        issues = list(detect_passive_issues(evidence, response_bytes))
+        signal = self._active_signal(intent)
+        if signal is not None:
+            check_id, canary, parameter = signal
+            active = detect_active_issue(
+                evidence,
+                response_bytes,
+                check_id=check_id,
+                canary=canary,
+                parameter=parameter,
+            )
+            if active is not None:
+                issues.append(active)
+        if not issues:
+            return
+        recorded = 0
+        for finding in issues_to_findings(issues, assessment_id=evidence.assessment_id):
+            if unit.findings.get(finding.finding_id) is not None:
+                continue
+            unit.findings.upsert(finding)
+            recorded += 1
+            self._event(
+                unit,
+                evidence.assessment_id,
+                now,
+                "FINDING_RECORDED",
+                {
+                    "finding_id": finding.finding_id,
+                    "title": finding.title,
+                    "severity": finding.severity.rating.value,
+                    "confidence": finding.confidence.status.value,
+                    "evidence_id": evidence.evidence_id,
+                },
+            )
+        if recorded:
+            logger.info("recorded %d finding(s) for %s", recorded, evidence.assessment_id)
 
     def _complete(
         self,

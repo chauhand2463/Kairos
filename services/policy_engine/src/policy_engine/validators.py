@@ -15,8 +15,15 @@ from urllib.parse import urlsplit
 
 from contracts.action import ActionIntent
 from contracts.assessment import EngagementRules
-from contracts.enums import ErrorCode, RiskLevel
+from contracts.enums import RISK_RANK, ErrorCode, RiskLevel, ScanProfile
 from contracts.validation import origin_matches
+
+SCAN_PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
+    ScanProfile.PASSIVE: RiskLevel.PASSIVE,
+    ScanProfile.ACTIVE: RiskLevel.CONTROLLED,
+    ScanProfile.DEEP: RiskLevel.CONTROLLED,
+    ScanProfile.WEAPONIZED: RiskLevel.CONTROLLED,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +153,14 @@ def intent_violations(
     violations = list(engagement_violations(rules, now=now))
     if intent.action_type not in rules.allowed_action_types:
         violations.append(_scope(f"action type {intent.action_type.value} is not allowed"))
+    profile_limit = SCAN_PROFILE_MAX_RISK[rules.scan_profile]
+    if RISK_RANK[intent.risk_level] > RISK_RANK[profile_limit]:
+        violations.append(
+            _unauthorized(
+                f"risk level {intent.risk_level.value} exceeds scan profile "
+                f"{rules.scan_profile.value} ({profile_limit.value})"
+            )
+        )
     if intent.auth_profile not in rules.permitted_profiles:
         violations.append(_unauthorized(f"auth profile {intent.auth_profile!r} is not permitted"))
     if requests_used >= rules.constraints.max_total_requests:

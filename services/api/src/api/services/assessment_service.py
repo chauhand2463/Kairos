@@ -28,6 +28,7 @@ from contracts.api_models import (
     CreateAssessmentRequest,
     EvidenceListResponse,
     EvidenceView,
+    FindingListResponse,
     InventoryForm,
     InventoryObject,
     InventoryParameter,
@@ -113,6 +114,12 @@ class AssessmentService:
         with self._uow_factory() as unit:
             items = unit.evidence.list(assessment_id)
             return EvidenceListResponse(items=items, total=len(items))
+
+    def list_findings(self, assessment_id: str) -> FindingListResponse:
+        with self._uow_factory() as unit:
+            self._require(unit, assessment_id)
+            items = unit.findings.list(assessment_id)
+            return FindingListResponse(items=items, total=len(items))
 
     def inventory(self, assessment_id: str) -> InventorySnapshot:
         """Return the evidence-backed route and object inventory.
@@ -574,7 +581,7 @@ class AssessmentService:
             paused=row.paused,
             task_count=unit.tasks.count(row.assessment.assessment_id),
             evidence_count=unit.evidence.count(row.assessment.assessment_id),
-            finding_count=0,
+            finding_count=unit.findings.count(row.assessment.assessment_id),
             requests_used=row.requests_used,
             max_total_requests=(
                 rules.constraints.max_total_requests if rules is not None else 10_000

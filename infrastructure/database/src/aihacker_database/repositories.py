@@ -39,6 +39,15 @@ from contracts.enums import (
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
+from contracts.finding import (
+    Finding,
+    FindingAffected,
+    FindingClassification,
+    FindingConfidence,
+    FindingProof,
+    FindingRemediation,
+    FindingSeverity,
+)
 from contracts.task import Task
 
 _UNSET: Any = object()
@@ -718,6 +727,88 @@ class EvidenceRepository:
         )
 
 
+class FindingRepository:
+    """Evidence-linked findings. A row is never created without proof refs."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(self, finding: Finding) -> Finding:
+        existing = self._session.get(models.FindingRecord, finding.finding_id)
+        values = {
+            "title": finding.title,
+            "classification": finding.classification.model_dump(mode="json"),
+            "severity": finding.severity.model_dump(mode="json"),
+            "confidence": finding.confidence.model_dump(mode="json"),
+            "affected": finding.affected.model_dump(mode="json"),
+            "proof": finding.proof.model_dump(mode="json"),
+            "remediation": finding.remediation.model_dump(mode="json"),
+        }
+        if existing is None:
+            self._session.add(
+                models.FindingRecord(
+                    finding_id=finding.finding_id,
+                    assessment_id=finding.assessment_id,
+                    **values,
+                )
+            )
+        else:
+            for key, value in values.items():
+                setattr(existing, key, value)
+        for evidence_ref in finding.proof.evidence_refs:
+            link = self._session.get(models.FindingEvidence, (finding.finding_id, evidence_ref))
+            if link is None:
+                self._session.add(
+                    models.FindingEvidence(
+                        finding_id=finding.finding_id,
+                        evidence_id=evidence_ref,
+                        relationship="supports",
+                    )
+                )
+        self._session.flush()
+        return finding
+
+    def get(self, finding_id: str) -> Finding | None:
+        row = self._session.get(models.FindingRecord, finding_id)
+        return None if row is None else _finding_contract(row)
+
+    def list(self, assessment_id: str) -> builtins.list[Finding]:
+        rows = (
+            self._session.execute(
+                select(models.FindingRecord)
+                .where(models.FindingRecord.assessment_id == assessment_id)
+                .order_by(models.FindingRecord.finding_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_finding_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.FindingRecord)
+                .where(models.FindingRecord.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+
+def _finding_contract(row: models.FindingRecord) -> Finding:
+    return Finding(
+        finding_id=row.finding_id,
+        assessment_id=row.assessment_id,
+        title=row.title,
+        classification=FindingClassification.model_validate(row.classification),
+        severity=FindingSeverity.model_validate(row.severity),
+        confidence=FindingConfidence.model_validate(row.confidence),
+        affected=FindingAffected.model_validate(row.affected),
+        proof=FindingProof.model_validate(row.proof),
+        remediation=FindingRemediation.model_validate(row.remediation),
+    )
+
+
 class AuditRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -1255,6 +1346,7 @@ class UnitOfWork:
         self.tasks = TaskRepository(session)
         self.executions = ExecutionRepository(session)
         self.evidence = EvidenceRepository(session)
+        self.findings = FindingRepository(session)
         self.audit = AuditRepository(session)
         self.outbox = OutboxRepository(session)
         self.objects = ObjectRepository(session)
