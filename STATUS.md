@@ -56,7 +56,7 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 | Golden round-trip fixtures | 24 |
 | Database tables | 25 |
 | ADRs | 12 |
-| Unit tests | 284 passing |
+| Unit tests | 285 passing |
 | Integration tests | 14 (8 database + 6 API) — **not re-run on 2026-12-05**; last green 2026-11-30 |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
@@ -77,7 +77,7 @@ not running; they are marked as such rather than claimed green.
 | Format | `uv run ruff format --check .` | **169 files already formatted** |
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 86 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **284 passed** |
+| Unit + property | `uv run pytest -q tests/unit` | **285 passed** |
 | Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **Not re-run** — no migrated PostgreSQL in this round; last green 2026-11-30 (14 passed) |
 | TUI headless | `uv run kairos --check` | **Not re-run this round**; last green 2026-11-30 (7 screens) |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
@@ -555,7 +555,7 @@ $env:AIHACKER_TEST_DATABASE_URL = "postgresql+psycopg://aihacker:aihacker_dev_on
 uv run pytest -q tests/integration
 ```
 
-Expected: every command exits 0; 284 unit and 14 integration tests pass; the TUI mounts
+Expected: every command exits 0; 285 unit and 14 integration tests pass; the TUI mounts
 all seven screens; gitleaks reports no leaks. Docker-dependent commands require a running
 Docker daemon. To inspect the shell interactively run `uv run kairos` in a real terminal
 (the headless check is what CI and this file use).
@@ -576,4 +576,4 @@ Docker daemon. To inspect the shell interactively run `uv run kairos` in a real 
 | 2026-11-29 | Added evidence-driven passive discovery: verified proxy response bytes are parsed for HTML/JSON/JS URL candidates, templated, deduplicated, policy-rechecked and persisted as a route/object inventory. Added `routes.observed_url` migration, typed inventory API/TUI DTOs and endpoint, integrity-rejection and idempotence tests. Unit: 180 passed; integration: 14 passed. |
 | 2026-11-30 | Implemented the declarative authenticated-workflows slice: typed login recipes in `AuthProfile`, `AuthenticationResult`, secret-reference maps on `ActionIntent`, `POST /authenticate` in the isolated worker, cookie/header/JSON-body extraction with an identity probe, redacted HTTP-exchange evidence, `auth_sessions` persistence and secret-referenced passive replay in the runner, an auth-session view in the API/TUI, a shared cross-process-locked vault volume, and multiple-`set-cookie` preservation in the proxy. Tightened recipe validation to require a reusable session token source. Recorded compatibility notes for the additive schema changes. Unit: 200 passed; integration: 14 passed; full local gate green. |
 | 2026-11-30 | Verified a live TUI end-to-end assessment against Aegis Shop: created and started the assessment, reached `COMPLETED` with one `SUCCEEDED` task and hashed `HTTP_EXCHANGE` evidence. Fixed three runtime defects found in the process: the proxy bound to the worker host (added `KAIROS_PROXY_HOST` / `proxy_host`), `ProxyClient.preflight` double-wrapped the report envelope, and platform services `uv sync`-ed at runtime on an internal network (added a root `Dockerfile` + `.dockerignore` to bake dependencies at build time and widened health windows). Added three unit regression tests. Corrected the stale §7.3 CI and §7.4 Dockerfile notes. |
-| 2026-12-05 | Added additive scan profiles and deterministic passive/active analysis, the model gateway (routing, fallback, structured output, cost ledger, Langfuse tracing, GLM/OpenAI-compatible adapter), a declarative tool registry with an offline ZAP parser and evidence-linked findings, and public-API hardening (`/healthz`, `/readyz`, rate limiting, body caps, security headers, trusted-proxy handling). Added ADRs 011–012, `docs/public-api.md`, `docs/deployment-cloudflare.md`, a post-deploy smoke script, a dependency-audit CI job, CI Docker/deployment-validation jobs, and scheduled/manual post-deploy workflows. Unit: 284 passed; lint, format, types (86 files), import boundaries, schemas and compatibility gate green. Integration, gitleaks and compose were not re-run because the Docker daemon was unavailable. |
+| 2026-12-05 | Added additive scan profiles and deterministic passive/active analysis, the model gateway (routing, fallback, structured output, cost ledger, Langfuse tracing, GLM/OpenAI-compatible adapter), a declarative tool registry with an offline ZAP parser and evidence-linked findings, and public-API hardening (`/healthz`, `/readyz`, rate limiting, body caps, security headers, trusted-proxy handling). Added ADRs 011–012, `docs/public-api.md`, `docs/deployment-cloudflare.md`, a post-deploy smoke script, a dependency-audit CI job, CI Docker/deployment-validation jobs, and scheduled/manual post-deploy workflows. Unit: 285 passed; lint, format, types (86 files), import boundaries, schemas and compatibility gate green. Integration, gitleaks and compose were not re-run because the Docker daemon was unavailable. |

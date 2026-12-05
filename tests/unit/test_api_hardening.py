@@ -83,6 +83,15 @@ def test_health_paths_are_exempt_from_rate_limiting() -> None:
             assert client.get("/health").status_code == 200
 
 
+def test_rate_limit_cannot_be_bypassed_by_rotating_bearer_tokens() -> None:
+    settings = _settings(rate_limit_per_minute=1, rate_limit_burst=1)
+    with TestClient(_app(settings)) as client:
+        first = client.get("/ping", headers={"Authorization": "Bearer token-one"})
+        second = client.get("/ping", headers={"Authorization": "Bearer token-two"})
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+
 def test_request_size_limit_rejects_oversized_body() -> None:
     settings = _settings(max_request_bytes=32)
     with TestClient(_app(settings)) as client:

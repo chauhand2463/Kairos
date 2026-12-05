@@ -137,7 +137,7 @@ which is consistent with `execution_wired=false` and ADR 012.
 | `uv run ruff format --check .` | 169 files formatted |
 | `uv run mypy <11 source trees>` | no issues in 86 files |
 | `uv run lint-imports` | 5 kept, 0 broken |
-| `uv run pytest -q tests/unit` | **284 passed** |
+| `uv run pytest -q tests/unit` | **285 passed** |
 | `export_schemas.py --check` | current |
 | `check_schema_compat.py` | passed |
 | `scripts/tool_registry_report.py` | ran; results above |

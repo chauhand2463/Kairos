@@ -179,14 +179,6 @@ def client_identity(scope: Scope, settings: Settings) -> str:
     return "unknown"
 
 
-def _token_hint(scope: Scope) -> str:
-    header = Headers(scope=scope).get("authorization", "")
-    if header.lower().startswith("bearer "):
-        # Never log or expose the token; a short suffix keeps buckets distinct.
-        return header[7:].strip()[-8:]
-    return ""
-
-
 class RateLimitMiddleware:
     """Apply a per-identity token bucket to non-exempt HTTP paths."""
 
@@ -211,9 +203,7 @@ class RateLimitMiddleware:
             return
 
         identity = client_identity(scope, self.settings)
-        suffix = _token_hint(scope)
-        key = f"{identity}:{suffix}" if suffix else identity
-        retry_after = self.limiter.check(key, time.monotonic())
+        retry_after = self.limiter.check(identity, time.monotonic())
         if retry_after is not None:
             await _reject(
                 send,
