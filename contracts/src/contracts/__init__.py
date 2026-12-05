@@ -21,11 +21,13 @@ from contracts.api_models import (
     InventoryRoute,
     InventorySnapshot,
     LifecycleRequest,
+    LivenessReport,
     OutboxMessage,
     PreflightCheck,
     PreflightReport,
     ProbeActionRequest,
     ProbeResponse,
+    ReadinessReport,
     ScopeUpdateRequest,
     SystemHealth,
     TaskListResponse,
@@ -121,6 +123,7 @@ from contracts.skill import (
     step_risk,
 )
 from contracts.task import Task
+from contracts.tool import ToolAvailability, ToolIssue, ToolKind, ToolManifest
 
 __all__ = [
     "ALL_ENUMS",
@@ -184,6 +187,7 @@ __all__ = [
     "InventoryRoute",
     "InventorySnapshot",
     "LifecycleRequest",
+    "LivenessReport",
     "LoginType",
     "ModelOutcome",
     "ModelProvider",
@@ -199,6 +203,7 @@ __all__ = [
     "PreflightReport",
     "ProbeActionRequest",
     "ProbeResponse",
+    "ReadinessReport",
     "RiskLevel",
     "ScopeEntry",
     "ScopeUpdateRequest",
@@ -228,6 +233,10 @@ __all__ = [
     "Task",
     "TaskListResponse",
     "TaskStatus",
+    "ToolAvailability",
+    "ToolIssue",
+    "ToolKind",
+    "ToolManifest",
     "ValidationResult",
     "Validator",
     "VerificationLevel",

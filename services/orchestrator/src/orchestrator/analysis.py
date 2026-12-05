@@ -413,8 +413,8 @@ def detect_active_issue(
         )
 
     if check_id == CHECK_OPEN_REDIRECT:
-        location = headers.get("location", "")
-        if "kairos.invalid" not in location:
+        redirect_location = headers.get("location", "")
+        if "kairos.invalid" not in redirect_location:
             return None
         return SecurityIssue(
             check_id=CHECK_OPEN_REDIRECT,

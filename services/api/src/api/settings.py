@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -26,7 +26,10 @@ class Settings:
     version: str = "0.1.0"
     workflow_engine: str = "local-durable-runner"
     health_timeout_seconds: float = 1.0
-    allowed_origins: tuple[str, ...] = field(default_factory=tuple)
+    rate_limit_per_minute: int = 600
+    rate_limit_burst: int = 120
+    max_request_bytes: int = 1_048_576
+    trust_forwarded_for: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -57,6 +60,11 @@ class Settings:
             port=int(os.environ.get("KAIROS_API_PORT", "8000")),
             cors_origins=origins,
             workflow_engine=os.environ.get("KAIROS_WORKFLOW_ENGINE", "local-durable-runner"),
+            rate_limit_per_minute=int(os.environ.get("KAIROS_API_RATE_LIMIT_PER_MINUTE", "600")),
+            rate_limit_burst=int(os.environ.get("KAIROS_API_RATE_LIMIT_BURST", "120")),
+            max_request_bytes=int(os.environ.get("KAIROS_API_MAX_REQUEST_BYTES", "1048576")),
+            trust_forwarded_for=os.environ.get("KAIROS_API_TRUST_FORWARDED_FOR", "false").lower()
+            in {"1", "true", "yes"},
         )
 
     def __repr__(self) -> str:

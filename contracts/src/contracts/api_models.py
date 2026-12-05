@@ -594,3 +594,21 @@ class SystemHealth(ContractModel):
     audit_event_count: int = Field(ge=0)
     active_assessments: int = Field(ge=0)
     version: str = "0.1.0"
+
+
+class LivenessReport(ContractModel):
+    """Cheap process liveness; no dependency is contacted."""
+
+    service: str = "kairos-api"
+    status: str = "ok"
+    version: str = "0.1.0"
+
+
+class ReadinessReport(ContractModel):
+    """Readiness for traffic; every listed check must be true to be ready."""
+
+    service: str = "kairos-api"
+    status: str
+    ready: bool
+    checks: dict[str, bool] = Field(default_factory=dict)
+    version: str = "0.1.0"

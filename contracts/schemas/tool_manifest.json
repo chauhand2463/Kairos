@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "RiskLevel": {
+      "enum": [
+        "PASSIVE",
+        "LOW",
+        "CONTROLLED",
+        "STATE_CHANGING"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "ToolInstallCheck": {
+      "additionalProperties": false,
+      "description": "A process-free availability probe: look for these executables on PATH.",
+      "properties": {
+        "executables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Executables",
+          "type": "array"
+        },
+        "expected_exit_codes": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Expected Exit Codes",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "version_args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Version Args",
+          "type": "array"
+        }
+      },
+      "title": "ToolInstallCheck",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "ToolKind": {
+      "enum": [
+        "HTTP_ANALYZER",
+        "WEB_SCANNER",
+        "BROWSER",
+        "API_SCANNER",
+        "DNS",
+        "TLS",
+        "OTHER"
+      ],
+      "title": "ToolKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A registered tool, its capabilities and its normalized output format.",
+  "properties": {
+    "adapter": {
+      "title": "Adapter",
+      "type": "string"
+    },
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "enabled_by_default": {
+      "default": false,
+      "title": "Enabled By Default",
+      "type": "boolean"
+    },
+    "install_check": {
+      "$ref": "#/$defs/ToolInstallCheck"
+    },
+    "kind": {
+      "$ref": "#/$defs/ToolKind"
+    },
+    "max_concurrency": {
+      "default": 1,
+      "maximum": 64,
+      "minimum": 1,
+      "title": "Max Concurrency",
+      "type": "integer"
+    },
+    "metadata": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Metadata",
+      "type": "object"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "output_format": {
+      "title": "Output Format",
+      "type": "string"
+    },
+    "requires_network": {
+      "default": true,
+      "title": "Requires Network",
+      "type": "boolean"
+    },
+    "risk_level": {
+      "$ref": "#/$defs/RiskLevel",
+      "default": "CONTROLLED"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "timeout_seconds": {
+      "default": 300,
+      "maximum": 86400,
+      "minimum": 1,
+      "title": "Timeout Seconds",
+      "type": "integer"
+    },
+    "tool_id": {
+      "title": "Tool Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_id",
+    "name",
+    "version",
+    "kind",
+    "capabilities",
+    "adapter",
+    "output_format"
+  ],
+  "title": "ToolManifest",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

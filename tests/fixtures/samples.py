@@ -79,6 +79,7 @@ from contracts.skill import (
     TargetMatch,
 )
 from contracts.task import Task
+from contracts.tool import ToolInstallCheck, ToolKind, ToolManifest
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 LATER = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
@@ -483,6 +484,25 @@ def sample_inventory_snapshot() -> InventorySnapshot:
     )
 
 
+def sample_tool_manifest() -> ToolManifest:
+    return ToolManifest(
+        tool_id="zap",
+        name="OWASP Zed Attack Proxy (Automation Framework)",
+        version="2.15.0",
+        kind=ToolKind.WEB_SCANNER,
+        capabilities=["web_passive", "web_active", "api_scan"],
+        risk_level=RiskLevel.CONTROLLED,
+        adapter="zap_json",
+        output_format="zap_json",
+        install_check=ToolInstallCheck(executables=["zap.sh"], version_args=["-version"]),
+        requires_network=True,
+        max_concurrency=1,
+        timeout_seconds=3600,
+        enabled_by_default=False,
+        metadata={"framework": "automation_framework"},
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -508,4 +528,5 @@ def sample_contracts() -> dict[str, ContractModel]:
         "inventory_form": sample_inventory_form(),
         "inventory_object": sample_inventory_object(),
         "inventory_snapshot": sample_inventory_snapshot(),
+        "tool_manifest": sample_tool_manifest(),
     }

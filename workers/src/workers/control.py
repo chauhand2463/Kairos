@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -117,12 +118,16 @@ class Worker:
         return self._proxy.preflight(request)
 
     def authenticate(self, profile: AuthProfile) -> dict[str, Any]:
+        fixed_clock = self._clock
+        clock: Callable[[], datetime] | None = None
+        if fixed_clock is not None:
+            clock = lambda: fixed_clock  # noqa: E731 - tiny deterministic closure
         service = AuthenticationService(
             self._proxy,
             self._secrets,
             self._objects,
             self._settings,
-            clock=(lambda: self._clock) if self._clock is not None else None,
+            clock=clock,
         )
         result, evidence = service.authenticate(profile)
         return {

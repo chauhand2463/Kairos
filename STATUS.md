@@ -1,8 +1,9 @@
 # AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-11-30** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**,
-> recipe-driven authenticated workflows implemented and gate-verified.
+> Last verified: **2026-12-05** · Windows dev box · Phase **0 complete**, Phase **1 walking skeleton implemented**,
+> recipe-driven authenticated workflows, additive scan profiles, model gateway, tool registry
+> and public-API hardening implemented and gate-verified locally.
 > Source of truth for intent: `CLAUDE.md`, `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
 
@@ -39,20 +40,24 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 | 1 · Temporal deployment | **Stub — deliberately deferred** | ADR 010 |
 | 2 · Form/parameter inventory | **Implemented (passive, evidence-backed)** | `services/orchestrator/src/orchestrator/discovery.py`, `infrastructure/database/src/aihacker_database/models.py` |
 | 3 · Authenticated workflows | **Implemented (declarative recipes, secret refs only)** | `contracts/auth.py`, `workers/src/workers/authentication.py`, `services/orchestrator/src/orchestrator/runner.py`, `auth_sessions` migration |
+| 4 · Scan profiles and active analysis | **Implemented (deterministic, capped at `PROBABLE`)** | `contracts/enums.py`, `services/policy_engine/src/policy_engine/validators.py`, `services/orchestrator/src/orchestrator/scan_profiles.py`, `analysis.py` |
+| 4 · Model gateway (routing, fallback, cost, Langfuse) | **Implemented; no agent loop yet** | `services/model_gateway/src/model_gateway/` |
+| 6 · Tool registry + offline ZAP adapter | **Implemented (registry/parser); live ZAP execution deferred** | `contracts/tool.py`, `services/skill_registry/src/skill_registry/`, ADR 012 |
+| 9 · Public API hardening + deployment docs | **Implemented (readiness, rate limit, body cap, headers, runbooks)** | `services/api/src/api/middleware.py`, `docs/public-api.md`, `docs/deployment-cloudflare.md` |
 
 **Measured size**
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches, `labs/`) | 122 |
-| Python lines | ~15,600 |
-| Pydantic contract models | 47 core + shared API DTOs (inventory and auth DTOs included) |
-| Exported JSON Schemas | 24 (+ compatibility baseline) |
-| Golden round-trip fixtures | 23 |
+| Python files (excl. `.venv`, caches, `labs/`) | 140 |
+| Python lines | ~19,600 |
+| Pydantic contract models | 51 core + shared API DTOs (inventory, auth, health, tool DTOs included) |
+| Exported JSON Schemas | 25 (+ compatibility baseline) |
+| Golden round-trip fixtures | 24 |
 | Database tables | 25 |
-| ADRs | 10 |
-| Unit tests | 200 passing |
-| Integration tests | 14 (8 database + 6 API) — **passed**, see §2 |
+| ADRs | 12 |
+| Unit tests | 284 passing |
+| Integration tests | 14 (8 database + 6 API) — **not re-run on 2026-12-05**; last green 2026-11-30 |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
 | Invalid skill fixtures (must fail for the expected reason) | 5 |
@@ -60,35 +65,39 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 
 ---
 
-## 2. Verification — final gate re-run on 2026-11-30
+## 2. Verification — final gate re-run on 2026-12-05
 
-Every command below was executed in `D:\kairos` against the working tree, not copied
-from CI.
+Every command below was executed in `D:\kairos - Copy` against the working tree, not copied
+from CI. Docker-dependent checks could not run this round because the Docker daemon was
+not running; they are marked as such rather than claimed green.
 
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **146 files already formatted** |
-| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src` (CI's trust-critical set) | **No issues in 32 source files** |
-| Import boundaries | `uv run lint-imports` | **4 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **203 passed** |
-| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **14 passed** (8 database + 6 API) |
-| TUI headless | `uv run kairos --check` | **7 screens mounted with the fake client; no network used** |
+| Format | `uv run ruff format --check .` | **168 files already formatted** |
+| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 86 source files** |
+| Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
+| Unit + property | `uv run pytest -q tests/unit` | **284 passed** |
+| Integration | `AIHACKER_TEST_DATABASE_URL=… uv run pytest -q tests/integration` | **Not re-run** — no migrated PostgreSQL in this round; last green 2026-11-30 (14 passed) |
+| TUI headless | `uv run kairos --check` | **Not re-run this round**; last green 2026-11-30 (7 screens) |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
-| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (~1.80 MB scanned) |
-| Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **valid** |
-| Lab egress | `juice-shop` → `http://example.com` | **blocked** (`EAI_AGAIN`) |
-| Lab host ports | `docker port aegis-shop / juice-shop / crapi-web` | **none**, by ADR 009 |
-| CI on GitHub | `.github/workflows/ci.yml` | **green**: all five jobs (`lint`, `types`, `unit`, `integration (compose)`, `schema compatibility`) completed successfully on `main` |
+| gitleaks | `uv run python scripts/run_gitleaks.py` | **Not run** — Docker daemon unavailable; CI runs the pinned scanner |
+| Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **Not run** — Docker daemon unavailable; CI validates it |
+| Lab egress | `juice-shop` → `http://example.com` | **Not re-tested this round**; last verified blocked 2026-11-30 |
+| Lab host ports | `docker port aegis-shop / juice-shop / crapi-web` | **Not re-tested this round**; last verified none, by ADR 009 |
+| CI on GitHub | `.github/workflows/ci.yml` | **Not verified after this change** — workflow now has eight jobs (`lint`, `dependency audit`, `types`, `unit`, `integration (compose)`, `schema compatibility`, `docker build`, `deployment validation`) plus scheduled `monitor` and manual `post-deploy verification` |
 
-The four enforced import rules (all passing):
+The five enforced import rules (all passing):
 
 1. `tui` cannot import any platform service, agent, worker, skill or the database.
 2. `agents` cannot import `workers`, `socket`, `socketserver` or `http`.
 3. `contracts` sits below everything and imports nothing above it.
 4. No package except `workers` may import `socket`, `socketserver` or `http`
    (plus `ruff` bans `urllib.request`, `http.client`, `http.server` outside `workers/`).
+5. Only the designated clients (`workers`, `api`, `orchestrator`, `tui`,
+   `model_gateway`) may import `httpx`; contracts, policy, evidence, agents, skills,
+   database, verification, correlation and reporting may not (ADR 011).
 
 ### 2.1 Live TUI end-to-end assessment — verified 2026-11-30
 
@@ -238,9 +247,19 @@ SQLAlchemy 2 models for **25 tables**: `assessments`, `scope_entries`,
   transaction
 - shared `ApiError` JSON shape from `api/errors.py`, installed on both the real app
   and unit-test apps
+- transport hardening before any router: request-body cap (413/411), per-identity
+  token-bucket rate limiting with `Retry-After` (429), security headers
+  (`nosniff`, `DENY`, `no-referrer`, `no-store`), and CORS only for configured
+  origins
+- `/healthz` (process only), `/health` (dependency booleans and counts) and
+  `/readyz` (503 with explicit failing checks when not ready)
+- `Settings` reads `KAIROS_API_RATE_LIMIT_PER_MINUTE`, `KAIROS_API_RATE_LIMIT_BURST`,
+  `KAIROS_API_MAX_REQUEST_BYTES` and `KAIROS_API_TRUST_FORWARDED_FOR`; forwarded
+  headers are ignored unless explicitly trusted
 
 The API never contacts a lab target. Its only control-plane request is to the worker /
-egress-proxy health route, which is not target traffic.
+egress-proxy health route, which is not target traffic. `docs/public-api.md` documents
+the curl surface; `docs/deployment-cloudflare.md` documents the `api.<domain>` edge.
 
 ### 3.6 `services/orchestrator/` — local durable runner
 
@@ -260,6 +279,12 @@ egress-proxy health route, which is not target traffic.
   resulting `AuthenticationResult` (a session reference, never a session value) and plans
   replay intents that carry only `secret://` header references. Failed authentication is
   recorded explicitly and never blocks anonymous passive discovery
+- `scan_profiles.py` / `analysis.py`: additive profile planning (`PASSIVE` → `ACTIVE`
+  → `DEEP` → `WEAPONIZED`) with per-profile risk ceilings and request budgets. Active
+  probes use only observed concrete query parameters, anonymous `GET`, deterministic
+  canaries (reflected-XSS marker, external redirect marker, SQL-error marker) and are
+  re-checked by the policy engine before execution. Findings are deterministic,
+  evidence-linked and remain `PROBABLE` with `verified=False`; no AI-only confirmation
 - `settings.py` / `cli.py`: local runner entry point
 
 The runner uses PostgreSQL as the durability boundary. **Temporal is not implemented.**
@@ -347,6 +372,36 @@ Credentials are never baked into the compose file or an image. There is no platf
 Dockerfile yet: the services run the uv workspace from a bind mount. Migrations are not
 run automatically by these services.
 
+### 3.12 `services/model_gateway/` — routing, fallback and metering
+
+- `providers.py`: OpenAI-compatible provider adapter (works with GLM/Zhipu endpoints),
+  explicit timeouts, bounded retries, secret-reference API keys, structured-output
+  support and deterministic error outcomes
+- `gateway.py`: capability filtering, ordered routing, fallback, JSON-mode validation,
+  per-request token/latency/cost accounting (`UsageLedger`) and prompt/context refusal
+  for disallowed inputs
+- `prompts.py` / `settings.py`: versioned prompt identifiers and environment-driven
+  provider configuration; no prompt text is exposed through the user API
+- `tracing.py`: batched Langfuse ingestion of metadata (prompt id/version, model,
+  tokens, latency, cost, outcome); a tracing failure never changes the response
+- **Not wired:** no agent loop, no database persistence of `model_calls`, no provider
+  allow-list beyond configuration. See ADR 011 for the egress boundary.
+
+### 3.13 `services/skill_registry/` — declarative tool registry and ZAP parsing
+
+- `contracts/tool.py`: `ToolManifest`, `ToolInstallCheck`, `ToolAvailability`,
+  `ToolIssue`, `ToolKind`; no shell strings, no target URL, no credential field, and
+  `STATE_CHANGING` defaults are rejected
+- `tools.py`: registry with duplicate/unknown detection, capability lookup,
+  `shutil.which`-based availability checks, deterministic finding IDs and
+  `tool_issues_to_findings`, which requires evidence and refuses `CONFIRMED`
+- `zap_adapter.py`: offline parser for ZAP Automation Framework and traditional JSON
+  reports; skips alerts without a CWE rather than guessing
+- Built-in deterministic HTTP analyzer is always available and enabled; ZAP is
+  registered with `enabled_by_default=False` and `execution_wired=False`
+- **Not wired:** no ZAP process, no worker-side runner, no live scan. ADR 012 records
+  the Automation Framework decision and the remaining work.
+
 ---
 
 ## 4. What is a stub — named explicitly
@@ -359,8 +414,8 @@ and import boundaries — but contains no working implementation for its final r
 | `services/orchestrator/` Temporal deployment | **not implemented**; `local-durable-runner` instead (ADR 010) |
 | `agents/` | empty. No planner, recon, researcher, tester, validator or reporter |
 | `services/agent_scheduler/` | empty |
-| `services/model_gateway/` | empty. No provider adapters, no prompt redaction |
-| `services/skill_registry/` | empty. No package storage, signing or promotion |
+| `services/model_gateway/` | **implemented gateway**, but no agent loop, no DB persistence of model calls, no live provider test in this round |
+| `services/skill_registry/` | **implemented declarative registry + offline ZAP parser**; no package storage/signing/promotion and no live scanner execution |
 | `services/knowledge_ingestion/` | empty. No collectors, parsers or sanitisation |
 | `services/cve_intelligence/` | empty. No feeds, no differential testing |
 | `services/verification/` differential engine | integrity Validator exists; no differential comparator, confidence scoring or finding promotion |
@@ -385,10 +440,10 @@ reason, correlate or report.
 | Invariant | Current mechanism | Strength |
 |---|---|---|
 | 1 · No target without authorization | API create requires expiry + approver; start blocks expired/unapproved rules; proxy checks scope before DNS/connect | strong for the wired path |
-| 2 · Agents propose, never execute | `import-linter`: `agents` → `workers`/`socket`/`http` forbidden; no agent code yet | structural, holds |
-| 3 · Evidence before intelligence | worker stores canonical bytes + SHA-256; deterministic Validator re-hashes and checks scope; verdict capped at `PROBABLE` | strong against agent claims; no `CONFIRMED` shortcut |
-| 4 · Nothing incomplete renders as clean | `TERMINAL_ASSESSMENT_STATES` / `TERMINAL_TASK_STATUSES`, `PARTIAL_FAILURE`, `COMPLETED_WITH_LIMITATIONS`; runner records failure states | strong |
-| 5 · Workers are network-isolated | only `workers` may import `socket`/`http`; proxy is sole bridge into `internal: true` `lab-net`; no lab host ports | structural, verified |
+| 2 · Agents propose, never execute | `import-linter`: `agents` → `workers`/`socket`/`http`/`httpx` forbidden; no agent code yet | structural, holds |
+| 3 · Evidence before intelligence | worker stores canonical bytes + SHA-256; deterministic Validator re-hashes and checks scope; verdict capped at `PROBABLE`; tool findings require evidence and refuse `CONFIRMED` | strong against agent claims; no `CONFIRMED` shortcut |
+| 4 · Nothing incomplete renders as clean | `TERMINAL_ASSESSMENT_STATES` / `TERMINAL_TASK_STATUSES`, `PARTIAL_FAILURE`, `COMPLETED_WITH_LIMITATIONS`; runner records failure states; `/readyz` returns 503 when a dependency fails | strong |
+| 5 · Workers are network-isolated | only `workers` may import `socket`/`http`; proxy is sole bridge into `internal: true` `lab-net`; no lab host ports. The model gateway is the one named non-target egress (ADR 011) and cannot receive a target URL | structural, verified |
 | 6 · Credentials are references | `AuthProfile`, `AuthenticationResult` and `ActionIntent` hold only `secret://` refs; the worker resolves them locally from a shared encrypted vault and redacts request bytes before evidence storage; API/worker tokens come from files/env; gitleaks passes | strong |
 | 7 · Deterministic before probabilistic | policy validators, state machine, worker client, hashing and skill lint are pure/tested code | strong |
 | 8 · Contracts first | 47 core models + API DTOs, `extra="forbid"`, `schema_version`, 23 golden fixtures, compatibility gate | strong |
@@ -471,9 +526,9 @@ assessment.
 | **1** | API-backed TUI, policy engine, local durable runner, worker/proxy | **Walking skeleton implemented**; Temporal deferred (ADR 010) |
 | 2 | Full HTTP + browser discovery | Partial: bounded passive GETs plus link/JS/JSON extraction from verified response bytes; no browser worker |
 | 3 | Authenticated testing, auth profiles, object map | Partial: evidence-backed route/object inventory with observing profile; declarative HTTP login, session probe and secret-referenced replay implemented; no browser-driven login |
-| 4 | Model gateway, agents, hypothesis generation | Not started |
-| 5 | Verification, evidence validation, confidence gating | Partial: deterministic integrity Validator only; no differential control or confidence engine |
-| 6 | Skill registry, signing, promotion pipeline | Not started |
+| 4 | Model gateway, agents, hypothesis generation | Model gateway implemented (routing/fallback/cost/Langfuse); no agent loop or hypothesis generator |
+| 5 | Verification, evidence validation, confidence gating | Partial: deterministic integrity Validator; scan-profile findings capped at `PROBABLE`; no differential control |
+| 6 | Skill registry, signing, promotion pipeline | Partial: declarative tool registry + offline ZAP parser; no signing or live scanner |
 | 7 | Knowledge ingestion + CVE intelligence | Not started |
 | 8 | Correlation, dedup, CVSS, reporting | Not started |
 | 9 | Hardening, benchmark runs, scoring against ground truth | Not started |
@@ -483,25 +538,27 @@ assessment.
 ## 9. How to re-verify this file
 
 ```powershell
-# from D:\kairos
+# from D:\kairos - Copy
 uv sync --frozen --all-packages
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src workers/src apps/tui/src
+uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src
 uv run lint-imports
 uv run python scripts/run_gitleaks.py
 uv run pytest -q tests/unit
 uv run kairos --check
 uv run python scripts/export_schemas.py --check
 uv run python scripts/check_schema_compat.py
+uv run python scripts/check_public_api.py --help
 docker compose -f docker-compose.dev.yml config --quiet
 $env:AIHACKER_TEST_DATABASE_URL = "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker"
 uv run pytest -q tests/integration
 ```
 
-Expected: every command exits 0; 200 unit and 14 integration tests pass; the TUI mounts
-all seven screens; gitleaks reports no leaks. To inspect the shell interactively run
-`uv run kairos` in a real terminal (the headless check is what CI and this file use).
+Expected: every command exits 0; 284 unit and 14 integration tests pass; the TUI mounts
+all seven screens; gitleaks reports no leaks. Docker-dependent commands require a running
+Docker daemon. To inspect the shell interactively run `uv run kairos` in a real terminal
+(the headless check is what CI and this file use).
 
 ---
 
@@ -519,3 +576,4 @@ all seven screens; gitleaks reports no leaks. To inspect the shell interactively
 | 2026-11-29 | Added evidence-driven passive discovery: verified proxy response bytes are parsed for HTML/JSON/JS URL candidates, templated, deduplicated, policy-rechecked and persisted as a route/object inventory. Added `routes.observed_url` migration, typed inventory API/TUI DTOs and endpoint, integrity-rejection and idempotence tests. Unit: 180 passed; integration: 14 passed. |
 | 2026-11-30 | Implemented the declarative authenticated-workflows slice: typed login recipes in `AuthProfile`, `AuthenticationResult`, secret-reference maps on `ActionIntent`, `POST /authenticate` in the isolated worker, cookie/header/JSON-body extraction with an identity probe, redacted HTTP-exchange evidence, `auth_sessions` persistence and secret-referenced passive replay in the runner, an auth-session view in the API/TUI, a shared cross-process-locked vault volume, and multiple-`set-cookie` preservation in the proxy. Tightened recipe validation to require a reusable session token source. Recorded compatibility notes for the additive schema changes. Unit: 200 passed; integration: 14 passed; full local gate green. |
 | 2026-11-30 | Verified a live TUI end-to-end assessment against Aegis Shop: created and started the assessment, reached `COMPLETED` with one `SUCCEEDED` task and hashed `HTTP_EXCHANGE` evidence. Fixed three runtime defects found in the process: the proxy bound to the worker host (added `KAIROS_PROXY_HOST` / `proxy_host`), `ProxyClient.preflight` double-wrapped the report envelope, and platform services `uv sync`-ed at runtime on an internal network (added a root `Dockerfile` + `.dockerignore` to bake dependencies at build time and widened health windows). Added three unit regression tests. Corrected the stale §7.3 CI and §7.4 Dockerfile notes. |
+| 2026-12-05 | Added additive scan profiles and deterministic passive/active analysis, the model gateway (routing, fallback, structured output, cost ledger, Langfuse tracing, GLM/OpenAI-compatible adapter), a declarative tool registry with an offline ZAP parser and evidence-linked findings, and public-API hardening (`/healthz`, `/readyz`, rate limiting, body caps, security headers, trusted-proxy handling). Added ADRs 011–012, `docs/public-api.md`, `docs/deployment-cloudflare.md`, a post-deploy smoke script, a dependency-audit CI job, CI Docker/deployment-validation jobs, and scheduled/manual post-deploy workflows. Unit: 284 passed; lint, format, types (86 files), import boundaries, schemas and compatibility gate green. Integration, gitleaks and compose were not re-run because the Docker daemon was unavailable. |

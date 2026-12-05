@@ -21,6 +21,7 @@ from contracts.model import ModelRequest, ModelResponse
 from contracts.policy import PolicyDecision
 from contracts.skill import SkillManifest
 from contracts.task import Task
+from contracts.tool import ToolManifest
 
 SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "Assessment": Assessment,
@@ -46,4 +47,5 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "InventoryForm": InventoryForm,
     "InventoryObject": InventoryObject,
     "InventorySnapshot": InventorySnapshot,
+    "ToolManifest": ToolManifest,
 }

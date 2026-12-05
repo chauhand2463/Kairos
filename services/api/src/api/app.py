@@ -8,12 +8,12 @@ from contextlib import asynccontextmanager
 from typing import cast
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.engine import Engine
 
 from api.deps import build_runtime
 from api.errors import install_error_handlers
 from api.event_hub import EventHub
+from api.middleware import install_hardening
 from api.routers import assessments, audit, events, evidence, health
 from api.settings import Settings
 
@@ -47,14 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for key, value in runtime.items():
         setattr(app.state, key, value)
 
-    if resolved.cors_origins:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(resolved.cors_origins),
-            allow_credentials=True,
-            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
-        )
+    install_hardening(app, resolved)
 
     app.include_router(health.router)
     app.include_router(assessments.router)

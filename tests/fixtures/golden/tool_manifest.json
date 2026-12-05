@@ -1,0 +1,34 @@
+{
+  "adapter": "zap_json",
+  "capabilities": [
+    "web_passive",
+    "web_active",
+    "api_scan"
+  ],
+  "enabled_by_default": false,
+  "install_check": {
+    "executables": [
+      "zap.sh"
+    ],
+    "expected_exit_codes": [
+      0
+    ],
+    "schema_version": "1.0",
+    "version_args": [
+      "-version"
+    ]
+  },
+  "kind": "WEB_SCANNER",
+  "max_concurrency": 1,
+  "metadata": {
+    "framework": "automation_framework"
+  },
+  "name": "OWASP Zed Attack Proxy (Automation Framework)",
+  "output_format": "zap_json",
+  "requires_network": true,
+  "risk_level": "CONTROLLED",
+  "schema_version": "1.0",
+  "timeout_seconds": 3600,
+  "tool_id": "zap",
+  "version": "2.15.0"
+}

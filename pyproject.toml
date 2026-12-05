@@ -253,3 +253,23 @@ source_modules = [
     "reporting",
 ]
 forbidden_modules = ["socket", "socketserver", "http"]
+
+[[tool.importlinter.contracts]]
+name = "Only designated clients make outbound HTTP calls (ADR 011)"
+type = "forbidden"
+source_modules = [
+    "contracts",
+    "policy_engine",
+    "evidence",
+    "agents",
+    "skills",
+    "aihacker_database",
+    "agent_scheduler",
+    "skill_registry",
+    "knowledge_ingestion",
+    "cve_intelligence",
+    "verification",
+    "correlation",
+    "reporting",
+]
+forbidden_modules = ["httpx"]

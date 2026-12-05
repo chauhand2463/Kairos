@@ -1,0 +1,46 @@
+name: monitor
+
+on:
+  schedule:
+    # Every 15 minutes. A scheduled job that cannot reach the API fails loudly.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monitor-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  public-api:
+    name: public API readiness
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Require monitoring configuration
+        env:
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: |
+          if [ -z "$KAIROS_PUBLIC_API_URL" ]; then
+            echo "::error::KAIROS_PUBLIC_API_URL is not configured"
+            exit 1
+          fi
+          if [ -z "$KAIROS_API_TOKEN" ]; then
+            echo "::error::KAIROS_API_TOKEN is not configured"
+            exit 1
+          fi
+      - name: Liveness, readiness and authentication checks
+        env:
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: uv run python scripts/check_public_api.py

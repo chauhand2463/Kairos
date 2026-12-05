@@ -39,8 +39,8 @@ jobs:
       - name: Secret scan (gitleaks)
         run: uv run python scripts/run_gitleaks.py
 
-  types:
-    name: types
+  security:
+    name: dependency audit
     runs-on: ubuntu-latest
     needs: lint
     steps:
@@ -51,8 +51,40 @@ jobs:
           enable-cache: true
       - name: Install workspace
         run: uv sync --frozen --all-packages
-      - name: Mypy strict on trust-critical packages
-        run: uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src
+      - name: Audit third-party dependencies (workspace packages excluded)
+        run: |
+          uv export --frozen --no-dev --format requirements-txt --no-hashes \
+            | grep -v '^-e ' \
+            | grep -v '^[[:space:]]*#' \
+            | grep -v '^[[:space:]]*$' > /tmp/audited-requirements.txt
+          uv run pip-audit -r /tmp/audited-requirements.txt --progress-spinner off
+
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    needs: security
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Mypy strict on trust-critical packages and wired services
+        run: >-
+          uv run mypy
+          contracts/src
+          services/policy_engine/src
+          services/evidence/src
+          services/verification/src
+          infrastructure/database/src
+          services/api/src
+          services/orchestrator/src
+          services/model_gateway/src
+          services/skill_registry/src
+          workers/src
+          apps/tui/src
 
   unit:
     name: unit
@@ -112,3 +144,37 @@ jobs:
         run: uv run python scripts/export_schemas.py --check
       - name: Compatibility gate
         run: uv run python scripts/check_schema_compat.py
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    needs: schema
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose configuration (including labs)
+        run: docker compose -f docker-compose.dev.yml config --quiet
+      - name: Build the platform image
+        run: docker build --tag kairos-platform:ci .
+      - name: Verify the image starts its interpreter
+        run: docker run --rm kairos-platform:ci python --version
+
+  deployment-validation:
+    name: deployment validation
+    runs-on: ubuntu-latest
+    needs: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Public API runbook and smoke script are present
+        run: |
+          test -f docs/public-api.md
+          test -f docs/deployment-cloudflare.md
+          uv run python scripts/check_public_api.py --help > /dev/null
+          uv run python scripts/tool_registry_report.py > /dev/null
+      - name: Deployment smoke checks are covered by unit tests
+        run: uv run pytest -q tests/unit/test_public_api_smoke.py

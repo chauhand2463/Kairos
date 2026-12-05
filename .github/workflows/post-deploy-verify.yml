@@ -1,0 +1,56 @@
+name: post-deploy verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type the target hostname (e.g. api.example.com) to confirm this is intentional"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-deploy-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify deployed API
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+      - name: Confirm intent and required secrets
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: |
+          if [ -z "$KAIROS_PUBLIC_API_URL" ]; then
+            echo "::error::KAIROS_PUBLIC_API_URL is not configured for the production environment"
+            exit 1
+          fi
+          if [ -z "$KAIROS_API_TOKEN" ]; then
+            echo "::error::KAIROS_API_TOKEN is not configured for the production environment"
+            exit 1
+          fi
+          host="${KAIROS_PUBLIC_API_URL#https://}"
+          host="${host#http://}"
+          host="${host%%/*}"
+          if [ "$CONFIRMATION" != "$host" ]; then
+            echo "::error::confirmation '$CONFIRMATION' does not match host '$host'"
+            exit 1
+          fi
+      - name: Post-deploy health and authentication checks
+        env:
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: uv run python scripts/check_public_api.py

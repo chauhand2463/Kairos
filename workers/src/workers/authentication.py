@@ -135,7 +135,11 @@ def _body_from_json(value: Any) -> bytes:
 def _login_body(profile: AuthProfile, username: str, password: str) -> tuple[bytes, str]:
     """Build only the typed credential fields declared by the login recipe."""
 
-    values = {profile.username_field: username, profile.password_field: password}
+    username_field = profile.username_field
+    password_field = profile.password_field
+    if username_field is None or password_field is None:
+        raise ValueError("login recipe requires username_field and password_field")
+    values = {username_field: username, password_field: password}
     if profile.login_type is LoginType.API_JSON:
         return _body_from_json(values), "application/json"
     return urlencode(values).encode("utf-8"), "application/x-www-form-urlencoded"
@@ -445,7 +449,7 @@ class AuthenticationService:
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
             return False
         expected = _run(self._secrets.resolve(profile.identity_secret_ref))
-        return _json_path(payload, profile.identity_json_path) == expected
+        return bool(_json_path(payload, profile.identity_json_path) == expected)
 
     def _capture(
         self,

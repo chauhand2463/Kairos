@@ -126,6 +126,11 @@
       "schema_version": "1.0",
       "sha256": "b4d497c22593eaa97a8d9af543d67beaf0a6252afbbb7bf5b5c4df4eedc59fc9"
     },
+    "tool_manifest": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "53fe6453526cb5256a7e409757df18ac7396e544d346e68133dcb0c9f9ba67d1"
+    },
     "validation_result": {
       "notes": {},
       "schema_version": "1.0",
