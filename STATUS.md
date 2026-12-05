@@ -49,8 +49,8 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches, `labs/`) | 140 |
-| Python lines | ~19,600 |
+| Python files (excl. `.venv`, caches, `labs/`) | 141 |
+| Python lines | ~19,700 |
 | Pydantic contract models | 51 core + shared API DTOs (inventory, auth, health, tool DTOs included) |
 | Exported JSON Schemas | 25 (+ compatibility baseline) |
 | Golden round-trip fixtures | 24 |
@@ -74,7 +74,7 @@ not running; they are marked as such rather than claimed green.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **168 files already formatted** |
+| Format | `uv run ruff format --check .` | **169 files already formatted** |
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 86 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
 | Unit + property | `uv run pytest -q tests/unit` | **284 passed** |
