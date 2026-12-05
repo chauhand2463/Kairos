@@ -132,6 +132,11 @@ Store deployment values as GitHub **Secrets** (never in the repo):
 | `KAIROS_DEPLOY_HOST` / `KAIROS_DEPLOY_USER` | SSH target, if deploying |
 | `KAIROS_DEPLOY_SSH_KEY` | Deploy key, if deploying |
 
+Also set the repository **variable** `KAIROS_MONITORING_ENABLED=true` after the
+production secrets exist. The scheduled `monitor` workflow is gated on it so a
+repository without a deployment does not produce false alarms; once enabled, a
+missing URL/token or a failing readiness check fails the run.
+
 Use GitHub **Environments** (e.g. `production`) with required reviewers for the
 deploy job. The CI workflow already gates on lint, types, unit tests, integration
 tests and schema compatibility; deployment runs only after those are green.

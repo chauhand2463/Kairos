@@ -16,6 +16,9 @@ concurrency:
 jobs:
   public-api:
     name: public API readiness
+    # Explicitly enabled only after production secrets exist, so the schedule
+    # does not produce false alarms on a repository with no deployment.
+    if: vars.KAIROS_MONITORING_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: production
     steps:
