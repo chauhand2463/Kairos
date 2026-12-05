@@ -74,7 +74,7 @@ not running; they are marked as such rather than claimed green.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **169 files already formatted** |
+| Format | `uv run ruff format --check .` | **170 files already formatted** |
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 86 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
 | Unit + property | `uv run pytest -q tests/unit` | **285 passed** |
