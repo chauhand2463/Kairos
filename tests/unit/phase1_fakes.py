@@ -20,7 +20,7 @@ from contracts.auth import AuthenticationResult
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
-from contracts.finding import Finding
+from contracts.finding import Finding, Hypothesis
 from contracts.interfaces import StoredObject
 from contracts.task import Task
 
@@ -110,7 +110,8 @@ class InMemoryWorkflowStore:
         self.executions: dict[str, ExecutionResult] = {}
         self.evidence: dict[str, Evidence] = {}
         self.findings_by_id: dict[str, Finding] = {}
-        self.auth_profiles: dict[str, AuthProfile] = {}
+        self.hypotheses_by_id: dict[str, Hypothesis] = {}
+        self.auth_profiles: dict[tuple[str, str], AuthProfile] = {}
         self.auth_sessions: dict[str, AuthenticationResult] = {}
         self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.parameters: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -230,6 +231,9 @@ class FakeTaskRepository:
     def get_by_task_id(self, task_id: str) -> Task | None:
         return self._store.tasks.get(task_id)
 
+    def list(self, assessment_id: str) -> list[Task]:
+        return [task for task in self._store.tasks.values() if task.assessment_id == assessment_id]
+
     def create(self, task: Task) -> Task:
         self._store.tasks[task.task_id] = task
         return task
@@ -260,8 +264,8 @@ class FakeAuthProfileRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
         self._store = store
 
-    def get(self, profile_id: str) -> AuthProfile | None:
-        return self._store.auth_profiles.get(profile_id)
+    def get(self, assessment_id: str, profile_id: str) -> AuthProfile | None:
+        return self._store.auth_profiles.get((assessment_id, profile_id))
 
     def list(self, assessment_id: str) -> list[AuthProfile]:
         return [
@@ -512,6 +516,25 @@ class FakeFindingRepository:
         ]
 
 
+class FakeHypothesisRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get(self, hypothesis_id: str) -> Hypothesis | None:
+        return self._store.hypotheses_by_id.get(hypothesis_id)
+
+    def upsert(self, hypothesis: Hypothesis) -> Hypothesis:
+        self._store.hypotheses_by_id[hypothesis.hypothesis_id] = hypothesis
+        return hypothesis
+
+    def list(self, assessment_id: str) -> list[Hypothesis]:
+        return [
+            hypothesis
+            for hypothesis in self._store.hypotheses_by_id.values()
+            if hypothesis.assessment_id == assessment_id
+        ]
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -525,6 +548,7 @@ class FakeUnitOfWork:
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)
         self.findings = FakeFindingRepository(store)
+        self.hypotheses = FakeHypothesisRepository(store)
         self.routes = FakeRouteRepository(store)
         self.parameters = FakeParameterRepository(store)
         self.forms = FakeFormRepository(store)

@@ -17,6 +17,7 @@ from contracts.api_models import (
     CreateAssessmentRequest,
     EvidenceListResponse,
     FindingListResponse,
+    HypothesisListResponse,
     InventorySnapshot,
     LifecycleRequest,
     ProbeActionRequest,
@@ -114,3 +115,8 @@ def list_evidence(assessment_id: str, service: Service) -> EvidenceListResponse:
 @router.get("/{assessment_id}/findings", response_model=FindingListResponse)
 def list_findings(assessment_id: str, service: Service) -> FindingListResponse:
     return service.list_findings(assessment_id)
+
+
+@router.get("/{assessment_id}/hypotheses", response_model=HypothesisListResponse)
+def list_hypotheses(assessment_id: str, service: Service) -> HypothesisListResponse:
+    return service.list_hypotheses(assessment_id)

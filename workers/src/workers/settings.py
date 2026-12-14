@@ -7,6 +7,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def _worker_token_from_env() -> str | None:
+    """Read the control token from the environment or a mounted secret file.
+
+    The file form is preferred in production so the value never appears in
+    ``docker inspect`` output or a Compose-rendered environment block.
+    """
+
+    direct = os.environ.get("KAIROS_WORKER_TOKEN")
+    if direct:
+        return direct
+    path = os.environ.get("KAIROS_WORKER_TOKEN_FILE")
+    if path:
+        value = Path(path).read_text(encoding="utf-8").strip()
+        return value or None
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerSettings:
     database_url: str
@@ -29,7 +46,7 @@ class WorkerSettings:
                 "AIHACKER_DATABASE_URL",
                 "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker",
             ),
-            worker_token=os.environ.get("KAIROS_WORKER_TOKEN"),
+            worker_token=_worker_token_from_env(),
             proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             host=os.environ.get("KAIROS_WORKER_HOST", "127.0.0.1"),

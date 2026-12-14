@@ -18,7 +18,9 @@ from contracts.validation import (
     validate_http_method,
     validate_http_url,
     validate_id,
+    validate_parameter_name,
     validate_skill_ref,
+    validate_token,
 )
 
 
@@ -137,6 +139,39 @@ class Finding(ContractModel):
             if not self.proof.evidence_refs:
                 raise ValueError("a CONFIRMED finding requires evidence references")
         return self
+
+
+class DifferentialControl(ContractModel):
+    """A paired test/control request that can independently confirm a signal.
+
+    Both references must resolve to integrity-verified HTTP evidence from the
+    same assessment. The marker is the exact observation that made the test
+    probable; a validator requires it in the test artifact and its absence in
+    the control artifact before returning ``CONFIRMED``.
+    """
+
+    candidate_id: str
+    assessment_id: str
+    check_id: str
+    test_evidence_ref: str
+    control_evidence_ref: str
+    marker: str = Field(min_length=1, max_length=500)
+    parameter: str | None = Field(default=None, max_length=200)
+
+    @field_validator("candidate_id", "assessment_id", "test_evidence_ref", "control_evidence_ref")
+    @classmethod
+    def _validate_ids(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("check_id")
+    @classmethod
+    def _validate_check_id(cls, value: str) -> str:
+        return validate_token(value)
+
+    @field_validator("parameter")
+    @classmethod
+    def _validate_parameter(cls, value: str | None) -> str | None:
+        return None if value is None else validate_parameter_name(value)
 
 
 class ValidationResult(ContractModel):

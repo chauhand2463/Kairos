@@ -21,6 +21,15 @@ from sqlalchemy import Engine
 
 from aihacker_database import UnitOfWorkFactory, make_session_factory
 from contracts.api_models import OutboxMessage
+from contracts.enums import (
+    ConfidenceStatus,
+    EvidenceType,
+    RiskLevel,
+    TaskStatus,
+)
+from contracts.finding import Hypothesis
+from contracts.task import Task
+from tests.fixtures.samples import sample_task
 
 
 class _FakeEventHub:
@@ -113,6 +122,19 @@ def _create(client: TestClient, auth: dict[str, str], **overrides: object) -> st
     return response.json()["assessment"]["assessment_id"]
 
 
+def test_two_assessments_can_share_origin(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    first = client.post("/assessments", headers=auth, json=_create_payload(name="first"))
+    second = client.post("/assessments", headers=auth, json=_create_payload(name="second"))
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert (
+        first.json()["assessment"]["assessment_id"] != second.json()["assessment"]["assessment_id"]
+    )
+
+
 def test_create_persists_scope_auth_refs_audit_and_outbox(
     api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
 ) -> None:
@@ -139,6 +161,20 @@ def test_create_persists_scope_auth_refs_audit_and_outbox(
     assert audit["chain_valid"] is True
     assert audit["total"] == 1
     assert "phase1-secret-value" not in json.dumps(audit)
+
+
+def test_scope_ids_do_not_collide_across_assessments_on_the_same_host(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    """Regression: a second engagement for the same host must not reuse PKs."""
+
+    client, _, _ = api_client
+    first = client.post("/assessments", headers=auth, json=_create_payload()).json()
+    second = client.post("/assessments", headers=auth, json=_create_payload()).json()
+
+    first_ids = {entry["scope_id"] for entry in first["scope_entries"]}
+    second_ids = {entry["scope_id"] for entry in second["scope_entries"]}
+    assert first_ids.isdisjoint(second_ids)
 
 
 def test_lifecycle_start_pause_resume_cancel(
@@ -278,6 +314,89 @@ def test_inventory_endpoint_returns_only_stored_evidence_backed_inventory(
         ("users", "42")
     ]
     assert body["objects"][0]["owning_profile"] == "user_a"
+
+
+def test_hypotheses_endpoint_lists_agent_proposals(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    migrated_engine: Engine,
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+    now = datetime.now(UTC)
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    with factory() as unit:
+        unit.tasks.create(
+            Task(
+                task_id="tsk_hypothesis_001",
+                assessment_id=assessment_id,
+                status=TaskStatus.SUCCEEDED,
+                objective="Observe the login surface",
+                auth_profile_id="anonymous",
+                risk_level=RiskLevel.PASSIVE,
+                expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        unit.hypotheses.upsert(
+            Hypothesis(
+                hypothesis_id="hyp_hypothesis_001",
+                assessment_id=assessment_id,
+                task_id="tsk_hypothesis_001",
+                statement="The login form may allow credential stuffing without rate limits.",
+                status=ConfidenceStatus.SUSPECTED,
+                evidence_refs=["evd_hypothesis"],
+                created_at=now,
+            )
+        )
+
+    response = client.get(f"/assessments/{assessment_id}/hypotheses", headers=auth)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["hypothesis_id"] == "hyp_hypothesis_001"
+    assert body["items"][0]["status"] == "SUSPECTED"
+    assert body["items"][0]["evidence_refs"] == ["evd_hypothesis"]
+
+    missing = client.get("/assessments/asmt_missing/hypotheses", headers=auth)
+    assert missing.status_code == 404
+
+
+def test_hypotheses_endpoint_returns_only_persisted_suspected_proposals(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    migrated_engine: Engine,
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+    task = sample_task().model_copy(update={"assessment_id": assessment_id})
+    hypothesis = Hypothesis(
+        hypothesis_id="hyp_001",
+        assessment_id=assessment_id,
+        task_id=task.task_id,
+        statement="The q parameter may reflect unsanitized input.",
+        status=ConfidenceStatus.SUSPECTED,
+        evidence_refs=[],
+        created_at=datetime.now(UTC),
+    )
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    with factory() as unit:
+        unit.tasks.create(task)
+        unit.hypotheses.upsert(hypothesis)
+
+    response = client.get(f"/assessments/{assessment_id}/hypotheses", headers=auth)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["hypothesis_id"] == "hyp_001"
+    assert body["items"][0]["status"] == "SUSPECTED"
+    assert body["items"][0]["evidence_refs"] == []
+
+    missing = client.get("/assessments/asmt_missing/hypotheses", headers=auth)
+    assert missing.status_code == 404
 
 
 def test_websocket_replays_ordered_events(

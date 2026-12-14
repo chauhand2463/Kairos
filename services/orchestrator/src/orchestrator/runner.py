@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 
+from agents import HypothesisLoop, ParameterObservation, SurfaceContext
 from aihacker_database import AssessmentRow, UnitOfWorkFactory, record_intent
 from contracts.action import ActionIntent, Target
 from contracts.api_models import PreflightReport
@@ -24,6 +24,7 @@ from contracts.enums import (
     ActionType,
     AssessmentState,
     AuthenticationStatus,
+    ConfidenceStatus,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
@@ -35,15 +36,20 @@ from contracts.enums import (
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
-from contracts.interfaces import ObjectStore
+from contracts.finding import (
+    DifferentialControl,
+    FindingConfidence,
+    FindingProof,
+    Hypothesis,
+)
+from contracts.interfaces import ModelProvider, ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
 from orchestrator.analysis import (
-    CHECK_OPEN_REDIRECT,
-    CHECK_REFLECTED_XSS,
-    CHECK_SQL_ERROR,
+    active_marker,
     detect_active_issue,
     detect_passive_issues,
+    finding_id_for,
     issues_to_findings,
 )
 from orchestrator.discovery import (
@@ -55,13 +61,20 @@ from orchestrator.discovery import (
     discover_passive_targets,
     observed_targets,
 )
-from orchestrator.scan_profiles import ProbeCandidate, plan_active_probes
+from orchestrator.scan_profiles import (
+    ProbeCandidate,
+    control_action_id,
+    plan_active_probes,
+    plan_control_probes,
+    probe_signal,
+)
 from orchestrator.state_machine import (
     InvalidAssessmentTransition,
     next_phase1_state,
     require_transition,
 )
 from orchestrator.worker_client import WorkerClient, WorkerUnavailable
+from verification import DifferentialArtifacts, validate_differential
 
 logger = logging.getLogger(__name__)
 
@@ -164,12 +177,16 @@ class Phase1Runner:
         clock: Clock | None = None,
         object_store: ObjectStore | None = None,
         object_reader: Callable[[str], bytes] | None = None,
+        hypothesis_loop: HypothesisLoop | None = None,
+        model_provider: ModelProvider | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._worker = worker
         self._clock = clock or (lambda: datetime.now(UTC))
         self._objects = object_store
         self._object_reader = object_reader
+        self._hypothesis_loop = hypothesis_loop or HypothesisLoop()
+        self._model_provider = model_provider
 
     def run_once(self, *, limit: int = 50) -> int:
         """Process up to ``limit`` assessments once; return the number advanced."""
@@ -281,7 +298,7 @@ class Phase1Runner:
         for session in unit.auth_sessions.list(assessment_id):
             if session.status is not AuthenticationStatus.ESTABLISHED:
                 continue
-            profile = unit.auth_profiles.get(session.profile_id)
+            profile = unit.auth_profiles.get(session.assessment_id, session.profile_id)
             if profile is None or profile.login_type is LoginType.NONE:
                 continue
             for intent in base:
@@ -320,7 +337,8 @@ class Phase1Runner:
                     owning_profile=parameter.owning_profile,
                 )
             )
-        return plan_active_probes(assessment_id, rules, candidates, now=now)
+        probes = plan_active_probes(assessment_id, rules, candidates, now=now)
+        return [*probes, *plan_control_probes(assessment_id, rules, probes, now=now)]
 
     def _ensure_intent_tasks(
         self,
@@ -782,19 +800,6 @@ class Phase1Runner:
         )
         return response_bytes
 
-    @staticmethod
-    def _active_signal(intent: ActionIntent) -> tuple[str, str, str] | None:
-        """Recognize a controlled probe from its own canary, never from metadata."""
-
-        for name, value in parse_qsl(urlsplit(intent.target.path).query, keep_blank_values=True):
-            if value.startswith("<kx") and value.endswith(">"):
-                return CHECK_REFLECTED_XSS, value, name
-            if value.startswith("https://kairos.invalid/"):
-                return CHECK_OPEN_REDIRECT, value, name
-            if re.fullmatch(r"kx[0-9a-f]{16}'", value):
-                return CHECK_SQL_ERROR, value, name
-        return None
-
     def _record_findings(
         self,
         unit: Any,
@@ -804,7 +809,7 @@ class Phase1Runner:
         now: datetime,
     ) -> None:
         issues = list(detect_passive_issues(evidence, response_bytes))
-        signal = self._active_signal(intent)
+        signal = probe_signal(intent)
         if signal is not None:
             check_id, canary, parameter = signal
             active = detect_active_issue(
@@ -840,6 +845,241 @@ class Phase1Runner:
         if recorded:
             logger.info("recorded %d finding(s) for %s", recorded, evidence.assessment_id)
 
+    def _confirm_findings(
+        self,
+        unit: Any,
+        assessment_id: str,
+        intents: list[ActionIntent],
+        executions: list[ExecutionResult | None],
+        now: datetime,
+    ) -> None:
+        """Upgrade a probable active finding only with a reproducible control.
+
+        The control exchange is a separate action that differs from the test
+        only in the probed parameter value. Both exchanges must be
+        integrity-verified and the signal marker must appear only in the test
+        response. No agent or caller-supplied verdict is involved.
+        """
+
+        by_action = {
+            intent.action_id: execution
+            for intent, execution in zip(intents, executions, strict=True)
+            if execution is not None
+        }
+        for intent, execution in zip(intents, executions, strict=True):
+            if execution is None or execution.status is not ExecutionStatus.SUCCEEDED:
+                continue
+            signal = probe_signal(intent)
+            if signal is None:
+                continue
+            check_id, canary, parameter = signal
+            control_id = control_action_id(assessment_id, check_id, intent.target.path)
+            control_execution = by_action.get(control_id)
+            if (
+                control_execution is None
+                or control_execution.status is not ExecutionStatus.SUCCEEDED
+            ):
+                continue
+            test_ref = next(iter(execution.evidence_refs), None)
+            control_ref = next(iter(control_execution.evidence_refs), None)
+            if test_ref is None or control_ref is None:
+                continue
+            test_evidence = unit.evidence.get(test_ref)
+            control_evidence = unit.evidence.get(control_ref)
+            if test_evidence is None or control_evidence is None:
+                continue
+            if (
+                test_evidence.artifacts.response_ref is None
+                or control_evidence.artifacts.response_ref is None
+            ):
+                continue
+            try:
+                artifacts = DifferentialArtifacts(
+                    test_request=self._read_object(test_evidence.artifacts.request_ref),
+                    test_response=self._read_object(test_evidence.artifacts.response_ref),
+                    control_request=self._read_object(control_evidence.artifacts.request_ref),
+                    control_response=self._read_object(control_evidence.artifacts.response_ref),
+                )
+            except (KeyError, OSError, ValueError):
+                continue
+            marker = active_marker(check_id, canary, artifacts.test_response)
+            if marker is None:
+                continue
+            finding_id = finding_id_for(
+                assessment_id,
+                check_id,
+                test_evidence.target.url,
+                parameter,
+            )
+            finding = unit.findings.get(finding_id)
+            if finding is None or finding.confidence.status is ConfidenceStatus.CONFIRMED:
+                continue
+            control = DifferentialControl(
+                candidate_id=finding_id,
+                assessment_id=assessment_id,
+                check_id=check_id,
+                test_evidence_ref=test_ref,
+                control_evidence_ref=control_ref,
+                marker=marker,
+                parameter=parameter,
+            )
+            result = validate_differential(
+                control,
+                test_evidence,
+                control_evidence,
+                artifacts,
+            )
+            if result.verdict is not ConfidenceStatus.CONFIRMED:
+                continue
+            confirmed = finding.model_copy(
+                update={
+                    "confidence": FindingConfidence(status=ConfidenceStatus.CONFIRMED),
+                    "proof": FindingProof(
+                        evidence_refs=result.evidence_refs,
+                        reproduction_steps=[
+                            f"Replay the stored test request for {test_evidence.target.url} "
+                            "through the scope-aware proxy.",
+                            f"Replay the paired control request for {control_evidence.target.url}.",
+                            "Re-verify both captured response hashes and confirm the signal "
+                            "appears only in the test response.",
+                        ],
+                        verified=True,
+                    ),
+                }
+            )
+            unit.findings.upsert(confirmed)
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "FINDING_CONFIRMED",
+                {
+                    "finding_id": finding_id,
+                    "validator": result.validator,
+                    "evidence_refs": result.evidence_refs,
+                    "checks": result.checks,
+                },
+            )
+            logger.info(
+                "confirmed finding %s for %s with a differential control",
+                finding_id,
+                assessment_id,
+            )
+
+    def _hypothesis_context(
+        self,
+        unit: Any,
+        assessment_id: str,
+        now: datetime,
+    ) -> SurfaceContext | None:
+        """Build the bounded surface an agent may reason about.
+
+        Only stored, integrity-linked observations are included. There is no
+        target I/O and no free-form text from the target beyond observed URLs
+        and parameter names.
+        """
+
+        tasks = unit.tasks.list(assessment_id)
+        evidence_items = unit.evidence.list(assessment_id)
+        if not tasks or not evidence_items:
+            return None
+        routes = {route.route_id: route for route in unit.routes.list(assessment_id)}
+        parameters: list[ParameterObservation] = []
+        for parameter in unit.parameters.list(assessment_id):
+            route = routes.get(parameter.route_id)
+            if route is None or parameter.evidence_ref is None:
+                continue
+            parameters.append(
+                ParameterObservation(
+                    url=route.observed_url,
+                    name=parameter.name,
+                    evidence_ref=parameter.evidence_ref,
+                )
+            )
+        return SurfaceContext(
+            assessment_id=assessment_id,
+            task_id=tasks[0].task_id,
+            observed_at=now,
+            urls=tuple(dict.fromkeys(item.target.url for item in evidence_items)),
+            parameters=tuple(parameters),
+            evidence_refs=tuple(item.evidence_id for item in evidence_items),
+            findings=tuple(unit.findings.list(assessment_id)),
+        )
+
+    def _persist_hypotheses(
+        self,
+        unit: Any,
+        assessment_id: str,
+        hypotheses: Sequence[Hypothesis],
+        now: datetime,
+        *,
+        model_used: bool,
+    ) -> int:
+        persisted = 0
+        for hypothesis in hypotheses:
+            if unit.hypotheses.get(hypothesis.hypothesis_id) is not None:
+                continue
+            unit.hypotheses.upsert(hypothesis)
+            persisted += 1
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "HYPOTHESIS_PROPOSED",
+                {
+                    "hypothesis_id": hypothesis.hypothesis_id,
+                    "status": hypothesis.status.value,
+                    "evidence_refs": list(hypothesis.evidence_refs),
+                    "model_used": model_used,
+                },
+            )
+        return persisted
+
+    def _record_hypotheses(self, unit: Any, assessment_id: str, now: datetime) -> int:
+        """Deterministic proposals inside the completion transaction.
+
+        A model-backed pass is deliberately kept outside the transaction and is
+        available through ``propose_hypotheses``.
+        """
+
+        context = self._hypothesis_context(unit, assessment_id, now)
+        if context is None:
+            return 0
+        result = self._hypothesis_loop.run_sync(context, None)
+        return self._persist_hypotheses(
+            unit,
+            assessment_id,
+            result.hypotheses,
+            now,
+            model_used=False,
+        )
+
+    def propose_hypotheses(
+        self,
+        assessment_id: str,
+        provider: ModelProvider | None = None,
+    ) -> int:
+        """Run one proposal loop outside any open database transaction.
+
+        The context is read first, the provider is contacted with no lock held,
+        and only validated proposals are persisted in a second transaction.
+        """
+
+        now = self._clock()
+        with self._uow_factory() as unit:
+            context = self._hypothesis_context(unit, assessment_id, now)
+        if context is None:
+            return 0
+        result = self._hypothesis_loop.run_sync(context, provider or self._model_provider)
+        with self._uow_factory() as unit:
+            return self._persist_hypotheses(
+                unit,
+                assessment_id,
+                result.hypotheses,
+                now,
+                model_used=result.model_used,
+            )
+
     def _complete(
         self,
         unit: Any,
@@ -850,6 +1090,8 @@ class Phase1Runner:
     ) -> None:
         if any(execution is None for execution in executions) or len(executions) != len(intents):
             return
+        self._confirm_findings(unit, assessment_id, intents, executions, now)
+        self._record_hypotheses(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]
         failed = next(
             (

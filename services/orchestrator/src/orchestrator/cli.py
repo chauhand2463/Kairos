@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
+from evidence.object_store import LocalContentObjectStore
+
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
 from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
@@ -23,7 +25,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings.worker_token,
         timeout=settings.worker_timeout_seconds,
     )
-    runner = Phase1Runner(factory, worker)
+    runner = Phase1Runner(
+        factory,
+        worker,
+        object_store=LocalContentObjectStore(settings.object_root),
+    )
     if args.once:
         print(f"advanced={runner.run_once()}")
         return 0

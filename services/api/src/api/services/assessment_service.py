@@ -29,6 +29,7 @@ from contracts.api_models import (
     EvidenceListResponse,
     EvidenceView,
     FindingListResponse,
+    HypothesisListResponse,
     InventoryForm,
     InventoryObject,
     InventoryParameter,
@@ -120,6 +121,14 @@ class AssessmentService:
             self._require(unit, assessment_id)
             items = unit.findings.list(assessment_id)
             return FindingListResponse(items=items, total=len(items))
+
+    def list_hypotheses(self, assessment_id: str) -> HypothesisListResponse:
+        """Agent proposals for one assessment; never a confirmation surface."""
+
+        with self._uow_factory() as unit:
+            self._require(unit, assessment_id)
+            items = unit.hypotheses.list(assessment_id)
+            return HypothesisListResponse(items=items, total=len(items))
 
     def inventory(self, assessment_id: str) -> InventorySnapshot:
         """Return the evidence-backed route and object inventory.
@@ -601,7 +610,7 @@ class AssessmentService:
                 index += 1
                 entries.append(
                     ScopeEntry(
-                        scope_id=f"scope_{index}_{host.replace('.', '_')}"[:128],
+                        scope_id=f"{assessment_id}_scope_{index}_{host.replace('.', '_')}"[:128],
                         assessment_id=assessment_id,
                         origin=origin,
                         path=path,
@@ -612,7 +621,7 @@ class AssessmentService:
                 index += 1
                 entries.append(
                     ScopeEntry(
-                        scope_id=f"scope_{index}_{host.replace('.', '_')}"[:128],
+                        scope_id=f"{assessment_id}_scope_{index}_{host.replace('.', '_')}"[:128],
                         assessment_id=assessment_id,
                         origin=origin,
                         path=path,

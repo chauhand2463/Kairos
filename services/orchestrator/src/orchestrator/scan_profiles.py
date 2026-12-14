@@ -150,6 +150,100 @@ def _checks_for(candidate: ProbeCandidate, rules: EngagementRules) -> tuple[str,
     )
 
 
+def probe_signal(intent: ActionIntent) -> tuple[str, str, str] | None:
+    """Recognize a controlled probe from its own canary, never from metadata."""
+
+    for name, value in parse_qsl(urlsplit(intent.target.path).query, keep_blank_values=True):
+        if value.startswith("<kx") and value.endswith(">"):
+            return CHECK_REFLECTED_XSS, value, name
+        if value.startswith("https://kairos.invalid/"):
+            return CHECK_OPEN_REDIRECT, value, name
+        if re.fullmatch(r"kx[0-9a-f]{16}'", value):
+            return CHECK_SQL_ERROR, value, name
+    return None
+
+
+def control_action_id(assessment_id: str, check_id: str, path: str) -> str:
+    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path]))[:20]
+    return f"act_{digest}"
+
+
+def control_task_id(assessment_id: str, check_id: str, path: str) -> str:
+    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path]))[:20]
+    return f"tsk_{digest}"
+
+
+def _control_value(check_id: str, digest: str) -> str:
+    # Control markers must not match ``probe_signal``; otherwise a benign
+    # control request would itself look like a test probe.
+    if check_id == CHECK_REFLECTED_XSS:
+        return f"<ctl{digest}>"
+    if check_id == CHECK_OPEN_REDIRECT:
+        return f"/kxctl{digest}"
+    return f"kxctl{digest}"
+
+
+def plan_control_probes(
+    assessment_id: str,
+    rules: EngagementRules,
+    probes: list[ActionIntent],
+    *,
+    now: datetime,
+) -> list[ActionIntent]:
+    """Plan one benign control exchange for each active probe.
+
+    A control differs from its test only in the probed parameter value, so the
+    differential validator can attribute the signal to the probe rather than to
+    a cached page or an unrelated state change. Controls are still bounded by
+    the same policy predicates and request budget as every other action.
+    """
+
+    controls: list[ActionIntent] = []
+    seen: set[str] = set()
+    for probe in probes:
+        signal = probe_signal(probe)
+        if signal is None:
+            continue
+        check_id, _canary, parameter = signal
+        digest = sha256_hex(
+            canonical_json_bytes([assessment_id, "control-value", check_id, probe.target.path])
+        )[:16]
+        parts = urlsplit(probe.target.path)
+        pairs = [
+            (key, value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if key != parameter
+        ]
+        pairs.append((parameter, _control_value(check_id, digest)))
+        path = f"{parts.path or '/'}?{urlencode(pairs)}"
+        if len(path) > 2000 or not path_allowed(rules, path):
+            continue
+        action_id = control_action_id(assessment_id, check_id, probe.target.path)
+        if action_id in seen:
+            continue
+        seen.add(action_id)
+        intent = ActionIntent(
+            action_id=action_id,
+            task_id=control_task_id(assessment_id, check_id, probe.target.path),
+            assessment_id=assessment_id,
+            action_type=ActionType.HTTP_REQUEST,
+            target=Target(origin=probe.target.origin, path=path, method="GET"),
+            auth_profile="anonymous",
+            risk_level=_CHECK_RISK[check_id],
+            purpose=(
+                f"Differential control for {check_id} on "
+                f"{urlsplit(probe.target.path).path} parameter {parameter!r}"
+            )[:300],
+            expected_evidence=["http_exchange"],
+            timeout_seconds=15,
+            scope_reference=None,
+        )
+        if intent_violations(rules, intent, now=now):
+            continue
+        controls.append(intent)
+    return controls
+
+
 def plan_active_probes(
     assessment_id: str,
     rules: EngagementRules,

@@ -97,25 +97,43 @@ process even if the edge is misconfigured.
 
 ## 5. Application configuration
 
-Set these on the API service (environment or an untracked env file):
+The production stack is `docker-compose.prod.yml`. It publishes only
+`127.0.0.1:${KAIROS_API_PORT:-8000}`, runs the API/runner/worker/proxy from a
+published image (`KAIROS_IMAGE`, a digest in practice) and reads database and
+control tokens from Docker secrets. There is no lab network and no source bind
+mount.
+
+Create the secret files described in `deploy/README.md`, then:
+
+```bash
+export KAIROS_IMAGE=ghcr.io/owner/kairos@sha256:<digest>
+docker compose -f docker-compose.prod.yml run --rm api alembic upgrade head
+docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy
+# Optional outbound-only public edge:
+docker compose -f docker-compose.prod.yml --profile tunnel up -d cloudflared
+```
+
+Operational limits are plain environment values (no secrets):
 
 ```dotenv
-KAIROS_API_HOST=127.0.0.1
 KAIROS_API_PORT=8000
-KAIROS_API_TOKEN_FILE=/run/secrets/kairos-api-token
 KAIROS_API_RATE_LIMIT_PER_MINUTE=600
 KAIROS_API_RATE_LIMIT_BURST=120
 KAIROS_API_MAX_REQUEST_BYTES=1048576
-# Only true because traffic arrives via the Cloudflare Tunnel / trusted proxy.
-KAIROS_API_TRUST_FORWARDED_FOR=true
 KAIROS_CORS_ORIGINS=https://app.<domain>
+KAIROS_WORKER_ID=worker-1
 ```
 
-- `KAIROS_API_TRUST_FORWARDED_FOR=true` is safe **only** when the API cannot be
-  reached except through the trusted proxy. If you are unsure, leave it `false`;
-  the socket peer is then used.
-- Rotate `KAIROS_API_TOKEN` by writing a new token file and restarting the API.
-  Rotation is not hot-reload, so plan a short controlled window.
+- The API binds `0.0.0.0` **inside** the container and is published only on the
+  host loopback. The tunnel/reverse proxy is the only public listener.
+- `KAIROS_API_TRUST_FORWARDED_FOR=true` is set in the production compose file
+  because of that loopback binding. If you change the topology so the API can
+  be reached directly, set it to `false`.
+- Database access uses `PGPASSFILE` (`secrets/pgpass`) and a passwordless DSN;
+  no password is rendered into a Compose environment block.
+- Rotate the API token by replacing `secrets/api_token` and restarting the API.
+  Rotate `worker_token` by replacing the file and restarting runner, worker and
+  proxy together. Neither is hot-reloaded.
 - The token is a secret: do not put it in a workflow log, issue, screenshot or
   shell history.
 
@@ -128,31 +146,41 @@ Store deployment values as GitHub **Secrets** (never in the repo):
 | `CLOUDFLARE_API_TOKEN` | Zone-scoped token for DNS/tunnel automation |
 | `CLOUDFLARE_ACCOUNT_ID` | Account that owns the tunnel |
 | `CLOUDFLARE_ZONE_ID` | Zone that owns `api.<domain>` |
+| `KAIROS_PUBLIC_API_URL` | `https://api.<domain>`, used by smoke checks |
 | `KAIROS_API_TOKEN` | Operator token used by post-deploy smoke checks |
-| `KAIROS_DEPLOY_HOST` / `KAIROS_DEPLOY_USER` | SSH target, if deploying |
-| `KAIROS_DEPLOY_SSH_KEY` | Deploy key, if deploying |
+| `KAIROS_DEPLOY_HOST` / `KAIROS_DEPLOY_USER` | SSH target |
+| `KAIROS_DEPLOY_SSH_KEY` | Deploy key |
+| `KAIROS_DEPLOY_KNOWN_HOSTS` | Pinned `known_hosts` entry for the host |
 
-Also set the repository **variable** `KAIROS_MONITORING_ENABLED=true` after the
-production secrets exist. The scheduled `monitor` workflow is gated on it so a
-repository without a deployment does not produce false alarms; once enabled, a
-missing URL/token or a failing readiness check fails the run.
+Repository variables:
 
-Use GitHub **Environments** (e.g. `production`) with required reviewers for the
-deploy job. The CI workflow already gates on lint, types, unit tests, integration
-tests and schema compatibility; deployment runs only after those are green.
+| Variable | Purpose |
+|---|---|
+| `KAIROS_DEPLOY_PATH` | Checkout path on the host (default `/opt/kairos`) |
+| `KAIROS_MONITORING_ENABLED` | Set `true` **after** production secrets exist |
 
-The deploy job should:
+The scheduled `monitor` workflow is gated on `KAIROS_MONITORING_ENABLED`; once
+enabled, a missing URL/token or a failing readiness check fails the run.
 
-1. Build the image from the pinned `Dockerfile`.
-2. Run migrations (`uv run alembic upgrade head`) as an explicit step.
-3. Restart the API and the tunnel connection.
-4. Poll `https://api.<domain>/healthz` then `https://api.<domain>/readyz`
-   until ready, with a bounded number of attempts. A 503 is a failure, not a
-   warning.
-5. Run one authenticated read (e.g. `GET /assessments?limit=1`) with the
-   operator token to prove authn and the database path work end to end.
-6. Fail the deployment if any step fails; never report "deployed" for a
-   partial rollout.
+`.github/workflows/deploy.yml` is the manual deployment path:
+
+1. Requires the `production` GitHub Environment approval.
+2. Builds and pushes the image to GHCR by digest
+   (`ghcr.io/<owner>/<repo>@sha256:...`; the name is lowercased in the job).
+3. Copies the deploy key to an ephemeral runner and verifies the host against
+   the pinned `KAIROS_DEPLOY_KNOWN_HOSTS` (no `ssh-keyscan`).
+4. On the host: `docker compose pull`, `alembic upgrade head`,
+   `up -d --wait api runner worker egress-proxy`, then `ps`.
+5. Runs `scripts/check_public_api.py` against `KAIROS_PUBLIC_API_URL`; a
+   non-200 `/readyz` or a missing `401` fails the job.
+
+It never runs on push. A failed step cannot report a partial rollout as
+deployed.
+
+The production host also needs Docker, `cloudflared` (or the `tunnel` compose
+profile), the checkout of `docker-compose.prod.yml`, and the secret files from
+`deploy/README.md`. The GitHub runner only orchestrates them; it holds no
+standing database credentials.
 
 ## 7. Post-deploy verification
 
@@ -191,9 +219,9 @@ a failing readiness check to make a deployment look successful.
 - No DNS record, tunnel or Cloudflare rule has been created from this
   repository. The steps above are the deployment procedure, not evidence that a
   deployment exists.
-- No deploy workflow in `.github/workflows/ci.yml` pushes to production. The
-  workflow validates build/deploy readiness; a real deploy needs the secrets
-  above and an environment approval.
+- `docker-compose.prod.yml` and `.github/workflows/deploy.yml` are deployable
+  artifacts. Neither has been executed against a real host, and no secret in
+  the table above exists in this repository.
 - The API has a single operator bearer token. Cloudflare Access can add an
   identity layer, but this repository does not implement OIDC, tenant isolation
   or per-user API keys.

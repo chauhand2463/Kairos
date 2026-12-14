@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "description": "A paired test/control request that can independently confirm a signal.\n\nBoth references must resolve to integrity-verified HTTP evidence from the\nsame assessment. The marker is the exact observation that made the test\nprobable; a validator requires it in the test artifact and its absence in\nthe control artifact before returning ``CONFIRMED``.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "candidate_id": {
+      "title": "Candidate Id",
+      "type": "string"
+    },
+    "check_id": {
+      "title": "Check Id",
+      "type": "string"
+    },
+    "control_evidence_ref": {
+      "title": "Control Evidence Ref",
+      "type": "string"
+    },
+    "marker": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Marker",
+      "type": "string"
+    },
+    "parameter": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parameter"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "test_evidence_ref": {
+      "title": "Test Evidence Ref",
+      "type": "string"
+    }
+  },
+  "required": [
+    "candidate_id",
+    "assessment_id",
+    "check_id",
+    "test_evidence_ref",
+    "control_evidence_ref",
+    "marker"
+  ],
+  "title": "DifferentialControl",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

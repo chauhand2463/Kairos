@@ -16,7 +16,7 @@ from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
-from contracts.finding import Finding, Hypothesis, ValidationResult
+from contracts.finding import DifferentialControl, Finding, Hypothesis, ValidationResult
 from contracts.model import ModelRequest, ModelResponse
 from contracts.policy import PolicyDecision
 from contracts.skill import SkillManifest
@@ -37,6 +37,7 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "Evidence": Evidence,
     "Hypothesis": Hypothesis,
     "Finding": Finding,
+    "DifferentialControl": DifferentialControl,
     "ValidationResult": ValidationResult,
     "AuditEvent": AuditEvent,
     "ModelRequest": ModelRequest,

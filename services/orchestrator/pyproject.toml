@@ -4,10 +4,12 @@ version = "0.1.0"
 description = "AI Hacker workspace member"
 requires-python = ">=3.12"
 dependencies = [
+    "aihacker-agents",
     "aihacker-contracts",
     "aihacker-database",
     "aihacker-policy-engine",
     "aihacker-evidence",
+    "aihacker-verification",
     "aihacker-workers",
     "httpx>=0.28",
     "temporalio>=1.9",

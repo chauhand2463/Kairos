@@ -9,8 +9,6 @@ before it can become an ActionIntent.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import re
 from collections.abc import Iterator
@@ -22,6 +20,7 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
+from evidence.http_artifact import decode_http_artifact
 from policy_engine.validators import intent_violations, origin_violations, path_allowed
 
 from contracts.action import ActionIntent, Target
@@ -40,7 +39,6 @@ MAX_FORM_FIELDS = 64
 MAX_QUERY_PARAMETERS = 64
 MAX_JSON_PARAMETERS = 64
 MAX_EXTRACTED_LINKS = 200
-MAX_ARTIFACT_BYTES = 2_000_000
 
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I
@@ -294,45 +292,6 @@ def _extract_form_specs(artifact_bytes: bytes) -> tuple[_FormSpec, ...]:
     return tuple(_parse_html(text).forms[:MAX_INVENTORY_FORMS])
 
 
-def decode_http_artifact(artifact_bytes: bytes) -> tuple[int | None, dict[str, str], bytes]:
-    """Decode the proxy envelope into status, headers and response body bytes.
-
-    The proxy stores ``{"bytes": "<canonical-json-string>"}`` where the inner
-    object carries ``status``, ``headers`` and base64 ``body_b64``. Plain body
-    bytes are also accepted so the parser stays usable for direct unit tests;
-    no network access is involved in either path.
-    """
-
-    if len(artifact_bytes) > MAX_ARTIFACT_BYTES:
-        return None, {}, b""
-    raw = artifact_bytes
-    with suppress(UnicodeDecodeError, json.JSONDecodeError):
-        outer = json.loads(raw.decode("utf-8"))
-        if isinstance(outer, dict) and isinstance(outer.get("bytes"), str):
-            raw = str(outer["bytes"]).encode("utf-8")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None, {}, raw
-    if not isinstance(payload, dict):
-        return None, {}, raw
-    raw_headers = payload.get("headers")
-    headers = (
-        {str(key).lower(): str(value) for key, value in raw_headers.items()}
-        if isinstance(raw_headers, dict)
-        else {}
-    )
-    raw_status = payload.get("status")
-    status = raw_status if isinstance(raw_status, int) else None
-    encoded = payload.get("body_b64")
-    if not isinstance(encoded, str):
-        return status, headers, raw
-    try:
-        return status, headers, base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        return status, headers, b""
-
-
 def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
     _, headers, body = decode_http_artifact(artifact_bytes)
     return body, headers
@@ -414,7 +373,10 @@ def _candidate_intent(assessment_id: str, evidence: Evidence, target: Target) ->
         # replay an observed link under a session the platform cannot manage.
         auth_profile="anonymous",
         risk_level=RiskLevel.PASSIVE,
-        purpose=f"Verify passive route {target.path} observed in evidence {evidence.evidence_id}",
+        # Observed paths can be long; the contract caps purpose at 300 chars.
+        purpose=(f"Verify passive route {target.path} observed in evidence {evidence.evidence_id}")[
+            :300
+        ],
         expected_evidence=["http_exchange"],
         timeout_seconds=15,
     )

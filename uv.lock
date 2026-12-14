@@ -263,10 +263,12 @@ name = "aihacker-orchestrator"
 version = "0.1.0"
 source = { editable = "services/orchestrator" }
 dependencies = [
+    { name = "aihacker-agents" },
     { name = "aihacker-contracts" },
     { name = "aihacker-database" },
     { name = "aihacker-evidence" },
     { name = "aihacker-policy-engine" },
+    { name = "aihacker-verification" },
     { name = "aihacker-workers" },
     { name = "httpx" },
     { name = "temporalio" },
@@ -274,10 +276,12 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aihacker-agents", editable = "agents" },
     { name = "aihacker-contracts", editable = "contracts" },
     { name = "aihacker-database", editable = "infrastructure/database" },
     { name = "aihacker-evidence", editable = "services/evidence" },
     { name = "aihacker-policy-engine", editable = "services/policy_engine" },
+    { name = "aihacker-verification", editable = "services/verification" },
     { name = "aihacker-workers", editable = "workers" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "temporalio", specifier = ">=1.9" },

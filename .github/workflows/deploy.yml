@@ -1,0 +1,114 @@
+name: deploy production
+
+# Manual, environment-gated deployment of an already-tested commit.
+#
+# This workflow is an artifact, not evidence that a deployment exists. It
+# requires the secrets documented in docs/deployment-cloudflare.md and an
+# approval on the `production` GitHub Environment. It never runs on push.
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type deploy-production to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: build, migrate, deploy, verify
+    if: inputs.confirmation == 'deploy-production'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require deployment secrets
+        env:
+          KAIROS_DEPLOY_HOST: ${{ secrets.KAIROS_DEPLOY_HOST }}
+          KAIROS_DEPLOY_USER: ${{ secrets.KAIROS_DEPLOY_USER }}
+          KAIROS_DEPLOY_SSH_KEY: ${{ secrets.KAIROS_DEPLOY_SSH_KEY }}
+          KAIROS_DEPLOY_KNOWN_HOSTS: ${{ secrets.KAIROS_DEPLOY_KNOWN_HOSTS }}
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: |
+          for name in KAIROS_DEPLOY_HOST KAIROS_DEPLOY_USER KAIROS_DEPLOY_SSH_KEY \
+                      KAIROS_DEPLOY_KNOWN_HOSTS KAIROS_PUBLIC_API_URL KAIROS_API_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not configured for the production environment"
+              exit 1
+            fi
+          done
+
+      - name: Resolve lowercase image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the platform image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+            ${{ steps.image.outputs.name }}:production
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Install deploy key
+        env:
+          KAIROS_DEPLOY_SSH_KEY: ${{ secrets.KAIROS_DEPLOY_SSH_KEY }}
+          KAIROS_DEPLOY_KNOWN_HOSTS: ${{ secrets.KAIROS_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KAIROS_DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KAIROS_DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Migrate, roll the services and wait for health
+        env:
+          KAIROS_DEPLOY_HOST: ${{ secrets.KAIROS_DEPLOY_HOST }}
+          KAIROS_DEPLOY_USER: ${{ secrets.KAIROS_DEPLOY_USER }}
+          KAIROS_DEPLOY_PATH: ${{ vars.KAIROS_DEPLOY_PATH || '/opt/kairos' }}
+          KAIROS_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
+            "$KAIROS_DEPLOY_USER@$KAIROS_DEPLOY_HOST" \
+            "set -eu
+             cd '$KAIROS_DEPLOY_PATH'
+             export KAIROS_IMAGE='$KAIROS_IMAGE'
+             docker compose -f docker-compose.prod.yml pull
+             docker compose -f docker-compose.prod.yml run --rm api alembic upgrade head
+             docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy
+             docker compose -f docker-compose.prod.yml ps"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install workspace
+        run: uv sync --frozen --all-packages
+
+      - name: Post-deploy readiness and authentication checks
+        env:
+          KAIROS_PUBLIC_API_URL: ${{ secrets.KAIROS_PUBLIC_API_URL }}
+          KAIROS_API_TOKEN: ${{ secrets.KAIROS_API_TOKEN }}
+        run: uv run python scripts/check_public_api.py

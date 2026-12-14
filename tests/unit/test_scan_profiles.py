@@ -8,6 +8,8 @@ from orchestrator.scan_profiles import (
     PROFILE_MAX_PROBES,
     ProbeCandidate,
     plan_active_probes,
+    plan_control_probes,
+    probe_signal,
 )
 from policy_engine.validators import intent_violations
 from pydantic import ValidationError
@@ -235,3 +237,39 @@ def test_weaponized_engagement_rules_require_the_opt_in_flag_at_construction() -
                 "allow_weaponized": False,
             }
         )
+
+
+def test_control_probes_pair_each_test_with_one_benign_exchange() -> None:
+    rules = _rules(ScanProfile.ACTIVE)
+    probes = plan_active_probes("asmt_001", rules, [_candidate()], now=NOW)
+    controls = plan_control_probes("asmt_001", rules, probes, now=NOW)
+
+    assert len(controls) == len(probes)
+    assert len({control.action_id for control in controls}) == len(controls)
+    assert len({control.task_id for control in controls}) == len(controls)
+    assert all(probe_signal(control) is None for control in controls)
+    for probe, control in zip(probes, controls, strict=True):
+        assert control.target.origin == probe.target.origin
+        assert control.target.method == probe.target.method
+        assert control.target.path.split("?")[0] == probe.target.path.split("?")[0]
+        assert control.risk_level is probe.risk_level
+        assert control.auth_profile == "anonymous"
+        assert intent_violations(rules, control, now=NOW) == ()
+
+
+def test_control_planning_is_deterministic() -> None:
+    rules = _rules(ScanProfile.ACTIVE)
+    probes = plan_active_probes("asmt_001", rules, [_candidate()], now=NOW)
+
+    first = plan_control_probes("asmt_001", rules, probes, now=NOW)
+    second = plan_control_probes("asmt_001", rules, probes, now=NOW)
+
+    assert first == second
+
+
+def test_control_probes_are_not_planned_outside_allowed_paths() -> None:
+    rules = _rules(ScanProfile.ACTIVE, allowed_paths=["/api/other"])
+    probes = plan_active_probes("asmt_001", rules, [_candidate()], now=NOW)
+
+    assert probes == []
+    assert plan_control_probes("asmt_001", rules, probes, now=NOW) == []

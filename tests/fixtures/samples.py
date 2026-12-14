@@ -51,6 +51,7 @@ from contracts.enums import (
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import (
+    DifferentialControl,
     Finding,
     FindingAffected,
     FindingClassification,
@@ -297,6 +298,18 @@ def sample_finding() -> Finding:
     )
 
 
+def sample_differential_control() -> DifferentialControl:
+    return DifferentialControl(
+        candidate_id="fnd_001",
+        assessment_id="asmt_001",
+        check_id="reflected_xss",
+        test_evidence_ref="ev_001",
+        control_evidence_ref="ev_002",
+        marker="<kx0123456789abcdef>",
+        parameter="q",
+    )
+
+
 def sample_validation_result() -> ValidationResult:
     return ValidationResult(
         candidate_id="hyp_001",
@@ -518,6 +531,7 @@ def sample_contracts() -> dict[str, ContractModel]:
         "evidence": sample_evidence(),
         "hypothesis": sample_hypothesis(),
         "finding": sample_finding(),
+        "differential_control": sample_differential_control(),
         "validation_result": sample_validation_result(),
         "audit_event": sample_audit_event(),
         "model_request": sample_model_request(),

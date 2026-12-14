@@ -1,0 +1,253 @@
+# AI Hacker / Kairos - production compose (single Docker host).
+#
+# This file is a *deployable artifact*, not evidence that a deployment exists.
+# It has no lab targets and no example credentials. See
+# docs/deployment-cloudflare.md for the full runbook.
+#
+# Differences from docker-compose.dev.yml:
+#   - images are built and published by CI, never bind-mounted source;
+#   - PostgreSQL, MinIO and the labs are not exposed in production (the
+#     current Evidence object store is the content-addressed local store on a
+#     named volume; MinIO remains a development dependency);
+#   - database and control tokens are Docker secrets, not Compose environment
+#     values, so they do not appear in `docker inspect`;
+#   - the API publishes only on loopback (127.0.0.1) for the Cloudflare Tunnel
+#     or a host reverse proxy;
+#   - no lab network exists. The egress proxy still enforces the engagement
+#     scope for every target connection.
+#
+# Required secret files (override KAIROS_SECRETS_DIR if not ./deploy/secrets):
+#   postgres_password  password for the `aihacker` database role
+#   pgpass             libpq password file: postgres:5432:aihacker:aihacker:<password>
+#   api_token          operator bearer token for the public API
+#   worker_token       control token shared by runner/api and the worker/proxy
+#   tunnel_token       Cloudflare Tunnel token (only for the `tunnel` profile)
+#
+# Every file must be readable by the container user and must never be committed.
+# The application still validates EngagementsRules before any target connection.
+
+name: kairos
+
+networks:
+  control-net:
+    driver: bridge
+  worker-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+  kairos_objects:
+  kairos_vault:
+
+secrets:
+  postgres_password:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/postgres_password
+  pgpass:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/pgpass
+  api_token:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/api_token
+  worker_token:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/worker_token
+  tunnel_token:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/tunnel_token
+
+x-hardening: &hardening
+  restart: unless-stopped
+  init: true
+  security_opt:
+    - no-new-privileges:true
+
+x-platform: &platform
+  <<: *hardening
+  image: ${KAIROS_IMAGE:?set KAIROS_IMAGE to the published image, e.g. ghcr.io/owner/kairos@sha256:...}
+
+services:
+  postgres:
+    <<: *hardening
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: aihacker
+      POSTGRES_USER: aihacker
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - control-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aihacker -d aihacker"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  api:
+    <<: *platform
+    entrypoint: []
+    working_dir: /app
+    command: ["kairos-api", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
+      PGPASSFILE: /run/secrets/pgpass
+      KAIROS_API_HOST: 0.0.0.0
+      KAIROS_API_PORT: "8000"
+      KAIROS_API_TOKEN_FILE: /run/secrets/api_token
+      KAIROS_OBJECT_ROOT: /data/objects
+      KAIROS_VAULT_PATH: /data/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /data/vault/secrets.key
+      # Health only; target traffic never goes through this URL.
+      KAIROS_WORKER_URL: http://egress-proxy:8118
+      # Safe only because the port below is bound to loopback and traffic can
+      # arrive only through the tunnel/reverse proxy. Keep false otherwise.
+      KAIROS_API_TRUST_FORWARDED_FOR: "true"
+      KAIROS_API_RATE_LIMIT_PER_MINUTE: ${KAIROS_API_RATE_LIMIT_PER_MINUTE:-600}
+      KAIROS_API_RATE_LIMIT_BURST: ${KAIROS_API_RATE_LIMIT_BURST:-120}
+      KAIROS_API_MAX_REQUEST_BYTES: ${KAIROS_API_MAX_REQUEST_BYTES:-1048576}
+      KAIROS_CORS_ORIGINS: ${KAIROS_CORS_ORIGINS:-}
+    secrets:
+      - api_token
+      - pgpass
+    volumes:
+      - kairos_objects:/data/objects
+      - kairos_vault:/data/vault
+    ports:
+      - "127.0.0.1:${KAIROS_API_PORT:-8000}:8000"
+    networks:
+      - control-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      egress-proxy:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  runner:
+    <<: *platform
+    entrypoint: []
+    working_dir: /app
+    command: ["kairos-runner"]
+    environment:
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
+      PGPASSFILE: /run/secrets/pgpass
+      KAIROS_WORKER_URL: http://worker:8120
+      KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      KAIROS_OBJECT_ROOT: /data/objects
+      KAIROS_RUNNER_POLL_SECONDS: ${KAIROS_RUNNER_POLL_SECONDS:-1}
+    secrets:
+      - pgpass
+      - worker_token
+    volumes:
+      - kairos_objects:/data/objects
+    networks:
+      - control-net
+      - worker-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+
+  worker:
+    <<: *platform
+    entrypoint: []
+    working_dir: /app
+    command: ["kairos-worker"]
+    environment:
+      # The worker never writes PostgreSQL; the DSN is validated at startup.
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
+      PGPASSFILE: /run/secrets/pgpass
+      KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      KAIROS_PROXY_URL: http://egress-proxy:8118
+      KAIROS_OBJECT_ROOT: /data/objects
+      KAIROS_WORKER_HOST: 0.0.0.0
+      KAIROS_WORKER_PORT: "8120"
+      KAIROS_WORKER_ID: ${KAIROS_WORKER_ID:-worker-1}
+      KAIROS_VAULT_PATH: /data/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /data/vault/secrets.key
+    secrets:
+      - pgpass
+      - worker_token
+    volumes:
+      - kairos_objects:/data/objects
+      - kairos_vault:/data/vault
+    networks:
+      - worker-net
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8120/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  egress-proxy:
+    <<: *platform
+    entrypoint: []
+    working_dir: /app
+    command: ["kairos-egress-proxy"]
+    environment:
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
+      PGPASSFILE: /run/secrets/pgpass
+      KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      KAIROS_PROXY_HOST: 0.0.0.0
+      KAIROS_PROXY_PORT: "8118"
+    secrets:
+      - pgpass
+      - worker_token
+    # Reachable only from control-net/worker-net. No host port is published:
+    # the proxy is a control point, not a public service.
+    networks:
+      - control-net
+      - worker-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8118/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # Optional outbound-only public edge. Enable with:
+  #   docker compose -f docker-compose.prod.yml --profile tunnel up -d
+  # Configure the public hostname (api.<domain> -> http://api:8000) in the
+  # Cloudflare Zero Trust dashboard; the token carries the tunnel identity.
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command:
+      - tunnel
+      - --no-autoupdate
+      - run
+      - --token-file
+      - /run/secrets/tunnel_token
+    secrets:
+      - tunnel_token
+    networks:
+      - control-net
+    depends_on:
+      api:
+        condition: service_healthy

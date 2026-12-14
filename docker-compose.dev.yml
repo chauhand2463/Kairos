@@ -158,8 +158,13 @@ services:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_URL: http://worker:8120
       KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
+      # The runner reads evidence artifacts to build the inventory and to
+      # validate differential test/control pairs. It must see the same object
+      # volume the API and worker write.
+      KAIROS_OBJECT_ROOT: /app/.kairos/objects
     volumes:
       - .:/app
+      - kairos_objects:/app/.kairos/objects
     networks:
       - control-net
       - worker-net

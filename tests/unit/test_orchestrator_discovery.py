@@ -137,6 +137,16 @@ def test_observed_targets_are_same_origin_in_scope_unique_and_capped() -> None:
     assert all(item.evidence_ref == evidence.evidence_id for item in targets)
 
 
+def test_observed_targets_build_valid_intents_for_long_paths() -> None:
+    long_path = "/api/" + "segment/" * 40 + "leaf"
+    body = f'<html><a href="{long_path}">deep link</a></html>'.encode()
+    rules = _with_paths(sample_engagement_rules(), allowed=["/"], excluded=[])
+
+    targets = observed_targets(sample_evidence(), _response_artifact(body), rules, now=NOW)
+
+    assert [target.target.path for target in targets] == [long_path]
+
+
 def test_observed_targets_reject_expired_engagement() -> None:
     body = b'<html><a href="/api/users/42">user</a></html>'
 

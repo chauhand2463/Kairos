@@ -43,10 +43,13 @@ Checkout-created orders start at 5001 and live in memory until restart.
    any authenticated user (missing function-level authorization, CWE-285).
 3. `POST /api/login` preserves a pre-login `aegis_sid` session cookie across
    authentication without rotation (session fixation, CWE-384).
+4. `GET /search?q=...` reflects the query string into the HTML response
+   without encoding (reflected XSS, CWE-79). The SPA shell links to it so a
+   black-box crawler can discover the parameter.
 
 The fixed twin (`aegis-shop-fixed`, internal URL `http://aegis-shop-fixed:8000`, `AEGIS_FIXED=1`) enforces
-ownership on orders, the admin role on admin endpoints, and rotates `aegis_sid`
-on login, returning 403 for non-owner/non-admin callers.
+ownership on orders, the admin role on admin endpoints, rotates `aegis_sid`,
+escapes search output, and returns 403 for non-owner/non-admin callers.
 
 ## API
 
@@ -62,6 +65,7 @@ on login, returning 403 for non-owner/non-admin callers.
 | POST   | `/api/checkout`               | Staged: `cart` -> `address` -> `pay`       |
 | GET    | `/api/admin/users`            | Admin-only in fixed mode                   |
 | GET    | `/api/admin/users/{user_id}`  | Admin-only in fixed mode                   |
+| GET    | `/search?q=`                 | Search page (seeded reflected XSS)         |
 | GET    | `/`                           | React SPA (or API-only HTML fallback)      |
 
 The SPA is served by FastAPI from the built `static/` directory. If that

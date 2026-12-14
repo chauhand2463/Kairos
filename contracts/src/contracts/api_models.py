@@ -30,7 +30,7 @@ from contracts.enums import (
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
-from contracts.finding import Finding
+from contracts.finding import Finding, Hypothesis
 from contracts.policy import PolicyDecision
 from contracts.task import Task
 from contracts.validation import (
@@ -349,6 +349,11 @@ class EvidenceListResponse(ContractModel):
 
 class FindingListResponse(ContractModel):
     items: list[Finding] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class HypothesisListResponse(ContractModel):
+    items: list[Hypothesis] = Field(default_factory=list)
     total: int = Field(ge=0)
 
 

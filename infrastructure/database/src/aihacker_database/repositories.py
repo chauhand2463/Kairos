@@ -30,6 +30,7 @@ from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
     AuthenticationStatus,
+    ConfidenceStatus,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
@@ -47,6 +48,7 @@ from contracts.finding import (
     FindingProof,
     FindingRemediation,
     FindingSeverity,
+    Hypothesis,
 )
 from contracts.task import Task
 
@@ -485,8 +487,8 @@ class AuthProfileRepository:
         self._session.flush()
         return _profile_contract(row)
 
-    def get(self, profile_id: str) -> AuthProfile | None:
-        row = self._session.get(models.AuthProfile, profile_id)
+    def get(self, assessment_id: str, profile_id: str) -> AuthProfile | None:
+        row = self._session.get(models.AuthProfile, (assessment_id, profile_id))
         return None if row is None else _profile_contract(row)
 
     def list(self, assessment_id: str) -> builtins.list[AuthProfile]:
@@ -806,6 +808,76 @@ def _finding_contract(row: models.FindingRecord) -> Finding:
         affected=FindingAffected.model_validate(row.affected),
         proof=FindingProof.model_validate(row.proof),
         remediation=FindingRemediation.model_validate(row.remediation),
+    )
+
+
+class HypothesisRepository:
+    """Agent proposals. Status never reaches CONFIRMED here."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(self, hypothesis: Hypothesis) -> Hypothesis:
+        existing = self._session.get(models.HypothesisRecord, hypothesis.hypothesis_id)
+        values = {
+            "assessment_id": hypothesis.assessment_id,
+            "task_id": hypothesis.task_id,
+            "statement": hypothesis.statement,
+            "status": hypothesis.status.value,
+            "evidence_refs": list(hypothesis.evidence_refs),
+            "skill_ref": hypothesis.skill_ref,
+            "created_at": hypothesis.created_at,
+        }
+        if existing is None:
+            self._session.add(
+                models.HypothesisRecord(
+                    hypothesis_id=hypothesis.hypothesis_id,
+                    **values,
+                )
+            )
+        else:
+            for key, value in values.items():
+                setattr(existing, key, value)
+        self._session.flush()
+        return hypothesis
+
+    def get(self, hypothesis_id: str) -> Hypothesis | None:
+        row = self._session.get(models.HypothesisRecord, hypothesis_id)
+        return None if row is None else _hypothesis_contract(row)
+
+    def list(self, assessment_id: str) -> builtins.list[Hypothesis]:
+        rows = (
+            self._session.execute(
+                select(models.HypothesisRecord)
+                .where(models.HypothesisRecord.assessment_id == assessment_id)
+                .order_by(models.HypothesisRecord.hypothesis_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_hypothesis_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.HypothesisRecord)
+                .where(models.HypothesisRecord.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+
+def _hypothesis_contract(row: models.HypothesisRecord) -> Hypothesis:
+    return Hypothesis(
+        hypothesis_id=row.hypothesis_id,
+        assessment_id=row.assessment_id,
+        task_id=row.task_id,
+        statement=row.statement,
+        status=ConfidenceStatus(row.status),
+        evidence_refs=[str(ref) for ref in row.evidence_refs],
+        skill_ref=row.skill_ref,
+        created_at=row.created_at,
     )
 
 
@@ -1347,6 +1419,7 @@ class UnitOfWork:
         self.executions = ExecutionRepository(session)
         self.evidence = EvidenceRepository(session)
         self.findings = FindingRepository(session)
+        self.hypotheses = HypothesisRepository(session)
         self.audit = AuditRepository(session)
         self.outbox = OutboxRepository(session)
         self.objects = ObjectRepository(session)

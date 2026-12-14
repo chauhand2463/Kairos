@@ -4,6 +4,20 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def _worker_token_from_env() -> str | None:
+    """Read the worker control token from an env var or a mounted secret file."""
+
+    direct = os.environ.get("KAIROS_WORKER_TOKEN")
+    if direct:
+        return direct
+    path = os.environ.get("KAIROS_WORKER_TOKEN_FILE")
+    if path:
+        value = Path(path).read_text(encoding="utf-8").strip()
+        return value or None
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -11,6 +25,7 @@ class RunnerSettings:
     database_url: str
     worker_url: str
     worker_token: str | None
+    object_root: Path
     poll_seconds: float = 1.0
     worker_timeout_seconds: float = 10.0
 
@@ -22,7 +37,8 @@ class RunnerSettings:
                 "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker",
             ),
             worker_url=os.environ.get("KAIROS_WORKER_URL", "http://127.0.0.1:8120"),
-            worker_token=os.environ.get("KAIROS_WORKER_TOKEN"),
+            worker_token=_worker_token_from_env(),
+            object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             poll_seconds=float(os.environ.get("KAIROS_RUNNER_POLL_SECONDS", "1")),
             worker_timeout_seconds=float(os.environ.get("KAIROS_RUNNER_WORKER_TIMEOUT", "10")),
         )

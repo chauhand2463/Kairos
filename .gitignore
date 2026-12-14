@@ -24,6 +24,9 @@ htmlcov/
 *.pem
 *.key
 *.p12
+# Production secret files are created on the host, never committed.
+deploy/secrets/*
+!deploy/secrets/.gitkeep
 
 # Local infrastructure state
 .postgres-data/

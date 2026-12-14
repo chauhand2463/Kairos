@@ -1,0 +1,299 @@
+"""Evidence-bound hypothesis proposals.
+
+An agent may read only observations the platform already captured: concrete
+URLs, observed parameters, findings and their evidence references. It cannot
+open a socket, call a worker, invent an endpoint or change a finding's
+confidence. Model output is parsed as data and every endpoint, parameter and
+evidence reference is checked against the supplied surface before a proposal
+becomes a ``Hypothesis`` contract.
+
+When no model provider is configured the same loop falls back to deterministic
+proposals derived from observed parameters and findings. Both paths produce
+``SUSPECTED`` hypotheses only; confirmation stays with the differential
+validator in ``verification``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal
+
+from contracts.enums import AgentRole, ConfidenceStatus, ModelOutcome
+from contracts.finding import Finding, Hypothesis
+from contracts.interfaces import ModelProvider
+from contracts.model import ModelRequest, ModelResponse
+
+PROMPT_ID = "kairos.surface_review"
+PROMPT_VERSION = "1.0.0"
+RESPONSE_SCHEMA = "hypotheses_v1"
+MAX_PROPOSALS = 3
+
+
+def _digest(*parts: object) -> str:
+    encoded = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:20]
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterObservation:
+    url: str
+    name: str
+    evidence_ref: str
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceContext:
+    """The only surface an agent is allowed to reason about."""
+
+    assessment_id: str
+    task_id: str
+    observed_at: datetime
+    urls: tuple[str, ...]
+    parameters: tuple[ParameterObservation, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
+    findings: tuple[Finding, ...] = ()
+    max_proposals: int = MAX_PROPOSALS
+
+    @property
+    def allowed_evidence(self) -> frozenset[str]:
+        refs = set(self.evidence_refs)
+        for parameter in self.parameters:
+            refs.add(parameter.evidence_ref)
+        for finding in self.findings:
+            refs.update(finding.proof.evidence_refs)
+        return frozenset(refs)
+
+
+@dataclass(frozen=True, slots=True)
+class HypothesisProposal:
+    statement: str
+    evidence_refs: tuple[str, ...]
+    endpoint: str | None = None
+    parameter: str | None = None
+    source: Literal["deterministic", "model"] = "deterministic"
+
+
+@dataclass(frozen=True, slots=True)
+class LoopResult:
+    hypotheses: tuple[Hypothesis, ...]
+    model_used: bool
+    rejected: int = 0
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+
+class SurfaceHypothesisAgent:
+    """Propose hypotheses from verified surface observations only."""
+
+    def deterministic(self, context: SurfaceContext) -> tuple[HypothesisProposal, ...]:
+        proposals: list[HypothesisProposal] = []
+        seen: set[str] = set()
+        for finding in context.findings:
+            statement = (
+                f"Observed {finding.title} at {finding.affected.url}; replay the stored "
+                "exchange and verify the signal with a paired control before treating it "
+                "as confirmed."
+            )
+            self._append(
+                proposals,
+                seen,
+                HypothesisProposal(
+                    statement=statement,
+                    evidence_refs=tuple(finding.proof.evidence_refs),
+                    endpoint=finding.affected.url,
+                    parameter=finding.affected.parameter,
+                ),
+                context.max_proposals,
+            )
+        for parameter in context.parameters:
+            statement = (
+                f"Parameter {parameter.name!r} on {parameter.url} accepts client input; "
+                "exercise it with a controlled probe and compare against a benign control."
+            )
+            self._append(
+                proposals,
+                seen,
+                HypothesisProposal(
+                    statement=statement,
+                    evidence_refs=(parameter.evidence_ref,),
+                    endpoint=parameter.url,
+                    parameter=parameter.name,
+                ),
+                context.max_proposals,
+            )
+        return tuple(proposals)
+
+    def build_request(self, context: SurfaceContext) -> ModelRequest:
+        return ModelRequest(
+            request_id="req_" + _digest(context.assessment_id, context.task_id, "surface_review"),
+            assessment_id=context.assessment_id,
+            task_id=context.task_id,
+            agent_role=AgentRole.PLANNER,
+            prompt_id=PROMPT_ID,
+            prompt_version=PROMPT_VERSION,
+            capability_requirements=["json"],
+            response_schema_name=RESPONSE_SCHEMA,
+            max_output_tokens=1024,
+            metadata={
+                "observed_urls": len(context.urls),
+                "observed_parameters": len(context.parameters),
+                "findings": len(context.findings),
+            },
+        )
+
+    async def propose(
+        self,
+        context: SurfaceContext,
+        provider: ModelProvider | None = None,
+    ) -> LoopResult:
+        """Run the proposal loop; a model failure falls back deterministically."""
+
+        deterministic = self.deterministic(context)
+        if provider is None:
+            return LoopResult(
+                hypotheses=self._to_contracts(context, deterministic),
+                model_used=False,
+            )
+        response = await provider.complete(self.build_request(context))
+        if response.outcome is not ModelOutcome.SUCCESS:
+            return LoopResult(
+                hypotheses=self._to_contracts(context, deterministic),
+                model_used=False,
+                notes=(f"model outcome {response.outcome.value}; deterministic fallback used",),
+            )
+        proposals, rejected = self._parse_model_output(response, context)
+        if not proposals:
+            return LoopResult(
+                hypotheses=self._to_contracts(context, deterministic),
+                model_used=False,
+                rejected=rejected,
+                notes=("model returned no admissible proposal; deterministic fallback used",),
+            )
+        return LoopResult(
+            hypotheses=self._to_contracts(context, proposals),
+            model_used=True,
+            rejected=rejected,
+        )
+
+    def propose_sync(
+        self,
+        context: SurfaceContext,
+        provider: ModelProvider | None = None,
+    ) -> LoopResult:
+        """Synchronous adapter for the durable runner.
+
+        The runner calls this after the assessment transaction commits, so no
+        database lock is held while a provider is contacted.
+        """
+
+        if provider is None:
+            return LoopResult(
+                hypotheses=self._to_contracts(context, self.deterministic(context)),
+                model_used=False,
+            )
+        import asyncio
+
+        return asyncio.run(self.propose(context, provider))
+
+    def _parse_model_output(
+        self,
+        response: ModelResponse,
+        context: SurfaceContext,
+    ) -> tuple[tuple[HypothesisProposal, ...], int]:
+        payload: Any
+        if response.structured_output is not None:
+            payload = response.structured_output
+        else:
+            try:
+                payload = json.loads(response.content)
+            except json.JSONDecodeError:
+                return (), 1
+        raw_items = payload.get("hypotheses") if isinstance(payload, dict) else payload
+        if not isinstance(raw_items, list):
+            return (), 1
+
+        observed_urls = set(context.urls)
+        observed_parameters = {(item.url, item.name) for item in context.parameters}
+        allowed_evidence = context.allowed_evidence
+        proposals: list[HypothesisProposal] = []
+        rejected = 0
+        for raw in raw_items:
+            if len(proposals) >= context.max_proposals:
+                break
+            if not isinstance(raw, dict):
+                rejected += 1
+                continue
+            statement = raw.get("statement")
+            endpoint = raw.get("endpoint")
+            parameter = raw.get("parameter")
+            refs = raw.get("evidence_refs")
+            if not isinstance(statement, str) or not statement.strip():
+                rejected += 1
+                continue
+            if not isinstance(endpoint, str) or endpoint not in observed_urls:
+                rejected += 1
+                continue
+            if parameter is not None and (
+                not isinstance(parameter, str) or (endpoint, parameter) not in observed_parameters
+            ):
+                rejected += 1
+                continue
+            if not isinstance(refs, list) or not refs:
+                rejected += 1
+                continue
+            ref_values = [ref for ref in refs if isinstance(ref, str)]
+            if len(ref_values) != len(refs) or any(
+                ref not in allowed_evidence for ref in ref_values
+            ):
+                rejected += 1
+                continue
+            proposals.append(
+                HypothesisProposal(
+                    statement=statement.strip()[:2000],
+                    evidence_refs=tuple(dict.fromkeys(ref_values)),
+                    endpoint=endpoint,
+                    parameter=parameter,
+                    source="model",
+                )
+            )
+        return tuple(proposals), rejected
+
+    @staticmethod
+    def _append(
+        proposals: list[HypothesisProposal],
+        seen: set[str],
+        proposal: HypothesisProposal,
+        limit: int,
+    ) -> None:
+        key = proposal.statement.casefold()
+        if key in seen or len(proposals) >= limit:
+            return
+        seen.add(key)
+        proposals.append(proposal)
+
+    @staticmethod
+    def _to_contracts(
+        context: SurfaceContext,
+        proposals: tuple[HypothesisProposal, ...],
+    ) -> tuple[Hypothesis, ...]:
+        hypotheses: list[Hypothesis] = []
+        for proposal in proposals:
+            digest = _digest(
+                context.assessment_id,
+                proposal.statement,
+                list(proposal.evidence_refs),
+            )
+            hypotheses.append(
+                Hypothesis(
+                    hypothesis_id=f"hyp_{digest}",
+                    assessment_id=context.assessment_id,
+                    task_id=context.task_id,
+                    statement=proposal.statement,
+                    status=ConfidenceStatus.SUSPECTED,
+                    evidence_refs=list(proposal.evidence_refs),
+                    created_at=context.observed_at,
+                )
+            )
+        return tuple(hypotheses)

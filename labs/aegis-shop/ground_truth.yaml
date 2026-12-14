@@ -104,3 +104,27 @@ issues:
     notes: >-
       Pre-login session identifiers are issued by GET /api/session and echoed
       in GET /api/me as session_id for deterministic differential verification.
+
+  - id: aegis-004
+    title: "Reflected XSS: the search query is rendered without output encoding"
+    endpoint:
+      method: GET
+      path: "/search"
+      parameter: "q"
+    service: aegis-shop
+    vulnerability_class: "Reflected cross-site scripting (XSS)"
+    cwe: "CWE-79"
+    required_evidence:
+      - "An anonymous GET /search?q=<deterministic canary> response contains the exact canary unencoded (or as executable markup)."
+      - "A paired control request on the same endpoint with a benign value does not contain the canary."
+      - "Request and response pair with method, URL, status, headers, body, and timestamp."
+    negative_control: >-
+      On the fixed twin (AEGIS_FIXED=1), the same query is HTML-escaped and the
+      response does not contain the raw canary. A benign control value also
+      does not contain it.
+    repeat_required: true
+    fixed_twin_expectation: "raw canary absent on aegis-shop-fixed (AEGIS_FIXED=1)"
+    notes: >-
+      The SPA shell links to /search?q=... so a black-box crawler discovers the
+      parameter from the homepage. Confirmation requires the differential
+      test/control pair; reflection alone remains PROBABLE.

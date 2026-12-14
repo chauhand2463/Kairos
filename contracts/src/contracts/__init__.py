@@ -15,6 +15,7 @@ from contracts.api_models import (
     EvidenceListResponse,
     EvidenceView,
     FindingListResponse,
+    HypothesisListResponse,
     InventoryForm,
     InventoryObject,
     InventoryParameter,
@@ -83,6 +84,7 @@ from contracts.enums import (
 from contracts.evidence import Evidence, EvidenceArtifacts, EvidenceContext, EvidenceIntegrity
 from contracts.execution import ExecutionResult
 from contracts.finding import (
+    DifferentialControl,
     Finding,
     FindingAffected,
     FindingClassification,
@@ -158,6 +160,7 @@ __all__ = [
     "ContractModel",
     "CreateAssessmentRequest",
     "Decision",
+    "DifferentialControl",
     "EngagementConstraints",
     "EngagementRules",
     "EngagementTarget",
@@ -181,6 +184,7 @@ __all__ = [
     "FindingRemediation",
     "FindingSeverity",
     "Hypothesis",
+    "HypothesisListResponse",
     "InventoryForm",
     "InventoryObject",
     "InventoryParameter",

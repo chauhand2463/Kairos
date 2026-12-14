@@ -93,10 +93,13 @@ curl -sS -X POST "$KAIROS_API/assessments/<assessment_id>/resume" -H "Authorizat
 curl -sS -X POST "$KAIROS_API/assessments/<assessment_id>/cancel" -H "Authorization: Bearer $KAIROS_TOKEN" -H "Content-Type: application/json" -d '{"reason": "operator cancelled"}'
 
 # Read-only work products
-curl -sS "$KAIROS_API/assessments/<assessment_id>/tasks"     -H "Authorization: Bearer $KAIROS_TOKEN"
-curl -sS "$KAIROS_API/assessments/<assessment_id>/inventory" -H "Authorization: Bearer $KAIROS_TOKEN"
-curl -sS "$KAIROS_API/assessments/<assessment_id>/evidence"  -H "Authorization: Bearer $KAIROS_TOKEN"
-curl -sS "$KAIROS_API/assessments/<assessment_id>/findings"  -H "Authorization: Bearer $KAIROS_TOKEN"
+curl -sS "$KAIROS_API/assessments/<assessment_id>/tasks"      -H "Authorization: Bearer $KAIROS_TOKEN"
+curl -sS "$KAIROS_API/assessments/<assessment_id>/inventory"  -H "Authorization: Bearer $KAIROS_TOKEN"
+curl -sS "$KAIROS_API/assessments/<assessment_id>/evidence"   -H "Authorization: Bearer $KAIROS_TOKEN"
+curl -sS "$KAIROS_API/assessments/<assessment_id>/findings"   -H "Authorization: Bearer $KAIROS_TOKEN"
+# Agent proposals are SUSPECTED only; they are never findings until evidence
+# and the differential validator confirm them.
+curl -sS "$KAIROS_API/assessments/<assessment_id>/hypotheses" -H "Authorization: Bearer $KAIROS_TOKEN"
 ```
 
 `start` re-checks authorization, scope expiry and per-profile policy before any

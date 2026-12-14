@@ -7,8 +7,16 @@ from typing import Any
 
 import pytest
 from evidence.hashing import build_integrity, canonical_json_bytes
+from orchestrator.analysis import CHECK_REFLECTED_XSS, SecurityIssue, issues_to_findings
 from orchestrator.discovery import observed_targets
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
+from orchestrator.scan_profiles import (
+    ProbeCandidate,
+    control_action_id,
+    plan_active_probes,
+    plan_control_probes,
+    probe_signal,
+)
 from orchestrator.worker_client import WorkerUnavailable
 
 from contracts.action import ActionIntent
@@ -18,18 +26,23 @@ from contracts.auth import AuthenticationResult
 from contracts.enums import (
     AssessmentState,
     AuthenticationStatus,
+    ConfidenceStatus,
     Decision,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
+    ParameterLocation,
+    ParameterType,
     RiskLevel,
+    ScanProfile,
+    SeverityRating,
     TaskStatus,
 )
 from contracts.evidence import Evidence, EvidenceArtifacts
 from contracts.execution import ExecutionResult
 from contracts.policy import PolicyDecision
 from contracts.task import Task
-from tests.fixtures.samples import sample_auth_profile, sample_engagement_rules
+from tests.fixtures.samples import sample_auth_profile, sample_engagement_rules, sample_task
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
     FakeUnitOfWorkFactory,
@@ -590,7 +603,7 @@ def test_authenticate_profiles_persists_session_and_evidence_before_execution() 
     rules = _single_target_rules()
     store = InMemoryWorkflowStore(state=AssessmentState.AUTHORIZED, rules=rules)
     profile = sample_auth_profile()
-    store.auth_profiles[profile.profile_id] = profile
+    store.auth_profiles[(profile.assessment_id, profile.profile_id)] = profile
     worker = FakeWorkerClient(
         report=_report(),
         authentications={"user_a": _established()},
@@ -615,7 +628,7 @@ def test_authenticated_replay_intents_carry_only_secret_references() -> None:
     rules = _single_target_rules()
     store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
     profile = sample_auth_profile()
-    store.auth_profiles[profile.profile_id] = profile
+    store.auth_profiles[(profile.assessment_id, profile.profile_id)] = profile
     store.auth_sessions["ses_asmt_001_user_a"] = AuthenticationResult.model_validate(
         _established()["authentication"]
     )
@@ -641,7 +654,7 @@ def test_authenticated_replay_intents_carry_only_secret_references() -> None:
 def test_failed_authentication_still_runs_anonymous_discovery() -> None:
     rules = _single_target_rules()
     store = InMemoryWorkflowStore(state=AssessmentState.AUTHORIZED, rules=rules)
-    store.auth_profiles["user_a"] = sample_auth_profile()
+    store.auth_profiles[(ASSESSMENT_ID, "user_a")] = sample_auth_profile()
     worker = FakeWorkerClient(report=_report())  # defaults to a FAILED auth result
     runner = _runner(store, worker)
 
@@ -687,3 +700,268 @@ def test_integrity_mismatch_rejects_inventory_and_does_not_invent_targets() -> N
     assert "INVENTORY_REJECTED" in store.event_types
     assert [str(call["action_id"]) for call in worker.execute_calls] == [intent.action_id]
     assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def _active_rules() -> EngagementRules:
+    rules = sample_engagement_rules().model_copy(update={"scan_profile": ScanProfile.ACTIVE})
+    constraints = rules.constraints.model_copy(
+        update={
+            "allowed_categories": [
+                "reconnaissance",
+                "authorization",
+                "injection",
+                "access_control",
+            ]
+        }
+    )
+    return rules.model_copy(
+        update={
+            "constraints": constraints,
+            "target": rules.target.model_copy(update={"allowed_paths": ["/api/search"]}),
+        }
+    )
+
+
+def _differential_intents() -> tuple[ActionIntent, ActionIntent, str]:
+    rules = _active_rules()
+    candidate = ProbeCandidate(
+        origin="https://shop.example.test:443",
+        method="GET",
+        observed_url="https://shop.example.test:443/api/search?q=hello",
+        name="q",
+        location=ParameterLocation.QUERY,
+        observed_type=ParameterType.STRING,
+        owning_profile="anonymous",
+    )
+    probes = plan_active_probes(ASSESSMENT_ID, rules, [candidate], now=UNIT_TEST_NOW)
+    probe = next(item for item in probes if (probe_signal(item) or ("",))[0] == CHECK_REFLECTED_XSS)
+    signal = probe_signal(probe)
+    assert signal is not None
+    check_id, canary, _ = signal
+    controls = plan_control_probes(ASSESSMENT_ID, rules, probes, now=UNIT_TEST_NOW)
+    control = next(
+        item
+        for item in controls
+        if item.action_id == control_action_id(ASSESSMENT_ID, check_id, probe.target.path)
+    )
+    return probe, control, canary
+
+
+def _differential_evidence(
+    intent: ActionIntent,
+    *,
+    request_ref: str,
+    response_ref: str,
+    request: bytes,
+    response: bytes,
+) -> Evidence:
+    base = _evidence(intent)
+    return Evidence.model_validate(
+        {
+            **base.model_dump(mode="json"),
+            "artifacts": {"request_ref": request_ref, "response_ref": response_ref},
+            "integrity": build_integrity(request, response).model_dump(mode="json"),
+        }
+    )
+
+
+def test_differential_control_confirms_a_probable_active_finding() -> None:
+    probe, control, canary = _differential_intents()
+    test_request = b"GET /api/search?q=test HTTP/1.1"
+    control_request = b"GET /api/search?q=control HTTP/1.1"
+    test_response = _response_artifact(f"<html>results {canary}</html>".encode())
+    control_response = _response_artifact(b"<html>no results</html>")
+    test_evidence = _differential_evidence(
+        probe,
+        request_ref="object://raw/diff/test-request.json",
+        response_ref="object://raw/diff/test-response.json",
+        request=test_request,
+        response=test_response,
+    )
+    control_evidence = _differential_evidence(
+        control,
+        request_ref="object://raw/diff/control-request.json",
+        response_ref="object://raw/diff/control-response.json",
+        request=control_request,
+        response=control_response,
+    )
+    finding = issues_to_findings(
+        [
+            SecurityIssue(
+                check_id=CHECK_REFLECTED_XSS,
+                title="User-controlled value is reflected without encoding",
+                cwe="CWE-79",
+                owasp_category="A03:2021 - Injection",
+                severity=SeverityRating.MEDIUM,
+                confidence=ConfidenceStatus.PROBABLE,
+                rationale="A controlled value was reflected verbatim.",
+                remediation="Encode reflected values for the response context.",
+                affected_url=test_evidence.target.url,
+                affected_method="GET",
+                evidence_ref=test_evidence.evidence_id,
+                parameter="q",
+                category="injection",
+                marker=canary,
+            )
+        ],
+        assessment_id=ASSESSMENT_ID,
+    )[0]
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=_active_rules())
+    store.evidence[test_evidence.evidence_id] = test_evidence
+    store.evidence[control_evidence.evidence_id] = control_evidence
+    store.findings_by_id[finding.finding_id] = finding
+    artifacts = {
+        "raw/diff/test-request.json": test_request,
+        "raw/diff/test-response.json": test_response,
+        "raw/diff/control-request.json": control_request,
+        "raw/diff/control-response.json": control_response,
+    }
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    test_execution = _execution(probe).model_copy(
+        update={"evidence_refs": [test_evidence.evidence_id]}
+    )
+    control_execution = _execution(control).model_copy(
+        update={"evidence_refs": [control_evidence.evidence_id]}
+    )
+
+    with runner._uow_factory() as unit:
+        runner._confirm_findings(
+            unit,
+            ASSESSMENT_ID,
+            [probe, control],
+            [test_execution, control_execution],
+            UNIT_TEST_NOW,
+        )
+
+    confirmed = store.findings_by_id[finding.finding_id]
+    assert confirmed.confidence.status is ConfidenceStatus.CONFIRMED
+    assert confirmed.proof.verified is True
+    assert set(confirmed.proof.evidence_refs) == {
+        test_evidence.evidence_id,
+        control_evidence.evidence_id,
+    }
+    assert "FINDING_CONFIRMED" in store.event_types
+
+
+def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
+    probe, control, canary = _differential_intents()
+    test_request = b"GET /api/search?q=test HTTP/1.1"
+    control_request = b"GET /api/search?q=control HTTP/1.1"
+    test_response = _response_artifact(f"<html>results {canary}</html>".encode())
+    control_response = _response_artifact(f"<html>cached {canary}</html>".encode())
+    test_evidence = _differential_evidence(
+        probe,
+        request_ref="object://raw/leak/test-request.json",
+        response_ref="object://raw/leak/test-response.json",
+        request=test_request,
+        response=test_response,
+    )
+    control_evidence = _differential_evidence(
+        control,
+        request_ref="object://raw/leak/control-request.json",
+        response_ref="object://raw/leak/control-response.json",
+        request=control_request,
+        response=control_response,
+    )
+    finding = issues_to_findings(
+        [
+            SecurityIssue(
+                check_id=CHECK_REFLECTED_XSS,
+                title="User-controlled value is reflected without encoding",
+                cwe="CWE-79",
+                owasp_category="A03:2021 - Injection",
+                severity=SeverityRating.MEDIUM,
+                confidence=ConfidenceStatus.PROBABLE,
+                rationale="A controlled value was reflected verbatim.",
+                remediation="Encode reflected values for the response context.",
+                affected_url=test_evidence.target.url,
+                affected_method="GET",
+                evidence_ref=test_evidence.evidence_id,
+                parameter="q",
+                category="injection",
+                marker=canary,
+            )
+        ],
+        assessment_id=ASSESSMENT_ID,
+    )[0]
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=_active_rules())
+    store.evidence[test_evidence.evidence_id] = test_evidence
+    store.evidence[control_evidence.evidence_id] = control_evidence
+    store.findings_by_id[finding.finding_id] = finding
+    artifacts = {
+        "raw/leak/test-request.json": test_request,
+        "raw/leak/test-response.json": test_response,
+        "raw/leak/control-request.json": control_request,
+        "raw/leak/control-response.json": control_response,
+    }
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    test_execution = _execution(probe).model_copy(
+        update={"evidence_refs": [test_evidence.evidence_id]}
+    )
+    control_execution = _execution(control).model_copy(
+        update={"evidence_refs": [control_evidence.evidence_id]}
+    )
+
+    with runner._uow_factory() as unit:
+        runner._confirm_findings(
+            unit,
+            ASSESSMENT_ID,
+            [probe, control],
+            [test_execution, control_execution],
+            UNIT_TEST_NOW,
+        )
+
+    unchanged = store.findings_by_id[finding.finding_id]
+    assert unchanged.confidence.status is ConfidenceStatus.PROBABLE
+    assert unchanged.proof.verified is False
+    assert "FINDING_CONFIRMED" not in store.event_types
+
+
+def test_agent_loop_persists_only_evidence_backed_suspected_hypotheses() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    evidence = _evidence(intent)
+    store.evidence[evidence.evidence_id] = evidence
+    task = sample_task()
+    with FakeUnitOfWorkFactory(store)() as unit:
+        unit.tasks.create(task)
+        route_id = unit.routes.upsert(
+            assessment_id=ASSESSMENT_ID,
+            method="GET",
+            path_template="/api/search",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+            observed_url="https://shop.example.test:443/api/search?q=test",
+        )
+        unit.parameters.upsert(
+            assessment_id=ASSESSMENT_ID,
+            route_id=route_id,
+            name="q",
+            location="QUERY",
+            observed_type="STRING",
+            source="response_link",
+            owning_profile="anonymous",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+        )
+    runner = _runner(store, FakeWorkerClient())
+
+    assert runner.propose_hypotheses(ASSESSMENT_ID) == 1
+    hypothesis = next(iter(store.hypotheses_by_id.values()))
+    assert hypothesis.status is ConfidenceStatus.SUSPECTED
+    assert hypothesis.task_id == task.task_id
+    assert hypothesis.evidence_refs == [evidence.evidence_id]
+    assert "HYPOTHESIS_PROPOSED" in store.event_types
+    # Deterministic ids make a second loop idempotent.
+    assert runner.propose_hypotheses(ASSESSMENT_ID) == 0

@@ -16,6 +16,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -74,9 +75,14 @@ class ScopeEntry(Base):
 class AuthProfile(Base):
     __tablename__ = "auth_profiles"
 
+    # Profile ids are operator labels scoped to one engagement; two
+    # assessments may legitimately both define "user_a".
     profile_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(
-        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False,
+        index=True,
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     role: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -109,15 +115,20 @@ class AuthProfile(Base):
 
 class AuthSession(Base):
     __tablename__ = "auth_sessions"
-    __table_args__ = (UniqueConstraint("assessment_id", "profile_id"),)
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "profile_id"),
+        ForeignKeyConstraint(
+            ["assessment_id", "profile_id"],
+            ["auth_profiles.assessment_id", "auth_profiles.profile_id"],
+            ondelete="CASCADE",
+        ),
+    )
 
     session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(
         ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
     )
-    profile_id: Mapped[str] = mapped_column(
-        ForeignKey("auth_profiles.profile_id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    profile_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     session_secret_ref: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     probe_status: Mapped[int | None] = mapped_column(Integer)

@@ -4,14 +4,16 @@ This application exists only as a black-box benchmark target for the AI Hacker
 platform. It is deliberately independent of all platform code and must never be
 imported by it. Every credential default is an obvious lab-only value.
 
-AEGIS_FIXED=0 (default) seeds three security flaws:
+AEGIS_FIXED=0 (default) seeds four security flaws:
   * BOLA/IDOR on GET /api/orders/{order_id}
   * missing function-level authorization on /api/admin/users
   * session fixation across POST /api/login (aegis_sid cookie preserved)
-AEGIS_FIXED=1 is the fixed twin and enforces ownership, the admin role, and session rotation.
+  * reflected XSS on GET /search?q=... (the search term is rendered unescaped)
+AEGIS_FIXED=1 is the fixed twin and enforces ownership, the admin role, session rotation, and output encoding.
 """
 
 import hmac
+import html
 import os
 import re
 import secrets
@@ -377,6 +379,36 @@ def checkout(
         return {"stage": "pay", "status": "confirmed", "order": order}
 
     raise HTTPException(status_code=422, detail="stage must be one of: cart, address, pay")
+
+
+@app.get("/search", response_class=HTMLResponse, include_in_schema=False)
+def search(q: str = "") -> HTMLResponse:
+    """Product search page.
+
+    Seeded flaw (AEGIS_FIXED=0): the query string is interpolated into HTML
+    without encoding. The fixed twin escapes it. The page is deliberately
+    linked from the SPA shell so a black-box crawler can discover the query
+    parameter without reading this file.
+    """
+
+    rendered = html.escape(q) if FIXED else q
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Aegis Shop search</title></head>
+<body>
+  <h1>Aegis Shop</h1>
+  <form action="/search" method="get">
+    <label>Search products <input name="q" value="{rendered}" /></label>
+    <button type="submit">Search</button>
+  </form>
+  <h2>Results for {rendered}</h2>
+  <p>No products matched. Try <a href="/search?q=shirt">shirt</a>.</p>
+  <p><a href="/">Back to the shop</a></p>
+</body>
+</html>
+"""
+    )
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]

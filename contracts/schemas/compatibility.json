@@ -32,6 +32,11 @@
       "schema_version": "1.0",
       "sha256": "f5415212e09bf236ec4f9737d52948cfc7f3e0911e18f6aa298ff0810a4522de"
     },
+    "differential_control": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "ddcab2eb9f0e03d7e8d1718bd96c1667e2bee1c5f7b0cbed8a0acf4a4a9d433d"
+    },
     "engagement_rules": {
       "notes": {
         "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile."

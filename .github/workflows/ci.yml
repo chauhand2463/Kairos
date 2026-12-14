@@ -174,7 +174,13 @@ jobs:
         run: |
           test -f docs/public-api.md
           test -f docs/deployment-cloudflare.md
+          test -f docker-compose.prod.yml
+          test -f .github/workflows/deploy.yml
           uv run python scripts/check_public_api.py --help > /dev/null
           uv run python scripts/tool_registry_report.py > /dev/null
+      - name: Validate the production compose file
+        env:
+          KAIROS_IMAGE: ghcr.io/example/kairos:ci
+        run: docker compose -f docker-compose.prod.yml config --quiet
       - name: Deployment smoke checks are covered by unit tests
         run: uv run pytest -q tests/unit/test_public_api_smoke.py

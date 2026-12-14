@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
+from evidence.http_artifact import decode_http_artifact
 
 from contracts.enums import ConfidenceStatus, ParameterLocation, SeverityRating
 from contracts.evidence import Evidence
@@ -25,7 +26,6 @@ from contracts.finding import (
     FindingRemediation,
     FindingSeverity,
 )
-from orchestrator.discovery import decode_http_artifact
 
 # Checks are stable identifiers: they appear in finding ids, audit events and
 # the API, so renaming one is a data migration, not a cosmetic edit.
@@ -94,6 +94,10 @@ class SecurityIssue:
     parameter: str | None = None
     category: str = "configuration"
     fingerprint: str = ""
+    # The exact signal that made an active check probable. The differential
+    # validator requires it in the test artifact and its absence in the
+    # control artifact before it can confirm the finding.
+    marker: str | None = None
 
 
 def _fingerprint(*parts: str) -> str:
@@ -385,12 +389,17 @@ def detect_active_issue(
                 "Content-Security-Policy. Validate input on the server as defence in depth."
             ),
             fingerprint=_fingerprint(CHECK_REFLECTED_XSS, evidence.target.url, parameter),
+            marker=canary,
             **common,
         )
 
     if check_id == CHECK_SQL_ERROR:
         lowered = text.lower()
-        if not any(signature in lowered for signature in _SQL_ERROR_SIGNATURES):
+        signature = next(
+            (item for item in _SQL_ERROR_SIGNATURES if item in lowered),
+            None,
+        )
+        if signature is None:
             return None
         return SecurityIssue(
             check_id=CHECK_SQL_ERROR,
@@ -409,6 +418,7 @@ def detect_active_issue(
                 "errors to clients."
             ),
             fingerprint=_fingerprint(CHECK_SQL_ERROR, evidence.target.url, parameter),
+            marker=signature,
             **common,
         )
 
@@ -432,9 +442,53 @@ def detect_active_issue(
                 "absolute or scheme-relative input."
             ),
             fingerprint=_fingerprint(CHECK_OPEN_REDIRECT, evidence.target.url, parameter),
+            marker="kairos.invalid",
             **common,
         )
     return None
+
+
+def active_marker(check_id: str, canary: str, artifact_bytes: bytes) -> str | None:
+    """Return the exact signal an active check matched, or ``None``.
+
+    The differential validator uses this marker against both the test and the
+    control response. It is derived from captured bytes, never from intent
+    metadata.
+    """
+
+    _, headers, body = decode_http_artifact(artifact_bytes)
+    text = body[:MAX_BODY_SCAN_BYTES].decode("utf-8", errors="replace")
+    if check_id == CHECK_REFLECTED_XSS:
+        return canary if canary in text else None
+    if check_id == CHECK_SQL_ERROR:
+        lowered = text.lower()
+        return next((item for item in _SQL_ERROR_SIGNATURES if item in lowered), None)
+    if check_id == CHECK_OPEN_REDIRECT:
+        return "kairos.invalid" if "kairos.invalid" in headers.get("location", "").lower() else None
+    return None
+
+
+def finding_id_for(
+    assessment_id: str,
+    check_id: str,
+    affected_url: str,
+    parameter: str | None,
+) -> str:
+    """Stable finding id shared by recording and later confirmation."""
+
+    return (
+        "fnd_"
+        + sha256_hex(
+            canonical_json_bytes(
+                [
+                    assessment_id,
+                    check_id,
+                    affected_url,
+                    parameter or "",
+                ]
+            )
+        )[:20]
+    )
 
 
 def issues_to_findings(
@@ -447,18 +501,11 @@ def issues_to_findings(
     findings: list[Finding] = []
     seen: set[str] = set()
     for issue in issues:
-        finding_id = (
-            "fnd_"
-            + sha256_hex(
-                canonical_json_bytes(
-                    [
-                        assessment_id,
-                        issue.check_id,
-                        issue.affected_url,
-                        issue.parameter or "",
-                    ]
-                )
-            )[:20]
+        finding_id = finding_id_for(
+            assessment_id,
+            issue.check_id,
+            issue.affected_url,
+            issue.parameter,
         )
         if finding_id in seen:
             continue
