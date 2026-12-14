@@ -93,7 +93,7 @@ from CI. Docker-dependent checks were run with Docker Desktop up.
 | Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **exit 0** |
 | Prod compose config | `KAIROS_IMAGE=... docker compose -f docker-compose.prod.yml config --quiet` | **exit 0** |
 | Workflow YAML | parse `ci.yml`, `deploy.yml`, `monitor.yml`, `post-deploy-verify.yml` | **all ok** |
-| CI on GitHub | `.github/workflows/ci.yml` | Last checked for `4bc73e8`: `ci` success; new additive commit still pending push |
+| CI on GitHub | `.github/workflows/ci.yml` | Checked for `0db783c`: all 8 jobs success (`lint`, `dependency audit`, `types`, `unit`, `integration (compose)`, `schema compatibility`, `docker build`, `deployment validation`) |
 
 The five enforced import rules (all passing):
 
