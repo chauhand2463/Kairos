@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from rich.markup import escape
@@ -432,13 +433,43 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
-        preview = view.redacted_request_preview or "(no redacted preview)"
-        if view.redacted_response_preview:
-            preview += "\n\n--- response ---\n" + view.redacted_response_preview
+        parts: list[str] = []
+        parts.append(f"[bold #58a6ff]{escape(evidence_id)}[/]")
         integrity = "verified" if view.integrity_verified else "NOT VERIFIED"
-        self.query_one("#evidence-preview", Static).update(
-            f"[bold #58a6ff]{escape(evidence_id)}[/]  [dim]{integrity}[/]\n\n{escape(preview)}"
-        )
+        parts.append(f"[dim]{integrity}[/]")
+        parts.append(f"Type: {escape(view.type.value)}")
+        parts.append(f"Observed: {escape(view.observed_at.isoformat())}")
+        if view.redacted_request_preview:
+            parts.append("\n[bold]Request:[/]" + "\n" + escape(view.redacted_request_preview))
+        if view.redacted_response_preview:
+            parts.append("\n[bold]Response:[/]" + "\n" + escape(view.redacted_response_preview))
+        self.query_one("#evidence-preview", Static).update("\n".join(parts))
+
+    @on(DataTable.RowSelected, "#audit-table")
+    def _on_audit_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        audit_id = str(event.row_key.value)
+        try:
+            _ = self._client.verify_audit()
+            events = self._client.list_audit()
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        selected: list[Any] = [e for e in events.items if e.event_id == audit_id]
+        if not selected:
+            return
+        event = selected[0]
+        parts: list[str] = []
+        parts.append(f"[bold #58a6ff]{escape(event.event_id)}[/]")
+        parts.append(f"Type: {escape(event.event_type)}")
+        parts.append(f"Action: {escape(event.action)}")
+        parts.append(f"Decision: {escape(event.decision or '—')}")
+        parts.append(f"Actor: {escape(event.actor)}")
+        parts.append(f"Assessment: {escape(event.assessment_id or '—')}")
+        parts.append(f"Time: {escape(event.timestamp.isoformat())}")
+        parts.append(f"Payload: {escape(json.dumps(event.payload, sort_keys=True)[:200])}")
+        self.notify("\n".join(parts), severity="information", markup=False)
 
     @on(Button.Pressed, "#create-submit")
     def _create_from_form(self) -> None:
@@ -862,6 +893,78 @@ class KairosApp(App[None]):
             ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
             rows or [("—", "no audit events", "—", "—", "—", "—")],
         )
+
+    @on(DataTable.RowSelected, "#routes-table")
+    def _on_route_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        table = self.query_one("#routes-table", DataTable)
+        rows = list(table.rows)
+        row_idx = event.row_index
+        if 0 <= row_idx < len(rows):
+            row_data = rows[row_idx + 1]
+            method = row_data.cells[0].raw if row_data.cells[0].raw else ""
+            template = row_data.cells[1].raw if row_data.cells[1].raw else ""
+            observed = row_data.cells[2].raw if row_data.cells[2].raw else ""
+            evidence = row_data.cells[3].raw if row_data.cells[3].raw else ""
+            parts: list[str] = []
+            parts.append(f"[bold #58a6ff]Method:[/] {escape(method)}")
+            parts.append(f"[bold #58a6ff]Template:[/] {escape(template)}")
+            parts.append(f"[bold #58a6ff]Observed URL:[/] {escape(observed)}")
+            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(evidence)}")
+            self.notify("\n".join(parts), severity="information", markup=False)
+
+    @on(DataTable.RowSelected, "#parameters-table")
+    def _on_parameter_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        table = self.query_one("#parameters-table", DataTable)
+        rows = list(table.rows)
+        row_idx = event.row_index
+        if 0 <= row_idx < len(rows):
+            row_data = rows[row_idx + 1]
+            parts: list[str] = []
+            parts.append(f"[bold #58a6ff]Route:[/] {escape(row_data.cells[0].raw)}")
+            parts.append(f"[bold #58a6ff]Name:[/] {escape(row_data.cells[1].raw)}")
+            parts.append(f"[bold #58a6ff]Location:[/] {escape(row_data.cells[2].raw)}")
+            parts.append(f"[bold #58a6ff]Type:[/] {escape(row_data.cells[3].raw)}")
+            parts.append(f"[bold #58a6ff]Observed Type:[/] {escape(row_data.cells[4].raw)}")
+            parts.append(f"[bold #58a6ff]Source:[/] {escape(row_data.cells[5].raw)}")
+            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[6].raw)}")
+            self.notify("\n".join(parts), severity="information", markup=False)
+
+    @on(DataTable.RowSelected, "#forms-table")
+    def _on_form_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        table = self.query_one("#forms-table", DataTable)
+        rows = list(table.rows)
+        row_idx = event.row_index
+        if 0 <= row_idx < len(rows):
+            row_data = rows[row_idx + 1]
+            parts: list[str] = []
+            parts.append(f"[bold #58a6ff]Method:[/] {escape(row_data.cells[0].raw)}")
+            parts.append(f"[bold #58a6ff]Action:[/] {escape(row_data.cells[1].raw)}")
+            parts.append(f"[bold #58a6ff]Field Names:[/] {escape(row_data.cells[2].raw)}")
+            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[3].raw)}")
+            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(row_data.cells[4].raw)}")
+            self.notify("\n".join(parts), severity="information", markup=False)
+
+    @on(DataTable.RowSelected, "#objects-table")
+    def _on_object_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        table = self.query_one("#objects-table", DataTable)
+        rows = list(table.rows)
+        row_idx = event.row_index
+        if 0 <= row_idx < len(rows):
+            row_data = rows[row_idx + 1]
+            parts: list[str] = []
+            parts.append(f"[bold #58a6ff]Type:[/] {escape(row_data.cells[0].raw)}")
+            parts.append(f"[bold #58a6ff]Value:[/] {escape(row_data.cells[1].raw)}")
+            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[2].raw)}")
+            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(row_data.cells[3].raw)}")
+            self.notify("\n".join(parts), severity="information", markup=False)
 
 
 def build_client() -> KairosClient:
