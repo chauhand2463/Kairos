@@ -405,6 +405,7 @@ class KairosApp(App[None]):
                 "#policy-history-table",
                 ("Proposed target", "Decision", "Reasons", "Policy version"),
                 self._policy_rows.get(assessment_id, []),
+                keys=[f"{target}" for target, _, _, _ in self._policy_rows.get(assessment_id, [])],
             )
             self.notify(
                 f"Policy decision: {value}",
@@ -640,6 +641,7 @@ class KairosApp(App[None]):
                 )
                 for entry in detail.scope_entries
             ],
+            keys=[f"{entry.origin}|{entry.path}" for entry in detail.scope_entries],
         )
         excluded_count = sum(1 for entry in detail.scope_entries if entry.excluded)
         explicit_origins = [origin for origin in detail.rules.target.origins if "*" not in origin]
@@ -665,6 +667,7 @@ class KairosApp(App[None]):
             "#policy-history-table",
             ("Proposed target", "Decision", "Reasons", "Policy version"),
             policy_rows,
+            keys=[f"{target}" for target, _, _, _ in policy_rows],
         )
         sessions = {session.profile_id: session for session in detail.auth_sessions}
         auth_rows = []
@@ -685,6 +688,7 @@ class KairosApp(App[None]):
             "#auth-table",
             ("Profile", "Role", "Login", "Session", "Probe", "Evidence", "Error"),
             auth_rows,
+            keys=[profile[0] for profile in auth_rows],
         )
         self._fill_table(
             "#tasks-table",
@@ -693,6 +697,7 @@ class KairosApp(App[None]):
                 (task.task_id, task.status.value, task.objective, task.risk_level.value)
                 for task in detail.tasks
             ],
+            keys=[task.task_id for task in detail.tasks],
         )
         self._fill_table(
             "#executions-table",
@@ -706,6 +711,7 @@ class KairosApp(App[None]):
                 )
                 for execution in detail.executions
             ],
+            keys=[execution.execution_id for execution in detail.executions],
         )
         try:
             inventory = self._client.get_inventory(assessment_id)
@@ -726,6 +732,9 @@ class KairosApp(App[None]):
             ]
             if inventory is not None
             else [],
+            keys=[route.observed_url for route in inventory.routes]
+            if inventory is not None
+            else [],
         )
         self._fill_table(
             "#parameters-table",
@@ -741,6 +750,9 @@ class KairosApp(App[None]):
                 )
                 for parameter in inventory.parameters
             ]
+            if inventory is not None
+            else [],
+            keys=[parameter.name for parameter in inventory.parameters]
             if inventory is not None
             else [],
         )
@@ -759,6 +771,7 @@ class KairosApp(App[None]):
             ]
             if inventory is not None
             else [],
+            keys=[form.action_url for form in inventory.forms] if inventory is not None else [],
         )
         self._fill_table(
             "#objects-table",
@@ -774,6 +787,7 @@ class KairosApp(App[None]):
             ]
             if inventory is not None
             else [],
+            keys=[item.object_value for item in inventory.objects] if inventory is not None else [],
         )
         evidence = self.query_one("#evidence-table", DataTable)
         evidence.clear(columns=True)
@@ -787,13 +801,18 @@ class KairosApp(App[None]):
             )
 
     def _fill_table(
-        self, selector: str, columns: Sequence[str], rows: Sequence[Sequence[object]]
+        self,
+        selector: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[object]],
+        keys: Sequence[str] | None = None,
     ) -> None:
         table = self.query_one(selector, DataTable)
         table.clear(columns=True)
         table.add_columns(*columns)
-        for row in rows:
-            table.add_row(*(str(value) for value in row))
+        for i, row in enumerate(rows):
+            key = keys[i] if keys else None
+            table.add_row(*(str(value) for value in row), key=key)
 
     def _refresh_events(self, assessment_id: str) -> None:
         try:
