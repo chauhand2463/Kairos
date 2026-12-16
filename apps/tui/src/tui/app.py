@@ -248,46 +248,48 @@ class KairosApp(App[None]):
                     yield Static("—\naudit chain", id="stat-audit", classes="stat")
                     yield Static("—\nengine", id="stat-engine", classes="stat")
                 yield Static("Assessments", classes="section-title")
-                yield DataTable(id="assessments-table", classes="status-table")
+                yield DataTable(id="assessments-table", classes="status-table", cursor_type="row")
                 yield Static(id="assessments-note", classes="footnote")
 
             with TabPane("2 · Detail", id="detail"), VerticalScroll(id="detail-scroll"):
                 yield Static(id="detail-banner", classes="banner")
                 yield Static("Scope", classes="section-title")
                 yield Static(id="scope-status", classes="footnote")
-                yield DataTable(id="scope-table", classes="status-table")
+                yield DataTable(id="scope-table", classes="status-table", cursor_type="row")
                 yield Static("Policy", classes="section-title")
                 yield Static(id="policy-status", classes="footnote")
-                yield DataTable(id="policy-history-table", classes="status-table")
+                yield DataTable(
+                    id="policy-history-table", classes="status-table", cursor_type="row"
+                )
                 yield Static("Authentication", classes="section-title")
-                yield DataTable(id="auth-table", classes="status-table")
+                yield DataTable(id="auth-table", classes="status-table", cursor_type="row")
                 yield Static("Tasks", classes="section-title")
-                yield DataTable(id="tasks-table", classes="status-table")
+                yield DataTable(id="tasks-table", classes="status-table", cursor_type="row")
                 yield Static("Executions", classes="section-title")
-                yield DataTable(id="executions-table", classes="status-table")
+                yield DataTable(id="executions-table", classes="status-table", cursor_type="row")
                 yield Static("Discovered routes", classes="section-title")
-                yield DataTable(id="routes-table", classes="status-table")
+                yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
                 yield Static("Parameters", classes="section-title")
-                yield DataTable(id="parameters-table", classes="status-table")
+                yield DataTable(id="parameters-table", classes="status-table", cursor_type="row")
                 yield Static("Forms", classes="section-title")
-                yield DataTable(id="forms-table", classes="status-table")
+                yield DataTable(id="forms-table", classes="status-table", cursor_type="row")
                 yield Static("Discovered objects", classes="section-title")
-                yield DataTable(id="objects-table", classes="status-table")
+                yield DataTable(id="objects-table", classes="status-table", cursor_type="row")
 
             with TabPane("3 · Events", id="events"), VerticalScroll(id="events-scroll"):
                 yield Static(id="events-banner", classes="banner")
-                yield DataTable(id="events-table", classes="status-table")
+                yield DataTable(id="events-table", classes="status-table", cursor_type="row")
 
             with TabPane("4 · Evidence", id="evidence"), Horizontal(id="evidence-body"):
                 with VerticalScroll(id="evidence-list", classes="panel"):
                     yield Static("Captured artifacts", classes="panel-title")
-                    yield DataTable(id="evidence-table")
+                    yield DataTable(id="evidence-table", cursor_type="row")
                 with VerticalScroll(id="evidence-detail", classes="panel"):
                     yield Static(id="evidence-preview", classes="panel-body")
 
             with TabPane("5 · Audit", id="audit"), VerticalScroll(id="audit-scroll"):
                 yield Static(id="audit-banner", classes="banner")
-                yield DataTable(id="audit-table", classes="status-table")
+                yield DataTable(id="audit-table", classes="status-table", cursor_type="row")
 
             with TabPane("6 · Create", id="create"), VerticalScroll(id="create-scroll"):
                 yield Static(id="create-banner", classes="banner")
@@ -438,8 +440,8 @@ class KairosApp(App[None]):
         parts.append(f"[bold #58a6ff]{escape(evidence_id)}[/]")
         integrity = "verified" if view.integrity_verified else "NOT VERIFIED"
         parts.append(f"[dim]{integrity}[/]")
-        parts.append(f"Type: {escape(view.type.value)}")
-        parts.append(f"Observed: {escape(view.observed_at.isoformat())}")
+        parts.append(f"Type: {escape(view.evidence.type.value)}")
+        parts.append(f"Observed: {escape(view.evidence.observed_at.isoformat())}")
         if view.redacted_request_preview:
             parts.append("\n[bold]Request:[/]" + "\n" + escape(view.redacted_request_preview))
         if view.redacted_response_preview:
@@ -452,24 +454,23 @@ class KairosApp(App[None]):
             return
         audit_id = str(event.row_key.value)
         try:
-            _ = self._client.verify_audit()
             events = self._client.list_audit()
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
-        selected: list[Any] = [e for e in events.items if e.event_id == audit_id]
-        if not selected:
+        audit_event = next((item for item in events.items if item.event_id == audit_id), None)
+        if audit_event is None:
             return
-        event = selected[0]
-        parts: list[str] = []
-        parts.append(f"[bold #58a6ff]{escape(event.event_id)}[/]")
-        parts.append(f"Type: {escape(event.event_type)}")
-        parts.append(f"Action: {escape(event.action)}")
-        parts.append(f"Decision: {escape(event.decision or '—')}")
-        parts.append(f"Actor: {escape(event.actor)}")
-        parts.append(f"Assessment: {escape(event.assessment_id or '—')}")
-        parts.append(f"Time: {escape(event.timestamp.isoformat())}")
-        parts.append(f"Payload: {escape(json.dumps(event.payload, sort_keys=True)[:200])}")
+        parts = [
+            f"Event: {audit_event.event_id}",
+            f"Type: {audit_event.event_type}",
+            f"Action: {audit_event.action}",
+            f"Decision: {audit_event.decision or '—'}",
+            f"Actor: {audit_event.actor}",
+            f"Assessment: {audit_event.assessment_id or '—'}",
+            f"Time: {audit_event.timestamp.isoformat()}",
+            f"Payload: {json.dumps(audit_event.payload, sort_keys=True)[:200]}",
+        ]
         self.notify("\n".join(parts), severity="information", markup=False)
 
     @on(Button.Pressed, "#create-submit")
@@ -810,8 +811,17 @@ class KairosApp(App[None]):
         table = self.query_one(selector, DataTable)
         table.clear(columns=True)
         table.add_columns(*columns)
-        for i, row in enumerate(rows):
-            key = keys[i] if keys else None
+        seen_keys: set[str] = set()
+        for idx, row in enumerate(rows):
+            raw_key = keys[idx] if keys is not None and idx < len(keys) else None
+            key: str | None = raw_key
+            if key is not None:
+                if key in seen_keys:
+                    suffix = idx
+                    while f"{raw_key}#{suffix}" in seen_keys:
+                        suffix += 1
+                    key = f"{raw_key}#{suffix}"
+                seen_keys.add(key)
             table.add_row(*(str(value) for value in row), key=key)
 
     def _refresh_events(self, assessment_id: str) -> None:
@@ -911,79 +921,54 @@ class KairosApp(App[None]):
             "#audit-table",
             ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
             rows or [("—", "no audit events", "—", "—", "—", "—")],
+            keys=[event.event_id for event in events.items] if events.items else None,
         )
+
+    def _notify_row_details(self, selector: str, row_key: Any, labels: Sequence[str]) -> None:
+        if row_key is None:
+            return
+        table = self.query_one(selector, DataTable)
+        try:
+            cells = table.get_row(row_key)
+        except Exception:
+            return
+        parts = [
+            f"{label}: {cells[idx] if idx < len(cells) and cells[idx] is not None else '—'}"
+            for idx, label in enumerate(labels)
+        ]
+        self.notify("\n".join(parts), severity="information", markup=False)
 
     @on(DataTable.RowSelected, "#routes-table")
     def _on_route_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key is None:
-            return
-        table = self.query_one("#routes-table", DataTable)
-        rows = list(table.rows)
-        row_idx = event.row_index
-        if 0 <= row_idx < len(rows):
-            row_data = rows[row_idx + 1]
-            method = row_data.cells[0].raw if row_data.cells[0].raw else ""
-            template = row_data.cells[1].raw if row_data.cells[1].raw else ""
-            observed = row_data.cells[2].raw if row_data.cells[2].raw else ""
-            evidence = row_data.cells[3].raw if row_data.cells[3].raw else ""
-            parts: list[str] = []
-            parts.append(f"[bold #58a6ff]Method:[/] {escape(method)}")
-            parts.append(f"[bold #58a6ff]Template:[/] {escape(template)}")
-            parts.append(f"[bold #58a6ff]Observed URL:[/] {escape(observed)}")
-            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(evidence)}")
-            self.notify("\n".join(parts), severity="information", markup=False)
+        self._notify_row_details(
+            "#routes-table",
+            event.row_key,
+            ("Method", "Template", "Observed URL", "Evidence Ref"),
+        )
 
     @on(DataTable.RowSelected, "#parameters-table")
     def _on_parameter_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key is None:
-            return
-        table = self.query_one("#parameters-table", DataTable)
-        rows = list(table.rows)
-        row_idx = event.row_index
-        if 0 <= row_idx < len(rows):
-            row_data = rows[row_idx + 1]
-            parts: list[str] = []
-            parts.append(f"[bold #58a6ff]Route:[/] {escape(row_data.cells[0].raw)}")
-            parts.append(f"[bold #58a6ff]Name:[/] {escape(row_data.cells[1].raw)}")
-            parts.append(f"[bold #58a6ff]Location:[/] {escape(row_data.cells[2].raw)}")
-            parts.append(f"[bold #58a6ff]Type:[/] {escape(row_data.cells[3].raw)}")
-            parts.append(f"[bold #58a6ff]Observed Type:[/] {escape(row_data.cells[4].raw)}")
-            parts.append(f"[bold #58a6ff]Source:[/] {escape(row_data.cells[5].raw)}")
-            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[6].raw)}")
-            self.notify("\n".join(parts), severity="information", markup=False)
+        self._notify_row_details(
+            "#parameters-table",
+            event.row_key,
+            ("Route", "Name", "Location", "Type", "Source", "Owning Profile"),
+        )
 
     @on(DataTable.RowSelected, "#forms-table")
     def _on_form_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key is None:
-            return
-        table = self.query_one("#forms-table", DataTable)
-        rows = list(table.rows)
-        row_idx = event.row_index
-        if 0 <= row_idx < len(rows):
-            row_data = rows[row_idx + 1]
-            parts: list[str] = []
-            parts.append(f"[bold #58a6ff]Method:[/] {escape(row_data.cells[0].raw)}")
-            parts.append(f"[bold #58a6ff]Action:[/] {escape(row_data.cells[1].raw)}")
-            parts.append(f"[bold #58a6ff]Field Names:[/] {escape(row_data.cells[2].raw)}")
-            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[3].raw)}")
-            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(row_data.cells[4].raw)}")
-            self.notify("\n".join(parts), severity="information", markup=False)
+        self._notify_row_details(
+            "#forms-table",
+            event.row_key,
+            ("Method", "Action", "Field Names", "Owning Profile", "Evidence Ref"),
+        )
 
     @on(DataTable.RowSelected, "#objects-table")
     def _on_object_selected(self, event: DataTable.RowSelected) -> None:
-        if event.row_key is None:
-            return
-        table = self.query_one("#objects-table", DataTable)
-        rows = list(table.rows)
-        row_idx = event.row_index
-        if 0 <= row_idx < len(rows):
-            row_data = rows[row_idx + 1]
-            parts: list[str] = []
-            parts.append(f"[bold #58a6ff]Type:[/] {escape(row_data.cells[0].raw)}")
-            parts.append(f"[bold #58a6ff]Value:[/] {escape(row_data.cells[1].raw)}")
-            parts.append(f"[bold #58a6ff]Owning Profile:[/] {escape(row_data.cells[2].raw)}")
-            parts.append(f"[bold #58a6ff]Evidence Ref:[/] {escape(row_data.cells[3].raw)}")
-            self.notify("\n".join(parts), severity="information", markup=False)
+        self._notify_row_details(
+            "#objects-table",
+            event.row_key,
+            ("Type", "Value", "Owning Profile", "Evidence Ref"),
+        )
 
 
 def build_client() -> KairosClient:

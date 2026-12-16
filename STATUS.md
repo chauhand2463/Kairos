@@ -65,7 +65,7 @@ follow-up (ADR 002).
 | Golden round-trip fixtures | 25 |
 | Database tables | 25 |
 | ADRs | 12 |
-| Unit tests | 310 passing |
+| Unit tests | 320 passing |
 | Integration tests | 18 passing against migrated local PostgreSQL |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
@@ -74,7 +74,7 @@ follow-up (ADR 002).
 
 ---
 
-## 2. Verification — final gate re-run on 2026-12-14
+## 2. Verification — final gate re-run on 2026-12-16
 
 Every command below was executed in `D:\kairos - Copy` against the working tree, not copied
 from CI. Docker-dependent checks were run with Docker Desktop up.
@@ -82,11 +82,11 @@ from CI. Docker-dependent checks were run with Docker Desktop up.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **179 files already formatted** |
-| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 88 source files** |
+| Format | `uv run ruff format --check .` | **185 files already formatted** |
+| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 92 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **310 passed** |
-| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **18 skipped** (no DB URL; requires PostgreSQL) |
+| Unit + property | `uv run pytest -q tests/unit` | **320 passed** |
+| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **18 passed** (against local PostgreSQL) |
 | TUI headless | `uv run kairos --check` | **Passed** (7 screens; re-run 2026-12-16) |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |

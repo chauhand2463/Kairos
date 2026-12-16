@@ -8,12 +8,29 @@ from typing import Any
 
 import httpx
 import pytest
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 from tui.app import ConfirmStartScreen, KairosApp, PolicyCheckScreen
 from tui.client import FakeKairosClient, HttpKairosClient, KairosClientError
 
-from contracts.api_models import CreateAssessmentRequest
-from contracts.enums import AssessmentState
+from contracts.api_models import (
+    AuditEventListResponse,
+    CreateAssessmentRequest,
+    EvidenceView,
+    InventoryForm,
+    InventoryObject,
+    InventoryParameter,
+    InventoryRoute,
+    InventorySnapshot,
+)
+from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.enums import AssessmentState, EvidenceType, ParameterLocation, ParameterType
+from contracts.evidence import (
+    Evidence,
+    EvidenceArtifacts,
+    EvidenceContext,
+    EvidenceIntegrity,
+    EvidenceTarget,
+)
 
 
 def _client(handler: Any) -> HttpKairosClient:
@@ -172,3 +189,160 @@ async def test_policy_check_modal_shows_deny_for_out_of_scope_target() -> None:
         status = str(app.query_one("#policy-status", Static).content)
         assert "DENY" in status
         assert "outside.example" in status
+
+
+@pytest.mark.asyncio
+async def test_tui_row_selection_and_duplicate_keys() -> None:
+    now = datetime.now(UTC)
+
+    class RichFakeClient(FakeKairosClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self._ev = Evidence(
+                evidence_id="evd_test0001",
+                assessment_id="asmt_fake0001",
+                task_id="tsk_test0001",
+                type=EvidenceType.HTTP_EXCHANGE,
+                target=EvidenceTarget(url="http://aegis-shop:8000/search", method="GET"),
+                context=EvidenceContext(auth_profile="anonymous"),
+                artifacts=EvidenceArtifacts(
+                    request_ref="object://raw/req1",
+                    response_ref="object://raw/resp1",
+                ),
+                integrity=EvidenceIntegrity(
+                    request_hash="a" * 64,
+                    response_hash="b" * 64,
+                ),
+                observed_at=now,
+            )
+            self._aud = AuditEvent(
+                event_id="aud_test0001",
+                assessment_id="asmt_fake0001",
+                event_type="ASSESSMENT_CREATED",
+                actor="tester",
+                action="create",
+                decision="ALLOW",
+                payload={"note": "created"},
+                timestamp=now,
+                prev_hash=GENESIS_HASH,
+                hash="c" * 64,
+            )
+
+        def get_assessment(self, assessment_id: str) -> Any:
+            detail = super().get_assessment(assessment_id)
+            return detail.model_copy(update={"evidence": [self._ev]})
+
+        def get_inventory(self, assessment_id: str) -> InventorySnapshot:
+            self._require(assessment_id)
+            return InventorySnapshot(
+                assessment_id=assessment_id,
+                routes=[
+                    InventoryRoute(
+                        method="GET",
+                        path_template="/search",
+                        observed_url="http://aegis-shop:8000/search",
+                        evidence_ref="evd_test0001",
+                        first_seen_at=now,
+                    ),
+                    InventoryRoute(
+                        method="POST",
+                        path_template="/search",
+                        observed_url="http://aegis-shop:8000/search",
+                        evidence_ref="evd_test0001",
+                        first_seen_at=now,
+                    ),
+                ],
+                parameters=[
+                    InventoryParameter(
+                        route_method="GET",
+                        route_path_template="/search",
+                        name="q",
+                        location=ParameterLocation.QUERY,
+                        observed_type=ParameterType.STRING,
+                        source="form",
+                        owning_profile="anonymous",
+                        evidence_ref="evd_test0001",
+                        first_seen_at=now,
+                    ),
+                    InventoryParameter(
+                        route_method="POST",
+                        route_path_template="/search",
+                        name="q",
+                        location=ParameterLocation.BODY,
+                        observed_type=ParameterType.STRING,
+                        source="form",
+                        owning_profile="anonymous",
+                        evidence_ref="evd_test0001",
+                        first_seen_at=now,
+                    ),
+                ],
+                forms=[
+                    InventoryForm(
+                        method="GET",
+                        action_url="http://aegis-shop:8000/search",
+                        path_template="/search",
+                        field_names=["q"],
+                        owning_profile="anonymous",
+                        evidence_ref="evd_test0001",
+                        first_seen_at=now,
+                    )
+                ],
+                objects=[
+                    InventoryObject(
+                        object_type="order",
+                        object_value="1001",
+                        owning_profile="anonymous",
+                        evidence_ref="evd_test0001",
+                        created_at=now,
+                    )
+                ],
+            )
+
+        def get_evidence(self, evidence_id: str) -> EvidenceView:
+            assert evidence_id == "evd_test0001"
+            return EvidenceView(
+                evidence=self._ev,
+                redacted_request_preview="GET /search HTTP/1.1",
+                redacted_response_preview="HTTP/1.1 200 OK",
+                integrity_verified=True,
+            )
+
+        def list_audit(self) -> AuditEventListResponse:
+            return AuditEventListResponse(items=[self._aud], total=1, chain_valid=True)
+
+    client = RichFakeClient()
+    client.create(
+        CreateAssessmentRequest(
+            name="Inspection test",
+            target_origins=["http://aegis-shop:8000"],
+            allowed_paths=["/"],
+            approved_by="security-owner",
+            expires_at=now + timedelta(hours=1),
+        )
+    )
+    app = KairosApp(client=client)
+    async with app.run_test(size=(140, 42), notifications=True) as pilot:
+        await pilot.pause()
+        for selector in (
+            "#routes-table",
+            "#parameters-table",
+            "#forms-table",
+            "#objects-table",
+            "#evidence-table",
+            "#audit-table",
+        ):
+            table = app.query_one(selector, DataTable)
+            assert table.row_count >= 1
+            table.focus()
+            await pilot.press("enter")
+            await pilot.pause()
+
+        preview = str(app.query_one("#evidence-preview", Static).content)
+        assert "HTTP_EXCHANGE" in preview
+        assert "GET /search HTTP/1.1" in preview
+        messages = [item.message for item in app._notifications]
+        assert any("Observed URL: http://aegis-shop:8000/search" in msg for msg in messages)
+        assert any("Owning Profile: anonymous" in msg for msg in messages)
+        assert any("Field Names: q" in msg for msg in messages)
+        assert any("Event: aud_test0001" in msg for msg in messages)
+        assert all("[bold" not in msg for msg in messages)
