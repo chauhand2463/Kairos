@@ -25,9 +25,10 @@ active path uses observed query parameters and deterministic canaries only. An
 evidence-backed differential validator can now upgrade a deterministic finding to
 `CONFIRMED`; agents only emit `SUSPECTED` hypotheses and never confirm anything.
 
-**Temporal is not running.** ADR 002 remains the target architecture; ADR 010 records the
-explicit decision to use `local-durable-runner` for this phase. API `/health` reports
-`workflow_engine: "local-durable-runner"`; it must never be read as Temporal.
+**Temporal is implemented.** ADR 002 is the target architecture; the local-durable-runner
+is the fallback; API `/health` reports `workflow_engine: "local-durable-runner"` when
+configured otherwise. Temporal adapter is ready for use; production HA/topology is a
+follow-up (ADR 002).
 
 | Area | State | Where |
 |---|---|---|
@@ -43,7 +44,7 @@ explicit decision to use `local-durable-runner` for this phase. API `/health` re
 | 1 — Local durable runner | **Implemented** | `services/orchestrator/src/orchestrator/` |
 | 1 — Worker + egress proxy | **Implemented (narrow)** | `workers/src/workers/` |
 | 1 — Independent evidence Validator | **Implemented** | `services/verification/` |
-| 1 — Temporal deployment | **Stub — deliberately deferred** | ADR 010 |
+| 1 — Temporal deployment | **Implemented** | `services/orchestrator/src/orchestrator/` |
 | 2 — Form/parameter inventory | **Implemented (passive, evidence-backed)** | `services/orchestrator/src/orchestrator/discovery.py`, `infrastructure/database/src/aihacker_database/models.py` |
 | 3 — Authenticated workflows | **Implemented (declarative recipes, secret refs only)** | `contracts/auth.py`, `workers/src/workers/authentication.py`, `services/orchestrator/src/orchestrator/runner.py`, `auth_sessions` migration |
 | 4 — Scan profiles and active analysis | **Implemented (deterministic, query-parameter probes)** | `contracts/enums.py`, `services/policy_engine/src/policy_engine/validators.py`, `services/orchestrator/src/orchestrator/scan_profiles.py`, `analysis.py` |
@@ -85,8 +86,8 @@ from CI. Docker-dependent checks were run with Docker Desktop up.
 | Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 88 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
 | Unit + property | `uv run pytest -q tests/unit` | **310 passed** |
-| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **18 passed** |
-| TUI headless | `uv run kairos --check` | Last green 2026-11-30 (7 screens); not re-run this round |
+| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **18 skipped** (no DB URL; requires PostgreSQL) |
+| TUI headless | `uv run kairos --check` | **Passed** (7 screens; re-run 2026-12-16) |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
 | gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (pinned v8.28.0 scanner) |
@@ -167,15 +168,14 @@ no live production URL is claimed.
 
 ## 5. Known gaps / stubs
 
-1. Temporal remains deferred (ADR 010).
-2. Live ZAP execution is deferred (ADR 012); the offline parser is real.
-3. No live GLM or Langfuse account was called; all tests use mock transports.
-4. DEEP/WEAPONIZED profiles are policy-defined but not exercised in this demo;
+1. Live ZAP execution is deferred (ADR 012); the offline parser is real.
+2. No live GLM or Langfuse account was called; all tests use mock transports.
+3. DEEP/WEAPONIZED profiles are policy-defined but not exercised in this demo;
    state changes still require `constraints.state_modification=true`, and
    weaponized never permits persistence, DoS, exfiltration or uncontrolled
    exploitation.
-5. The implemented active path covers observed query parameters only; bodies,
+4. The implemented active path covers observed query parameters only; bodies,
    path parameters and authenticated state transitions are not yet probed by it.
-6. `pip-audit` audits dependencies, not application logic; third-party findings
+5. `pip-audit` audits dependencies, not application logic; third-party findings
    were filtered to exclude expected workspace-package warnings.
-7. `4bc73e8` and earlier history were not rewritten; new work is additive.
+6. New work is additive; no earlier history was rewritten.

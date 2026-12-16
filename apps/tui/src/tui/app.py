@@ -8,13 +8,15 @@ import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
+from urllib.parse import urlsplit
 
 from rich.markup import escape
 from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Center, Horizontal, Middle, Vertical, VerticalScroll
+from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
     Checkbox,
@@ -56,7 +58,7 @@ No lab target is contacted from this process.
 |---|---|
 | `1` … `7` | Jump to a screen |
 | `r` | Refresh from the API |
-| `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment |
+| `s` / `p` / `u` / `c` | Start (typed hostname confirmation) / pause / resume / cancel selected assessment |
 | `k` | Run a passive policy check for the selected assessment |
 | `q` | Quit |
 
@@ -79,6 +81,120 @@ def _state_text(value: str) -> Text:
     if value:
         return Text(value, style="bold #d29922")
     return Text("—", style="#8b949e")
+
+
+def _expected_hostname(origins: Sequence[str]) -> str:
+    """Pick the first explicit in-scope hostname the operator must type."""
+
+    for origin in origins:
+        if "*" in origin:
+            continue
+        host = urlsplit(origin).hostname
+        if host:
+            return host
+    return ""
+
+
+class ConfirmStartScreen(ModalScreen[bool]):
+    """Typed hostname confirmation before an assessment is started."""
+
+    def __init__(self, assessment_name: str, origins: Sequence[str]) -> None:
+        super().__init__()
+        self._assessment_name = assessment_name
+        self._origins = list(origins)
+        self._expected = _expected_hostname(self._origins)
+
+    def compose(self) -> ComposeResult:
+        origins = ", ".join(self._origins) or "(no origins)"
+        with Middle(), Vertical(id="confirm-start-dialog", classes="modal-dialog"):
+            yield Static("[bold #f85149]Confirm start target[/]", classes="modal-title")
+            yield Static(
+                "Type the exact authorized hostname before starting this assessment. "
+                "The TUI never contacts a target directly.",
+                classes="modal-copy",
+            )
+            yield Static(
+                f"[#8b949e]Assessment:[/] [bold]{_markup(self._assessment_name)}[/]\n"
+                f"[#8b949e]Authorized origins:[/] {_markup(origins)}",
+                classes="modal-copy",
+            )
+            yield Label("Authorized hostname", classes="field-label")
+            yield Input(id="confirm-hostname", placeholder=self._expected)
+            yield Static(
+                f"[#8b949e]Expected hostname:[/] [bold]{_markup(self._expected)}[/]",
+                classes="footnote",
+                id="confirm-hostname-note",
+            )
+            with Center(classes="modal-actions"):
+                yield Button("Cancel", id="confirm-cancel")
+                yield Button("Start assessment", id="confirm-start", variant="error")
+
+    @on(Button.Pressed, "#confirm-cancel")
+    def _cancel(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#confirm-start")
+    def _confirm(self) -> None:
+        typed = self.query_one("#confirm-hostname", Input).value.strip().lower()
+        expected = self._expected.lower()
+        if expected and typed == expected:
+            self.dismiss(True)
+            return
+        self.notify(
+            f"Type the exact authorized hostname ({self._expected or 'unavailable'}) to start.",
+            severity="error",
+            markup=False,
+        )
+
+    @on(Input.Submitted, "#confirm-hostname")
+    def _submitted(self) -> None:
+        self._confirm()
+
+
+class PolicyCheckScreen(ModalScreen[ProbeActionRequest | None]):
+    """Dry-run policy check; the operator may propose an out-of-scope target."""
+
+    def __init__(self, origin: str, path: str) -> None:
+        super().__init__()
+        self._origin = origin
+        self._path = path
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Vertical(id="policy-check-dialog", classes="modal-dialog"):
+            yield Static("[bold #58a6ff]Policy check (no network)[/]", classes="modal-title")
+            yield Static(
+                "Evaluate a proposed action against the recorded engagement rules. "
+                "The API records the decision in the audit log; nothing is executed.",
+                classes="modal-copy",
+            )
+            yield Label("Origin", classes="field-label")
+            yield Input(
+                id="policy-origin", value=self._origin, placeholder="https://target.example:443"
+            )
+            yield Label("Path", classes="field-label")
+            yield Input(id="policy-path", value=self._path, placeholder="/")
+            with Center(classes="modal-actions"):
+                yield Button("Cancel", id="policy-cancel")
+                yield Button("Evaluate", id="policy-submit", variant="primary")
+
+    @on(Button.Pressed, "#policy-cancel")
+    def _cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#policy-submit")
+    def _submit(self) -> None:
+        origin = self.query_one("#policy-origin", Input).value.strip()
+        path = self.query_one("#policy-path", Input).value.strip() or "/"
+        try:
+            request = ProbeActionRequest(origin=origin, path=path)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self.dismiss(request)
+
+    @on(Input.Submitted)
+    def _submitted(self) -> None:
+        self._submit()
 
 
 class KairosApp(App[None]):
@@ -112,6 +228,7 @@ class KairosApp(App[None]):
         self._owns_client = client is None
         self._selected_id: str | None = None
         self._last_seq = 0
+        self._policy_rows: dict[str, list[tuple[str, str, str, str]]] = {}
         self._event_task: asyncio.Task[None] | None = None
         self._available = False
 
@@ -136,7 +253,11 @@ class KairosApp(App[None]):
             with TabPane("2 · Detail", id="detail"), VerticalScroll(id="detail-scroll"):
                 yield Static(id="detail-banner", classes="banner")
                 yield Static("Scope", classes="section-title")
+                yield Static(id="scope-status", classes="footnote")
                 yield DataTable(id="scope-table", classes="status-table")
+                yield Static("Policy", classes="section-title")
+                yield Static(id="policy-status", classes="footnote")
+                yield DataTable(id="policy-history-table", classes="status-table")
                 yield Static("Authentication", classes="section-title")
                 yield DataTable(id="auth-table", classes="status-table")
                 yield Static("Tasks", classes="section-title")
@@ -212,7 +333,31 @@ class KairosApp(App[None]):
         )
 
     def action_start(self) -> None:
-        self._mutate(self._client.start, "started")
+        assessment_id = self._selected_id
+        if assessment_id is None:
+            self.notify("Select an assessment first", severity="warning")
+            return
+        try:
+            detail = self._client.get_assessment(assessment_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        if not _expected_hostname(detail.rules.target.origins):
+            self.notify(
+                "An explicit authorized hostname is required before starting.",
+                severity="error",
+                markup=False,
+            )
+            return
+
+        def _after_confirm(confirmed: bool | None) -> None:
+            if confirmed:
+                self._mutate(self._client.start, "started")
+
+        self.push_screen(
+            ConfirmStartScreen(detail.assessment.name, detail.rules.target.origins),
+            _after_confirm,
+        )
 
     def action_pause(self) -> None:
         self._mutate(self._client.pause, "paused")
@@ -230,24 +375,45 @@ class KairosApp(App[None]):
             return
         try:
             detail = self._client.get_assessment(assessment_id)
-            origin = next(
-                (value for value in detail.rules.target.origins if "*" not in value), None
-            )
-            if origin is None:
-                raise KairosClientError("no explicit origin is available for a policy check")
-            path = detail.rules.target.allowed_paths[0]
-            response = self._client.policy_check(
-                assessment_id,
-                ProbeActionRequest(origin=origin, path=path),
-            )
-        except (KairosClientError, ValueError) as exc:
+        except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
-        self.notify(
-            f"Policy decision: {response.decision.decision.value}",
-            severity="warning" if response.decision.decision.value != "ALLOW" else "information",
-        )
-        self._refresh_events(assessment_id)
+        origin = next((value for value in detail.rules.target.origins if "*" not in value), "")
+        path = detail.rules.target.allowed_paths[0] if detail.rules.target.allowed_paths else "/"
+
+        def _after_request(request: ProbeActionRequest | None) -> None:
+            if request is None:
+                return
+            try:
+                response = self._client.policy_check(assessment_id, request)
+            except KairosClientError as exc:
+                self.notify(str(exc), severity="error", markup=False)
+                return
+            decision = response.decision
+            value = decision.decision.value
+            color = "#3fb950" if value == "ALLOW" else "#f85149"
+            reasons = ", ".join(decision.reasons)
+            self._policy_rows.setdefault(assessment_id, []).append(
+                (f"{request.origin}{request.path}", value, reasons, decision.policy_version)
+            )
+            self.query_one("#policy-status", Static).update(
+                f"[#8b949e]Last check:[/] [bold]{_markup(request.origin)}{_markup(request.path)}[/] "
+                f"→ [bold {color}]{_markup(value)}[/] · {_markup(reasons)}"
+            )
+            self._fill_table(
+                "#policy-history-table",
+                ("Proposed target", "Decision", "Reasons", "Policy version"),
+                self._policy_rows.get(assessment_id, []),
+            )
+            self.notify(
+                f"Policy decision: {value}",
+                severity="warning" if value != "ALLOW" else "information",
+                markup=False,
+            )
+            self._refresh_events(assessment_id)
+            self._refresh_audit()
+
+        self.push_screen(PolicyCheckScreen(origin, path), _after_request)
 
     @on(DataTable.RowSelected, "#assessments-table")
     def _on_assessment_selected(self, event: DataTable.RowSelected) -> None:
@@ -397,7 +563,12 @@ class KairosApp(App[None]):
         )
 
     def _select_assessment(self, assessment_id: str) -> None:
+        changed = self._selected_id != assessment_id
         self._selected_id = assessment_id
+        if changed:
+            self._last_seq = 0
+            events = self.query_one("#events-table", DataTable)
+            events.clear(columns=True)
         self._load_detail(assessment_id)
         self._refresh_events(assessment_id)
 
@@ -408,12 +579,23 @@ class KairosApp(App[None]):
             self.notify(str(exc), severity="error", markup=False)
             return
         banner = self.query_one("#detail-banner", Static)
+        reason = detail.assessment.terminal_reason
+        reason_line = f"\n[bold #f85149]Reason:[/] [#f85149]{escape(reason)}[/]" if reason else ""
+        preflight_line = ""
+        if detail.preflight is not None:
+            preflight_passed = detail.preflight.passed
+            color = "#3fb950" if preflight_passed else "#f85149"
+            status = "passed" if preflight_passed else "FAILED"
+            failing = [check.detail for check in detail.preflight.checks if not check.passed]
+            tail = f" - {escape('; '.join(failing))}" if failing else ""
+            preflight_line = f"\n[#8b949e]preflight:[/] [bold {color}]{status}[/]{tail}"
         banner.update(
             f"[bold #58a6ff]{escape(detail.assessment.name)}[/]  "
             f"{_state_text(detail.assessment.state.value)}\n"
             f"[#8b949e]{escape(assessment_id)} · {escape(detail.assessment.engagement_id)} · "
             f"paused={'yes' if detail.paused else 'no'} · "
             f"requests={detail.requests_used}[/]"
+            f"{reason_line}{preflight_line}"
         )
         self._fill_table(
             "#scope-table",
@@ -427,6 +609,31 @@ class KairosApp(App[None]):
                 )
                 for entry in detail.scope_entries
             ],
+        )
+        excluded_count = sum(1 for entry in detail.scope_entries if entry.excluded)
+        explicit_origins = [origin for origin in detail.rules.target.origins if "*" not in origin]
+        self.query_one("#scope-status", Static).update(
+            f"[#8b949e]{len(detail.scope_entries)} scope entries · "
+            f"{excluded_count} exclusion(s) · "
+            f"{len(explicit_origins)} explicit origin(s) · "
+            f"authorization expires {escape(detail.rules.authorization.expires_at.isoformat())}[/]"
+        )
+        policy_rows = self._policy_rows.get(assessment_id, [])
+        if policy_rows:
+            last_target, last_value, last_reasons, _ = policy_rows[-1]
+            color = "#3fb950" if last_value == "ALLOW" else "#f85149"
+            self.query_one("#policy-status", Static).update(
+                f"[#8b949e]Last check:[/] [bold]{escape(last_target)}[/] "
+                f"→ [bold {color}]{escape(last_value)}[/] · {escape(last_reasons)}"
+            )
+        else:
+            self.query_one("#policy-status", Static).update(
+                "[#8b949e]No policy check in this session. Press k to evaluate a proposed target.[/]"
+            )
+        self._fill_table(
+            "#policy-history-table",
+            ("Proposed target", "Decision", "Reasons", "Policy version"),
+            policy_rows,
         )
         sessions = {session.profile_id: session for session in detail.auth_sessions}
         auth_rows = []
@@ -623,9 +830,15 @@ class KairosApp(App[None]):
     def _refresh_audit(self) -> None:
         try:
             result = self._client.verify_audit()
+            events = self._client.list_audit()
         except KairosClientError as exc:
             self.query_one("#audit-banner", Static).update(
                 f"[bold #f85149]AUDIT UNAVAILABLE[/]\n[#8b949e]{escape(str(exc))}[/]"
+            )
+            self._fill_table(
+                "#audit-table",
+                ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
+                [],
             )
             return
         self.query_one("#audit-banner", Static).update(
@@ -633,7 +846,22 @@ class KairosApp(App[None]):
             f"{'valid' if result.valid else 'INVALID'} · "
             f"{result.verified_events}/{result.total_events} events[/]"
         )
-        self._fill_table("#audit-table", ("Check", "Result"), [("chain", str(result.valid))])
+        rows = [
+            (
+                event.event_type,
+                event.action,
+                event.decision or "—",
+                event.actor,
+                event.assessment_id or "—",
+                event.timestamp.isoformat(),
+            )
+            for event in events.items
+        ]
+        self._fill_table(
+            "#audit-table",
+            ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
+            rows or [("—", "no audit events", "—", "—", "—", "—")],
+        )
 
 
 def build_client() -> KairosClient:

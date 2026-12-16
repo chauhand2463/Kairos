@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -60,7 +61,9 @@ from contracts.enums import (
     ParameterLocation,
     ParameterType,
 )
-from contracts.interfaces import ObjectStore
+from contracts.interfaces import ObjectStore, WorkflowEngine
+
+logger = logging.getLogger(__name__)
 
 Clock = Callable[[], datetime]
 
@@ -82,11 +85,13 @@ class AssessmentService:
         object_store: ObjectStore,
         *,
         clock: Clock | None = None,
+        workflow_engine: WorkflowEngine | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._secrets = secret_store
         self._objects = object_store
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._workflow_engine = workflow_engine
 
     # ------------------------------------------------------------------ reads
     def list_assessments(self, *, limit: int = 50, offset: int = 0) -> AssessmentListResponse:
@@ -387,6 +392,7 @@ class AssessmentService:
 
     def start(self, assessment_id: str) -> AssessmentDetail:
         now = self._clock()
+        started = False
         with self._uow_factory() as unit:
             row = self._require(unit, assessment_id)
             if row.assessment.state is not AssessmentState.CREATED:
@@ -418,22 +424,29 @@ class AssessmentService:
                     "start_assessment",
                     {"reason": reason},
                 )
-                return self._detail(unit, assessment_id)
-            unit.assessments.transition(
-                assessment_id,
-                expected=[AssessmentState.CREATED],
-                new_state=AssessmentState.PREFLIGHT,
-                started_at=now,
+                detail = self._detail(unit, assessment_id)
+            else:
+                unit.assessments.transition(
+                    assessment_id,
+                    expected=[AssessmentState.CREATED],
+                    new_state=AssessmentState.PREFLIGHT,
+                    started_at=now,
+                )
+                self._record(
+                    unit,
+                    assessment_id,
+                    now,
+                    "ASSESSMENT_STATE_CHANGED",
+                    "start_assessment",
+                    {"from": "CREATED", "to": "PREFLIGHT"},
+                )
+                detail = self._detail(unit, assessment_id)
+                started = True
+        if started:
+            self._notify_workflow(
+                assessment_id, "start", lambda engine: engine.start_assessment(assessment_id)
             )
-            self._record(
-                unit,
-                assessment_id,
-                now,
-                "ASSESSMENT_STATE_CHANGED",
-                "start_assessment",
-                {"from": "CREATED", "to": "PREFLIGHT"},
-            )
-            return self._detail(unit, assessment_id)
+        return detail
 
     def pause(self, assessment_id: str, request: LifecycleRequest) -> AssessmentDetail:
         now = self._clock()
@@ -450,7 +463,11 @@ class AssessmentService:
                 "pause_assessment",
                 {"reason": request.reason or "operator pause"},
             )
-            return self._detail(unit, assessment_id)
+            detail = self._detail(unit, assessment_id)
+        self._notify_workflow(
+            assessment_id, "pause", lambda engine: engine.signal_pause(assessment_id)
+        )
+        return detail
 
     def resume(self, assessment_id: str, request: LifecycleRequest) -> AssessmentDetail:
         now = self._clock()
@@ -467,7 +484,11 @@ class AssessmentService:
                 "resume_assessment",
                 {"reason": request.reason or "operator resume"},
             )
-            return self._detail(unit, assessment_id)
+            detail = self._detail(unit, assessment_id)
+        self._notify_workflow(
+            assessment_id, "resume", lambda engine: engine.signal_resume(assessment_id)
+        )
+        return detail
 
     def cancel(self, assessment_id: str, request: CancelAssessmentRequest) -> AssessmentDetail:
         now = self._clock()
@@ -493,7 +514,13 @@ class AssessmentService:
                 "cancel_assessment",
                 {"reason": request.reason, "from": row.assessment.state.value},
             )
-            return self._detail(unit, assessment_id)
+            detail = self._detail(unit, assessment_id)
+        self._notify_workflow(
+            assessment_id,
+            "cancel",
+            lambda engine: engine.signal_cancel(assessment_id, request.reason),
+        )
+        return detail
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
         now = self._clock()
@@ -548,6 +575,30 @@ class AssessmentService:
             return ProbeResponse(intent=intent, decision=decision)
 
     # ---------------------------------------------------------------- helpers
+    def _notify_workflow(
+        self,
+        assessment_id: str,
+        label: str,
+        action: Callable[[WorkflowEngine], None],
+    ) -> None:
+        """Deliver a best-effort workflow signal after the state commit.
+
+        The PostgreSQL record is durable; a failed signal is logged (without
+        payloads or secrets) and the Temporal reconciler starts/replays later.
+        """
+
+        if self._workflow_engine is None:
+            return
+        try:
+            action(self._workflow_engine)
+        except Exception:
+            logger.warning(
+                "workflow signal %s failed for %s; durable state remains authoritative",
+                label,
+                assessment_id,
+                exc_info=True,
+            )
+
     def _require(self, unit: Any, assessment_id: str) -> Any:
         row = unit.assessments.get_for_update(assessment_id)
         if row is None:

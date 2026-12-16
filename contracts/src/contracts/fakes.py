@@ -162,3 +162,33 @@ class FakeParser:
             structure={},
             injection_score=0.0,
         )
+
+
+class FakeWorkflowEngine:
+    """In-memory WorkflowEngine fake recording lifecycle signals."""
+
+    def __init__(self) -> None:
+        self.started: list[str] = []
+        self.pauses: list[str] = []
+        self.resumes: list[str] = []
+        self.cancellations: list[tuple[str, str]] = []
+        self.closed = False
+
+    @property
+    def engine_name(self) -> str:
+        return "fake-workflow-engine"
+
+    def start_assessment(self, assessment_id: str) -> None:
+        self.started.append(assessment_id)
+
+    def signal_pause(self, assessment_id: str) -> None:
+        self.pauses.append(assessment_id)
+
+    def signal_resume(self, assessment_id: str) -> None:
+        self.resumes.append(assessment_id)
+
+    def signal_cancel(self, assessment_id: str, reason: str) -> None:
+        self.cancellations.append((assessment_id, reason))
+
+    def close(self) -> None:
+        self.closed = True

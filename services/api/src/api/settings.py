@@ -30,6 +30,17 @@ class Settings:
     rate_limit_burst: int = 120
     max_request_bytes: int = 1_048_576
     trust_forwarded_for: bool = False
+    temporal_address: str | None = None
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "kairos-assessments"
+    temporal_poll_seconds: float = 1.0
+    temporal_timeout_seconds: float = 5.0
+
+    def __post_init__(self) -> None:
+        if self.workflow_engine not in {"local-durable-runner", "temporal"}:
+            raise ValueError("workflow_engine must be 'local-durable-runner' or 'temporal'")
+        if self.workflow_engine == "temporal" and not self.temporal_address:
+            raise ValueError("temporal_address is required when workflow_engine is 'temporal'")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -65,6 +76,11 @@ class Settings:
             max_request_bytes=int(os.environ.get("KAIROS_API_MAX_REQUEST_BYTES", "1048576")),
             trust_forwarded_for=os.environ.get("KAIROS_API_TRUST_FORWARDED_FOR", "false").lower()
             in {"1", "true", "yes"},
+            temporal_address=os.environ.get("KAIROS_TEMPORAL_ADDRESS") or None,
+            temporal_namespace=os.environ.get("KAIROS_TEMPORAL_NAMESPACE", "default"),
+            temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),
+            temporal_poll_seconds=float(os.environ.get("KAIROS_TEMPORAL_POLL_SECONDS", "1")),
+            temporal_timeout_seconds=float(os.environ.get("KAIROS_TEMPORAL_TIMEOUT_SECONDS", "5")),
         )
 
     def __repr__(self) -> str:

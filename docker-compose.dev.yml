@@ -60,6 +60,46 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Temporal dev server (ADR 002 / ADR 013). auto-setup creates its own
+  # temporal and temporal_visibility databases in the platform postgres.
+  # The UI is published on loopback only.
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: aihacker
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:-aihacker_dev_only}
+      POSTGRES_SEEDS: postgres
+    ports:
+      - "127.0.0.1:7233:7233"
+    networks:
+      - control-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "tctl", "--address", "temporal:7233", "cluster", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:8233
+    ports:
+      - "127.0.0.1:8233:8233"
+    networks:
+      - control-net
+    depends_on:
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
   minio:
     # MinIO deleted minio/minio from Docker Hub in September 2026 and quay.io now
     # rejects anonymous pulls (401), so this is pgsty/silo: a maintained fork of
@@ -114,6 +154,10 @@ services:
       # /health reports egress_proxy_ok; the proxy health route is open on control-net.
       KAIROS_WORKER_URL: http://egress-proxy:8118
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
+      KAIROS_WORKFLOW_ENGINE: temporal
+      KAIROS_TEMPORAL_ADDRESS: temporal:7233
+      KAIROS_TEMPORAL_NAMESPACE: default
+      KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
       # Shares one vault with the worker: the API seeds credential values from
       # drafts, the worker resolves them locally. Both are secret:// refs outside.
       KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
@@ -131,6 +175,8 @@ services:
       postgres:
         condition: service_healthy
       egress-proxy:
+        condition: service_healthy
+      temporal:
         condition: service_healthy
     healthcheck:
       test:
@@ -153,7 +199,7 @@ services:
     entrypoint: []
     working_dir: /app
     command:
-      - kairos-runner
+      - kairos-workflow-worker
     environment:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_URL: http://worker:8120
@@ -162,6 +208,10 @@ services:
       # validate differential test/control pairs. It must see the same object
       # volume the API and worker write.
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
+      KAIROS_TEMPORAL_ADDRESS: temporal:7233
+      KAIROS_TEMPORAL_NAMESPACE: default
+      KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
+      KAIROS_RUNNER_RECONCILE_SECONDS: "2"
     volumes:
       - .:/app
       - kairos_objects:/app/.kairos/objects
@@ -172,6 +222,8 @@ services:
       postgres:
         condition: service_healthy
       worker:
+        condition: service_healthy
+      temporal:
         condition: service_healthy
     restart: unless-stopped
 

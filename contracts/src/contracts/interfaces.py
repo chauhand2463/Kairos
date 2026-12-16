@@ -117,3 +117,27 @@ class Parser(Protocol):
     def parser_id(self) -> str: ...
 
     def parse(self, document: RawDocument) -> ParsedDocument: ...
+
+
+@runtime_checkable
+class WorkflowEngine(Protocol):
+    """Durable lifecycle engine adapter (ADR 002 / ADR 010).
+
+    The database remains the domain record. Implementations start one
+    workflow per assessment and deliver cooperative pause/resume/cancel
+    signals. Methods are synchronous because the Application API endpoints
+    are synchronous; transport failures must not roll back committed state.
+    """
+
+    @property
+    def engine_name(self) -> str: ...
+
+    def start_assessment(self, assessment_id: str) -> None: ...
+
+    def signal_pause(self, assessment_id: str) -> None: ...
+
+    def signal_resume(self, assessment_id: str) -> None: ...
+
+    def signal_cancel(self, assessment_id: str, reason: str) -> None: ...
+
+    def close(self) -> None: ...

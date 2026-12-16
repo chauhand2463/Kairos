@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 kairos-runner = "orchestrator.cli:main"
+kairos-workflow-worker = "orchestrator.temporal_worker:main"
 
 [build-system]
 requires = ["hatchling"]

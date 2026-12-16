@@ -27,6 +27,7 @@ from contracts.enums import (
     RiskLevel,
     TaskStatus,
 )
+from contracts.fakes import FakeWorkflowEngine
 from contracts.finding import Hypothesis
 from contracts.task import Task
 from tests.fixtures.samples import sample_task
@@ -67,12 +68,14 @@ def api_client(
     factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
     secrets = EncryptedLocalSecretStore(settings.vault_path, settings.vault_key_path)
     objects = LocalContentObjectStore(settings.object_root)
-    service = AssessmentService(factory, secrets, objects)
+    workflow_engine = FakeWorkflowEngine()
+    service = AssessmentService(factory, secrets, objects, workflow_engine=workflow_engine)
     hub = _FakeEventHub()
     app = create_app(settings)
     app.state.uow_factory = factory
     app.state.assessment_service = service
     app.state.event_hub = hub
+    app.state.workflow_engine = workflow_engine
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_uow_factory] = lambda: factory
     app.dependency_overrides[get_assessment_service] = lambda: service
@@ -181,6 +184,7 @@ def test_lifecycle_start_pause_resume_cancel(
     api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
 ) -> None:
     client, _, _ = api_client
+    engine = client.app.state.workflow_engine  # type: ignore[attr-defined]
     assessment_id = _create(client, auth)
 
     started = client.post(f"/assessments/{assessment_id}/start", headers=auth)
@@ -200,6 +204,11 @@ def test_lifecycle_start_pause_resume_cancel(
     )
     assert cancelled.json()["assessment"]["state"] == "CANCELLED"
     assert cancelled.json()["assessment"]["terminal_reason"] == "operator stopped"
+
+    assert engine.started == [assessment_id]
+    assert engine.pauses == [assessment_id]
+    assert engine.resumes == [assessment_id]
+    assert engine.cancellations == [(assessment_id, "operator stopped")]
 
     verify = client.post("/audit/verify", headers=auth)
     assert verify.json()["valid"] is True

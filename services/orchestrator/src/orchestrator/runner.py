@@ -85,6 +85,9 @@ class RunnerError(RuntimeError):
     """Raised when the runner cannot make safe progress."""
 
 
+PAUSED_SENTINEL = "PAUSED"
+
+
 def deterministic_id(prefix: str, *parts: object) -> str:
     digest = sha256_hex(canonical_json_bytes(list(parts)))[:20]
     return f"{prefix}_{digest}"
@@ -223,6 +226,28 @@ class Phase1Runner:
         if state is AssessmentState.EXECUTION:
             return self._execute(row)
         return False
+
+    def process_assessment(self, assessment_id: str) -> str:
+        """Advance one assessment by id and return its committed state name.
+
+        This is the activity boundary used by the Temporal adapter. It keeps the
+        decision/idempotency logic in this runner and never performs a write
+        outside the unit-of-work transaction. A paused assessment returns the
+        sentinel ``PAUSED`` without advancing.
+        """
+
+        with self._uow_factory() as unit:
+            row = unit.assessments.get(assessment_id)
+        if row is None:
+            raise RunnerError(f"assessment {assessment_id!r} does not exist")
+        if row.paused:
+            return PAUSED_SENTINEL
+        self.process(row)
+        with self._uow_factory() as unit:
+            updated = unit.assessments.get(assessment_id)
+        if updated is None:
+            raise RunnerError(f"assessment {assessment_id!r} disappeared during processing")
+        return updated.assessment.state.value
 
     def _read_object(self, ref: str) -> bytes:
         key = _object_key(ref)

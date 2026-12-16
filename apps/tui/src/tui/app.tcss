@@ -103,3 +103,25 @@ Input {
     height: 1fr;
     padding: 1 2;
 }
+
+.modal-dialog {
+    background: #161b22;
+    border: round #f85149;
+    padding: 1 2;
+    width: 90;
+}
+
+.modal-title {
+    color: #f85149;
+    margin-bottom: 1;
+    text-style: bold;
+}
+
+.modal-copy {
+    margin-bottom: 1;
+}
+
+.modal-actions {
+    height: auto;
+    margin-top: 1;
+}

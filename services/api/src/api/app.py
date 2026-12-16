@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import cast
+from typing import Any, cast
 
 from fastapi import FastAPI
 from sqlalchemy.engine import Engine
@@ -30,11 +30,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         hub = cast("EventHub", app.state.event_hub)
+        workflow_engine = cast("Any", getattr(app.state, "workflow_engine", None))
         await hub.start()
         try:
             yield
         finally:
             await hub.stop()
+            if workflow_engine is not None:
+                workflow_engine.close()
             engine.dispose()
 
     app = FastAPI(

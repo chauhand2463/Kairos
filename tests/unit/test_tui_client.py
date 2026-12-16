@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from textual.widgets import Input, Static
-from tui.app import KairosApp
+from textual.widgets import Button, Input, Static
+from tui.app import ConfirmStartScreen, KairosApp, PolicyCheckScreen
 from tui.client import FakeKairosClient, HttpKairosClient, KairosClientError
+
+from contracts.api_models import CreateAssessmentRequest
+from contracts.enums import AssessmentState
 
 
 def _client(handler: Any) -> HttpKairosClient:
@@ -109,3 +113,62 @@ async def test_create_form_validation_errors_do_not_render_as_markup() -> None:
         assert notifications
         assert any("validation error" in item.message for item in notifications)
         assert all(item.markup is False for item in notifications)
+
+
+@pytest.mark.asyncio
+async def test_start_requires_typed_authorized_hostname_confirmation() -> None:
+    client = FakeKairosClient()
+    detail = client.create(
+        CreateAssessmentRequest(
+            name="Confirmation test",
+            target_origins=["http://aegis-shop:8000"],
+            allowed_paths=["/"],
+            approved_by="security-owner",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+    )
+    assessment_id = detail.assessment.assessment_id
+    app = KairosApp(client=client)
+    async with app.run_test(size=(120, 40), notifications=True) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmStartScreen)
+
+        screen = app.screen
+        assert isinstance(screen, ConfirmStartScreen)
+        host_input = screen.query_one("#confirm-hostname", Input)
+        start_button = screen.query_one("#confirm-start", Button)
+        host_input.value = "wrong-host"
+        start_button.press()
+        await pilot.pause()
+        assert client.get_assessment(assessment_id).assessment.state is AssessmentState.CREATED
+        assert isinstance(app.screen, ConfirmStartScreen)
+
+        host_input.value = "aegis-shop"
+        start_button.press()
+        await pilot.pause()
+        await pilot.pause()
+        await pilot.pause()
+        assert client.get_assessment(assessment_id).assessment.state is AssessmentState.PREFLIGHT
+
+
+@pytest.mark.asyncio
+async def test_policy_check_modal_shows_deny_for_out_of_scope_target() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client)
+    async with app.run_test(size=(120, 40), notifications=True) as pilot:
+        await pilot.pause()
+        await pilot.press("k")
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, PolicyCheckScreen)
+        screen.query_one("#policy-origin", Input).value = "http://outside.example:80"
+        screen.query_one("#policy-path", Input).value = "/admin"
+        screen.query_one("#policy-submit", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+        await pilot.pause()
+        status = str(app.query_one("#policy-status", Static).content)
+        assert "DENY" in status
+        assert "outside.example" in status

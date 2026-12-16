@@ -46,6 +46,7 @@ def build_runtime(settings: Settings) -> dict[str, object]:
 
     from api.event_hub import EventHub
     from api.services.assessment_service import AssessmentService
+    from contracts.interfaces import WorkflowEngine
 
     engine = make_engine(settings.database_url)
     session_factory = make_session_factory(engine)
@@ -53,12 +54,29 @@ def build_runtime(settings: Settings) -> dict[str, object]:
     object_store = LocalContentObjectStore(settings.object_root)
     secret_store = EncryptedLocalSecretStore(settings.vault_path, settings.vault_key_path)
     event_hub = EventHub(uow_factory, settings.event_poll_interval)
-    service = AssessmentService(uow_factory, secret_store, object_store)
+    workflow_engine: WorkflowEngine | None = None
+    if settings.workflow_engine == "temporal":
+        from orchestrator.workflow_engine import TemporalWorkflowEngine
+
+        workflow_engine = TemporalWorkflowEngine(
+            settings.temporal_address or "",
+            namespace=settings.temporal_namespace,
+            task_queue=settings.temporal_task_queue,
+            poll_seconds=settings.temporal_poll_seconds,
+            timeout_seconds=settings.temporal_timeout_seconds,
+        )
+    service = AssessmentService(
+        uow_factory,
+        secret_store,
+        object_store,
+        workflow_engine=workflow_engine,
+    )
     return {
         "engine": engine,
         "uow_factory": uow_factory,
         "object_store": object_store,
         "secret_store": secret_store,
         "event_hub": event_hub,
+        "workflow_engine": workflow_engine,
         "assessment_service": service,
     }

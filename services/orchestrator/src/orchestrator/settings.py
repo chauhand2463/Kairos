@@ -28,6 +28,10 @@ class RunnerSettings:
     object_root: Path
     poll_seconds: float = 1.0
     worker_timeout_seconds: float = 10.0
+    temporal_address: str | None = None
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "kairos-assessments"
+    reconcile_seconds: float = 2.0
 
     @classmethod
     def from_env(cls) -> RunnerSettings:
@@ -41,7 +45,15 @@ class RunnerSettings:
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             poll_seconds=float(os.environ.get("KAIROS_RUNNER_POLL_SECONDS", "1")),
             worker_timeout_seconds=float(os.environ.get("KAIROS_RUNNER_WORKER_TIMEOUT", "10")),
+            temporal_address=os.environ.get("KAIROS_TEMPORAL_ADDRESS") or None,
+            temporal_namespace=os.environ.get("KAIROS_TEMPORAL_NAMESPACE", "default"),
+            temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),
+            reconcile_seconds=float(os.environ.get("KAIROS_RUNNER_RECONCILE_SECONDS", "2")),
         )
 
     def __repr__(self) -> str:
-        return f"RunnerSettings(worker_url={self.worker_url!r}, poll_seconds={self.poll_seconds!r})"
+        return (
+            "RunnerSettings("
+            f"worker_url={self.worker_url!r}, poll_seconds={self.poll_seconds!r}, "
+            f"temporal_address={self.temporal_address!r})"
+        )
