@@ -125,3 +125,31 @@ Input {
     height: auto;
     margin-top: 1;
 }
+
+#detail-dialog {
+    border: round #58a6ff;
+    height: auto;
+    max-height: 90%;
+    width: 100;
+}
+
+#detail-dialog .modal-title {
+    color: #58a6ff;
+}
+
+#detail-body {
+    height: auto;
+    max-height: 24;
+    margin-bottom: 1;
+}
+
+.detail-label {
+    color: #58a6ff;
+    height: auto;
+    margin-top: 1;
+    text-style: bold;
+}
+
+.detail-value {
+    height: auto;
+}

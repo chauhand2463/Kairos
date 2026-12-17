@@ -1,11 +1,11 @@
 # AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-12-14** — Windows dev box — Phase **0 complete**, Phase **1 walking
+> Last verified: **2026-12-17** — Windows dev box — Phase **0 complete**, Phase **1 walking
 > skeleton implemented**, with additive scan profiles, deterministic active analysis,
 > model gateway, agent hypothesis loop, differential confirmation, tool registry,
 > authenticated public API on `api.<domain>` (deployment artifacts/runbook only),
-> and CI/CD validated locally.
+> scrollable TUI record inspection, and CI/CD validated locally.
 > Source of truth for intent: `CLAUDE.md`,
 > `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
@@ -39,7 +39,7 @@ follow-up (ADR 002).
 | D — Skill manifest v1 + fixtures | **Done** | `contracts/skill.py`, `skills/` |
 | E — Lab bring-up (internal only) | **Done** | `docker-compose.dev.yml`, `labs/` |
 | F — ADRs 001–012 | **Done** | `docs/adr/` |
-| 1 — API-backed TUI | **Implemented** | `apps/tui/src/tui/client.py`, `app.py`, `main.py` |
+| 1 — API-backed TUI | **Implemented** (`DetailScreen` record inspector) | `apps/tui/src/tui/client.py`, `app.py`, `main.py` |
 | 1 — Application API | **Implemented** | `services/api/src/api/` |
 | 1 — Local durable runner | **Implemented** | `services/orchestrator/src/orchestrator/` |
 | 1 — Worker + egress proxy | **Implemented (narrow)** | `workers/src/workers/` |
@@ -124,6 +124,21 @@ because that surface exposed no query parameters for the deterministic probe
 planner; a cancelled state was never rendered as clean.
 
 See `docs/phase2-implementation-report.md` §6.1 for the full recorded result.
+
+### 2.2 TUI record inspection — verified 2026-12-17
+
+Selecting any row (`Enter`) in the scope, policy-history, auth, tasks, executions,
+routes, parameters, forms, objects, events or audit tables opens `DetailScreen`, a
+scrollable read-only modal rendering every contract field of the selected record.
+It closes with `Esc` or `q` without triggering app-level bindings (modal binding
+chain), values are escaped and never parsed as markup, and duplicate row names
+(two `q` parameters across GET and POST) receive unique row keys in `_fill_table`.
+Evidence rows keep the persistent side preview.
+
+Re-run on 2026-12-17: `uv run kairos --check` passed (7 screens), TUI tests
+11 passed, full unit suite 320 passed, `uv run ruff check .` and
+`ruff format --check .` passed (185 files), `uv run mypy ...` no issues in 92
+source files, `uv run lint-imports` 5 kept / 0 broken.
 
 ---
 

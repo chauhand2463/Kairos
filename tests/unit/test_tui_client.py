@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 from textual.widgets import Button, DataTable, Input, Static
-from tui.app import ConfirmStartScreen, KairosApp, PolicyCheckScreen
+from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, PolicyCheckScreen
 from tui.client import FakeKairosClient, HttpKairosClient, KairosClientError
 
 from contracts.api_models import (
@@ -320,29 +320,77 @@ async def test_tui_row_selection_and_duplicate_keys() -> None:
             expires_at=now + timedelta(hours=1),
         )
     )
+
+    def detail_text(screen: DetailScreen) -> str:
+        return "\n".join(str(widget.content) for widget in screen.query(Static))
+
     app = KairosApp(client=client)
     async with app.run_test(size=(140, 42), notifications=True) as pilot:
         await pilot.pause()
-        for selector in (
-            "#routes-table",
-            "#parameters-table",
-            "#forms-table",
-            "#objects-table",
-            "#evidence-table",
-            "#audit-table",
+        inspected: dict[str, str] = {}
+        for index, selector in enumerate(
+            (
+                "#routes-table",
+                "#parameters-table",
+                "#forms-table",
+                "#objects-table",
+                "#events-table",
+                "#audit-table",
+            )
         ):
             table = app.query_one(selector, DataTable)
             assert table.row_count >= 1
             table.focus()
             await pilot.press("enter")
             await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, DetailScreen), selector
+            inspected[selector] = detail_text(screen)
+            if index == 0:
+                # q closes the modal instead of quitting the app (modal binding chain).
+                await pilot.press("q")
+            else:
+                await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, DetailScreen), selector
+            assert app.is_running
+
+        # Second duplicate-name parameter ('q' on POST /search) is also inspectable.
+        parameters_table = app.query_one("#parameters-table", DataTable)
+        parameters_table.focus()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        second_parameter = detail_text(app.screen)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        evidence_table = app.query_one("#evidence-table", DataTable)
+        evidence_table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
 
         preview = str(app.query_one("#evidence-preview", Static).content)
         assert "HTTP_EXCHANGE" in preview
         assert "GET /search HTTP/1.1" in preview
+        assert "observed_url" in inspected["#routes-table"]
+        assert "http://aegis-shop:8000/search" in inspected["#routes-table"]
+        assert "route_method" in inspected["#parameters-table"]
+        assert "GET" in inspected["#parameters-table"]
+        assert "QUERY" in inspected["#parameters-table"]
+        assert "anonymous" in inspected["#parameters-table"]
+        assert "route_method" in second_parameter
+        assert "POST" in second_parameter
+        assert "BODY" in second_parameter
+        assert "field_names" in inspected["#forms-table"]
+        assert "q" in inspected["#forms-table"]
+        assert "object_value" in inspected["#objects-table"]
+        assert "1001" in inspected["#objects-table"]
+        assert "event_id" in inspected["#events-table"]
+        assert "ASSESSMENT_CREATED" in inspected["#events-table"]
+        assert "event_type" in inspected["#audit-table"]
+        assert "ASSESSMENT_CREATED" in inspected["#audit-table"]
         messages = [item.message for item in app._notifications]
-        assert any("Observed URL: http://aegis-shop:8000/search" in msg for msg in messages)
-        assert any("Owning Profile: anonymous" in msg for msg in messages)
-        assert any("Field Names: q" in msg for msg in messages)
-        assert any("Event: aud_test0001" in msg for msg in messages)
         assert all("[bold" not in msg for msg in messages)

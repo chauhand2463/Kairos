@@ -8,7 +8,7 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from rich.markup import escape
@@ -35,9 +35,11 @@ from textual.widgets import (
 from contracts.api_models import (
     AssessmentDetail,
     CreateAssessmentRequest,
+    InventorySnapshot,
     OutboxMessage,
     ProbeActionRequest,
 )
+from contracts.base import ContractModel
 from contracts.enums import AssessmentState
 from tui.client import (
     FakeKairosClient,
@@ -61,15 +63,31 @@ No lab target is contacted from this process.
 | `r` | Refresh from the API |
 | `s` / `p` / `u` / `c` | Start (typed hostname confirmation) / pause / resume / cancel selected assessment |
 | `k` | Run a passive policy check for the selected assessment |
+| `Enter` | Inspect the selected row in a scrollable detail view (`Esc` closes) |
 | `q` | Quit |
 
 The event screen resumes from the last seen `seq`; a failed or partial API call
-is displayed as unavailable, never as "no issues found".
+is displayed as unavailable, never as "no issues found". Every table row opens
+the full contract record; values are escaped, never interpreted as markup.
 """
 
 
 def _markup(value: object) -> str:
     return escape(str(value))
+
+
+def _contract_fields(model: ContractModel) -> list[tuple[str, object]]:
+    """Render every contract field in declared order; nested values stay readable."""
+
+    fields: list[tuple[str, object]] = []
+    for name, value in model.model_dump(mode="json").items():
+        if value is None or value == [] or value == {}:
+            fields.append((name, "—"))
+        elif isinstance(value, (dict, list)):
+            fields.append((name, json.dumps(value, indent=2, sort_keys=True)))
+        else:
+            fields.append((name, value))
+    return fields
 
 
 def _state_text(value: str) -> Text:
@@ -198,6 +216,45 @@ class PolicyCheckScreen(ModalScreen[ProbeActionRequest | None]):
         self._submit()
 
 
+class DetailScreen(ModalScreen[None]):
+    """Scrollable read-only view of one selected contract record."""
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("escape", "close", "Close", show=True),
+        Binding("q", "close", "Close", show=False),
+    ]
+
+    def __init__(
+        self,
+        title: str,
+        fields: Sequence[tuple[str, object]],
+        subtitle: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._title = title
+        self._subtitle = subtitle
+        self._fields = [(label, "—" if value is None else str(value)) for label, value in fields]
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Vertical(id="detail-dialog", classes="modal-dialog"):
+            yield Static(f"[bold #58a6ff]{_markup(self._title)}[/]", classes="modal-title")
+            if self._subtitle:
+                yield Static(_markup(self._subtitle), classes="modal-copy")
+            with VerticalScroll(id="detail-body"):
+                for label, value in self._fields:
+                    yield Static(_markup(label), classes="detail-label")
+                    yield Static(_markup(value) or "—", classes="detail-value")
+            with Center(classes="modal-actions"):
+                yield Button("Close", id="detail-close", variant="primary")
+
+    @on(Button.Pressed, "#detail-close")
+    def _close_button(self) -> None:
+        self.dismiss(None)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
 class KairosApp(App[None]):
     """A live client of the Application API; no target or repository access."""
 
@@ -230,6 +287,9 @@ class KairosApp(App[None]):
         self._selected_id: str | None = None
         self._last_seq = 0
         self._policy_rows: dict[str, list[tuple[str, str, str, str]]] = {}
+        self._detail: AssessmentDetail | None = None
+        self._inventory: InventorySnapshot | None = None
+        self._events_by_id: dict[str, OutboxMessage] = {}
         self._event_task: asyncio.Task[None] | None = None
         self._available = False
 
@@ -460,18 +520,13 @@ class KairosApp(App[None]):
             return
         audit_event = next((item for item in events.items if item.event_id == audit_id), None)
         if audit_event is None:
+            self.notify("Audit event is no longer loaded; refresh first.", severity="warning")
             return
-        parts = [
-            f"Event: {audit_event.event_id}",
-            f"Type: {audit_event.event_type}",
-            f"Action: {audit_event.action}",
-            f"Decision: {audit_event.decision or '—'}",
-            f"Actor: {audit_event.actor}",
-            f"Assessment: {audit_event.assessment_id or '—'}",
-            f"Time: {audit_event.timestamp.isoformat()}",
-            f"Payload: {json.dumps(audit_event.payload, sort_keys=True)[:200]}",
-        ]
-        self.notify("\n".join(parts), severity="information", markup=False)
+        self._open_detail(
+            f"Audit event {audit_event.event_id}",
+            _contract_fields(audit_event),
+            subtitle="append-only hash-chained audit record",
+        )
 
     @on(Button.Pressed, "#create-submit")
     def _create_from_form(self) -> None:
@@ -600,6 +655,7 @@ class KairosApp(App[None]):
         self._selected_id = assessment_id
         if changed:
             self._last_seq = 0
+            self._events_by_id.clear()
             events = self.query_one("#events-table", DataTable)
             events.clear(columns=True)
         self._load_detail(assessment_id)
@@ -611,6 +667,7 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
+        self._detail = detail
         banner = self.query_one("#detail-banner", Static)
         reason = detail.assessment.terminal_reason
         reason_line = f"\n[bold #f85149]Reason:[/] [#f85149]{escape(reason)}[/]" if reason else ""
@@ -719,6 +776,7 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             inventory = None
+        self._inventory = inventory
         self._fill_table(
             "#routes-table",
             ("Method", "Template", "Observed URL", "Evidence"),
@@ -839,8 +897,7 @@ class KairosApp(App[None]):
             table.clear(columns=True)
             table.add_columns("Seq", "Type", "Payload", "Created")
         for message in page.items:
-            import json
-
+            self._events_by_id[message.event_id] = message
             table.add_row(
                 str(message.seq),
                 message.event_type,
@@ -924,50 +981,164 @@ class KairosApp(App[None]):
             keys=[event.event_id for event in events.items] if events.items else None,
         )
 
-    def _notify_row_details(self, selector: str, row_key: Any, labels: Sequence[str]) -> None:
-        if row_key is None:
+    # --------------------------------------------------------------- inspection
+    def _open_detail(
+        self,
+        title: str,
+        fields: Sequence[tuple[str, object]],
+        subtitle: str | None = None,
+    ) -> None:
+        self.push_screen(DetailScreen(title, fields, subtitle=subtitle))
+
+    def _position_label(self, row_index: int, count: int) -> str:
+        return f"row {row_index + 1} of {count}"
+
+    @on(DataTable.RowSelected, "#events-table")
+    def _on_event_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
             return
-        table = self.query_one(selector, DataTable)
-        try:
-            cells = table.get_row(row_key)
-        except Exception:
+        message = self._events_by_id.get(str(event.row_key.value))
+        if message is None:
+            self.notify("Event is not loaded; press r to refresh.", severity="warning")
             return
-        parts = [
-            f"{label}: {cells[idx] if idx < len(cells) and cells[idx] is not None else '—'}"
-            for idx, label in enumerate(labels)
-        ]
-        self.notify("\n".join(parts), severity="information", markup=False)
+        self._open_detail(
+            f"Outbox event {message.event_id}",
+            _contract_fields(message),
+            subtitle=f"ordered outbox stream · seq {message.seq}",
+        )
+
+    @on(DataTable.RowSelected, "#scope-table")
+    def _on_scope_selected(self, event: DataTable.RowSelected) -> None:
+        detail = self._detail
+        if detail is None or not 0 <= event.cursor_row < len(detail.scope_entries):
+            self.notify("Scope entry is not loaded; press r to refresh.", severity="warning")
+            return
+        entry = detail.scope_entries[event.cursor_row]
+        self._open_detail(
+            f"Scope entry {entry.origin}{entry.path}",
+            _contract_fields(entry),
+            subtitle=self._position_label(event.cursor_row, len(detail.scope_entries)),
+        )
+
+    @on(DataTable.RowSelected, "#policy-history-table")
+    def _on_policy_history_selected(self, event: DataTable.RowSelected) -> None:
+        assessment_id = self._selected_id
+        rows = self._policy_rows.get(assessment_id, []) if assessment_id is not None else []
+        if not 0 <= event.cursor_row < len(rows):
+            self.notify("Policy decision is not loaded; press r to refresh.", severity="warning")
+            return
+        target, decision, reasons, policy_version = rows[event.cursor_row]
+        self._open_detail(
+            f"Policy decision {decision}",
+            [
+                ("proposed_target", target),
+                ("decision", decision),
+                ("reasons", reasons or "—"),
+                ("policy_version", policy_version),
+            ],
+            subtitle=f"dry-run policy check · {self._position_label(event.cursor_row, len(rows))}",
+        )
+
+    @on(DataTable.RowSelected, "#auth-table")
+    def _on_auth_selected(self, event: DataTable.RowSelected) -> None:
+        detail = self._detail
+        if detail is None or not 0 <= event.cursor_row < len(detail.auth_profiles):
+            self.notify("Auth profiles are not loaded; press r to refresh.", severity="warning")
+            return
+        profile = detail.auth_profiles[event.cursor_row]
+        session = next(
+            (item for item in detail.auth_sessions if item.profile_id == profile.profile_id),
+            None,
+        )
+        fields = _contract_fields(profile)
+        if session is not None:
+            fields += [(f"session.{label}", value) for label, value in _contract_fields(session)]
+        self._open_detail(
+            f"Auth profile {profile.profile_id} ({profile.role})",
+            fields,
+            subtitle="secret references only · session values never cross the API",
+        )
+
+    @on(DataTable.RowSelected, "#tasks-table")
+    def _on_task_selected(self, event: DataTable.RowSelected) -> None:
+        detail = self._detail
+        if detail is None or not 0 <= event.cursor_row < len(detail.tasks):
+            self.notify("Tasks are not loaded; press r to refresh.", severity="warning")
+            return
+        task = detail.tasks[event.cursor_row]
+        self._open_detail(
+            f"Task {task.task_id} ({task.status.value})",
+            _contract_fields(task),
+            subtitle=self._position_label(event.cursor_row, len(detail.tasks)),
+        )
+
+    @on(DataTable.RowSelected, "#executions-table")
+    def _on_execution_selected(self, event: DataTable.RowSelected) -> None:
+        detail = self._detail
+        if detail is None or not 0 <= event.cursor_row < len(detail.executions):
+            self.notify("Executions are not loaded; press r to refresh.", severity="warning")
+            return
+        execution = detail.executions[event.cursor_row]
+        self._open_detail(
+            f"Execution {execution.execution_id} ({execution.status.value})",
+            _contract_fields(execution),
+            subtitle=self._position_label(event.cursor_row, len(detail.executions)),
+        )
 
     @on(DataTable.RowSelected, "#routes-table")
     def _on_route_selected(self, event: DataTable.RowSelected) -> None:
-        self._notify_row_details(
-            "#routes-table",
-            event.row_key,
-            ("Method", "Template", "Observed URL", "Evidence Ref"),
+        inventory = self._inventory
+        if inventory is None or not 0 <= event.cursor_row < len(inventory.routes):
+            self.notify("Inventory is not loaded; press r to refresh.", severity="warning")
+            return
+        route = inventory.routes[event.cursor_row]
+        self._open_detail(
+            f"Route {route.method} {route.path_template}",
+            _contract_fields(route),
+            subtitle=f"evidence-backed inventory · "
+            f"{self._position_label(event.cursor_row, len(inventory.routes))}",
         )
 
     @on(DataTable.RowSelected, "#parameters-table")
     def _on_parameter_selected(self, event: DataTable.RowSelected) -> None:
-        self._notify_row_details(
-            "#parameters-table",
-            event.row_key,
-            ("Route", "Name", "Location", "Type", "Source", "Owning Profile"),
+        inventory = self._inventory
+        if inventory is None or not 0 <= event.cursor_row < len(inventory.parameters):
+            self.notify("Inventory is not loaded; press r to refresh.", severity="warning")
+            return
+        parameter = inventory.parameters[event.cursor_row]
+        self._open_detail(
+            f"Parameter {parameter.name} ({parameter.location.value})",
+            _contract_fields(parameter),
+            subtitle=f"evidence-backed inventory · "
+            f"{self._position_label(event.cursor_row, len(inventory.parameters))}",
         )
 
     @on(DataTable.RowSelected, "#forms-table")
     def _on_form_selected(self, event: DataTable.RowSelected) -> None:
-        self._notify_row_details(
-            "#forms-table",
-            event.row_key,
-            ("Method", "Action", "Field Names", "Owning Profile", "Evidence Ref"),
+        inventory = self._inventory
+        if inventory is None or not 0 <= event.cursor_row < len(inventory.forms):
+            self.notify("Inventory is not loaded; press r to refresh.", severity="warning")
+            return
+        form = inventory.forms[event.cursor_row]
+        self._open_detail(
+            f"Form {form.method} {form.path_template}",
+            _contract_fields(form),
+            subtitle=f"evidence-backed inventory · "
+            f"{self._position_label(event.cursor_row, len(inventory.forms))}",
         )
 
     @on(DataTable.RowSelected, "#objects-table")
     def _on_object_selected(self, event: DataTable.RowSelected) -> None:
-        self._notify_row_details(
-            "#objects-table",
-            event.row_key,
-            ("Type", "Value", "Owning Profile", "Evidence Ref"),
+        inventory = self._inventory
+        if inventory is None or not 0 <= event.cursor_row < len(inventory.objects):
+            self.notify("Inventory is not loaded; press r to refresh.", severity="warning")
+            return
+        item = inventory.objects[event.cursor_row]
+        self._open_detail(
+            f"Object {item.object_type} {item.object_value}",
+            _contract_fields(item),
+            subtitle=f"evidence-backed inventory · "
+            f"{self._position_label(event.cursor_row, len(inventory.objects))}",
         )
 
 
