@@ -6,6 +6,7 @@ Screen {
 Header {
     background: #161b22;
     color: #58a6ff;
+    height: 1;
 }
 
 Footer {
@@ -21,9 +22,21 @@ TabPane {
     padding: 0 1;
 }
 
+Tab {
+    color: #8b949e;
+    padding: 0 1;
+    text-style: none;
+}
+
 Tab.-active {
     color: #58a6ff;
     text-style: bold;
+    background: #161b22;
+}
+
+Tab:hover {
+    color: #58a6ff;
+    background: #161b22;
 }
 
 .banner {
@@ -43,6 +56,12 @@ Tab.-active {
     margin-right: 1;
     padding: 0 1;
     width: 1fr;
+    transition: border 200ms linear, background 200ms linear;
+}
+
+.stat:hover {
+    border: round #58a6ff;
+    background: #1f2a3a;
 }
 
 .section-title,
@@ -60,6 +79,24 @@ Tab.-active {
     max-height: 14;
 }
 
+.status-table > .datatable--header {
+    background: #161b22;
+    color: #58a6ff;
+    text-style: bold;
+}
+
+.status-table > .datatable--cursor {
+    background: #1f6feb44;
+}
+
+.status-table > .datatable--even-row {
+    background: #0d1117;
+}
+
+.status-table > .datatable--odd-row {
+    background: #131820;
+}
+
 .footnote {
     color: #8b949e;
     height: auto;
@@ -74,12 +111,22 @@ Tab.-active {
     border: round #30363d;
     margin-right: 1;
     width: 42%;
+    transition: border 200ms linear;
+}
+
+#evidence-list:focus-within {
+    border: round #58a6ff;
 }
 
 #evidence-detail {
     border: round #30363d;
     padding: 1;
     width: 58%;
+    transition: border 200ms linear;
+}
+
+#evidence-detail:focus-within {
+    border: round #58a6ff;
 }
 
 .panel-title {
@@ -97,6 +144,36 @@ Tab.-active {
 
 Input {
     margin-bottom: 1;
+    border: round #30363d;
+    transition: border 150ms linear;
+}
+
+Input:focus {
+    border: round #58a6ff;
+}
+
+Button {
+    margin-right: 1;
+}
+
+Button.-primary {
+    background: #1f6feb;
+    color: #ffffff;
+    border: none;
+}
+
+Button.-primary:hover {
+    background: #388bfd;
+}
+
+Button.-error {
+    background: #f85149;
+    color: #ffffff;
+    border: none;
+}
+
+Button.-error:hover {
+    background: #ff6b64;
 }
 
 #help-markdown {
@@ -152,4 +229,74 @@ Input {
 
 .detail-value {
     height: auto;
+}
+
+/* Splash screen styles */
+#splash-container {
+    width: auto;
+    height: auto;
+    align: center middle;
+    content-align: center middle;
+}
+
+#splash-title {
+    color: #58a6ff;
+    text-style: bold;
+    text-align: center;
+    width: auto;
+    height: 1;
+
+}
+
+#splash-subtitle {
+    color: #8b949e;
+    text-align: center;
+    width: auto;
+    height: 1;
+    margin-top: 1;
+
+}
+
+#splash-bar {
+    color: #58a6ff;
+    text-align: center;
+    width: auto;
+    height: 1;
+    margin-top: 2;
+
+}
+
+#splash-hint {
+    color: #484f58;
+    text-align: center;
+    width: auto;
+    height: 1;
+    margin-top: 2;
+
+}
+
+/* Smooth transitions for DataTable */
+DataTable {
+    transition: border 150ms linear;
+}
+
+DataTable:focus {
+    border: round #58a6ff;
+}
+
+/* Checkbox styling */
+Checkbox {
+    margin-bottom: 1;
+}
+
+Checkbox > .checkbox--label {
+    color: #e6edf3;
+}
+
+/* Scrollbar styling */
+VerticalScroll {
+    scrollbar-gutter: stable;
+    scrollbar-color: #30363d #0d1117;
+    scrollbar-color-hover: #58a6ff #0d1117;
+    scrollbar-corner-color: #0d1117;
 }

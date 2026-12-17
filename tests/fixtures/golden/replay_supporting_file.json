@@ -1,0 +1,7 @@
+{
+  "kind": "REQUEST",
+  "object_ref": "object://assessments/asmt_001/requests/req_001",
+  "schema_version": "1.0",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "size_bytes": 128
+}

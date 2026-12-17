@@ -191,6 +191,32 @@ Evidence responses expose redacted previews and object references, never raw
 credential bytes. If the audit chain does not verify, `/audit/verify` reports
 that explicitly and `/readyz` fails.
 
+### Reports and finding replay
+
+```bash
+# Generate one immutable report artifact (JSON is the default format)
+curl -sS -X POST "$KAIROS_API/assessments/<assessment_id>/reports" \
+  -H "Authorization: Bearer $KAIROS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"format": "JSON"}'
+
+# List stored artifacts and fetch one with integrity status
+curl -sS "$KAIROS_API/assessments/<assessment_id>/reports" \
+  -H "Authorization: Bearer $KAIROS_TOKEN"
+curl -sS "$KAIROS_API/assessments/<assessment_id>/reports/<report_id>" \
+  -H "Authorization: Bearer $KAIROS_TOKEN"
+
+# Reconstruct one finding from stored records only
+curl -sS "$KAIROS_API/assessments/<assessment_id>/findings/<finding_id>/replay" \
+  -H "Authorization: Bearer $KAIROS_TOKEN"
+```
+
+Supported formats are `JSON`, `SARIF`, `MARKDOWN`, `HTML` and `PDF`. PDF
+requires the optional `weasyprint` extra; when it is unavailable the API
+returns an explicit error instead of silently downgrading the format. An
+incomplete assessment always produces `complete: false` with explicit
+limitations, and no report renders an incomplete run as clean.
+
 ## 6. Abuse controls
 
 The API applies, in order, before a request reaches a router:

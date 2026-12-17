@@ -118,6 +118,13 @@
       "OBJECT",
       "UNKNOWN"
     ],
+    "ReportFormat": [
+      "MARKDOWN",
+      "HTML",
+      "PDF",
+      "JSON",
+      "SARIF"
+    ],
     "RiskLevel": [
       "PASSIVE",
       "LOW",

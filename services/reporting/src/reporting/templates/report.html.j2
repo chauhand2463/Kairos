@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kairos Assessment Report: {{ bundle.assessment.name }}</title>
+<style>
+:root { color-scheme: light; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 2rem auto; max-width: 64rem; color: #17202a; line-height: 1.45; }
+h1, h2, h3 { line-height: 1.2; }
+h1 { border-bottom: 2px solid #2c3e50; padding-bottom: 0.4rem; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #d6dee6; padding-bottom: 0.25rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.75rem 0 1.25rem; font-size: 0.92rem; }
+th, td { border: 1px solid #d6dee6; padding: 0.4rem 0.55rem; text-align: left; vertical-align: top; }
+th { background: #f2f5f8; }
+code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.9em; }
+.status { padding: 0.8rem 1rem; border-radius: 6px; margin: 1rem 0; font-weight: 600; }
+.status.complete { background: #e8f5e9; border: 1px solid #2e7d32; color: #1b5e20; }
+.status.incomplete { background: #fdecea; border: 1px solid #c62828; color: #b71c1c; }
+.finding { border: 1px solid #d6dee6; border-radius: 6px; padding: 1rem; margin: 1rem 0; }
+.finding h3 { margin-top: 0; }
+.badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.8rem; font-weight: 700; }
+.severity-CRITICAL, .severity-HIGH { background: #fdecea; color: #b71c1c; }
+.severity-MEDIUM { background: #fff8e1; color: #795548; }
+.severity-LOW, .severity-INFO { background: #e3f2fd; color: #0d47a1; }
+.check-pass { color: #1b5e20; font-weight: 700; }
+.check-fail { color: #b71c1c; font-weight: 700; }
+.muted { color: #5f6b7a; }
+footer { margin-top: 2rem; border-top: 1px solid #d6dee6; padding-top: 0.75rem; font-size: 0.85rem; }
+ul { margin-top: 0.25rem; }
+</style>
+</head>
+<body>
+<h1>Kairos Assessment Report: {{ bundle.assessment.name }}</h1>
+
+{% if bundle.complete %}
+<div class="status complete">Report status: COMPLETE. The assessment reached COMPLETED, every recorded task succeeded, evidence exists, and the audit hash chain verifies.</div>
+{% else %}
+<div class="status incomplete">Report status: INCOMPLETE — DO NOT TREAT AS CLEAN. Every recorded limitation is listed below.</div>
+{% endif %}
+
+<dl>
+<dt>Report ID</dt><dd><code>{{ bundle.report_id }}</code></dd>
+<dt>Assessment ID</dt><dd><code>{{ bundle.assessment_id }}</code></dd>
+<dt>Generated at</dt><dd>{{ bundle.generated_at.isoformat() }}</dd>
+<dt>Assessment state</dt><dd>{{ bundle.assessment.state.value }}</dd>
+<dt>Audit chain valid</dt><dd>{{ "yes" if bundle.audit_chain_valid else "no" }}</dd>
+<dt>Scan profile</dt><dd>{{ bundle.rules.scan_profile.value }}</dd>
+</dl>
+
+<h2>Executive summary</h2>
+<ul>
+<li>Tasks recorded: {{ bundle.tasks | length }}</li>
+<li>Executions recorded: {{ bundle.executions | length }}</li>
+<li>Evidence artifacts recorded: {{ bundle.evidence | length }}</li>
+<li>Findings recorded: {{ bundle.findings | length }}</li>
+<li>CONFIRMED: {{ finding_counts.get("CONFIRMED", 0) }}, PROBABLE: {{ finding_counts.get("PROBABLE", 0) }}, SUSPECTED: {{ finding_counts.get("SUSPECTED", 0) }}, INCONCLUSIVE: {{ finding_counts.get("INCONCLUSIVE", 0) }}</li>
+<li>Limitations: {{ bundle.limitations | length }}, untested areas: {{ bundle.untested_areas | length }}</li>
+</ul>
+
+<h2>Scope and authorization</h2>
+<ul>
+<li>Authorized by: {{ bundle.rules.authorization.approved_by }}</li>
+<li>Authorization expires: {{ bundle.rules.authorization.expires_at.isoformat() }}</li>
+<li>Origins: {{ bundle.rules.target.origins | join(", ") }}</li>
+<li>Allowed paths: {{ bundle.rules.target.allowed_paths | join(", ") }}</li>
+<li>Excluded paths: {{ bundle.rules.target.excluded_paths | join(", ") }}</li>
+<li>Permitted profiles: {{ bundle.rules.permitted_profiles | join(", ") }}</li>
+<li>Wildcard origins allowed: {{ "yes" if bundle.rules.allow_wildcard_origins else "no" }}</li>
+<li>Private ranges allowed: {{ "yes" if bundle.rules.allow_private_ranges else "no" }}</li>
+<li>Weaponized profile allowed: {{ "yes" if bundle.rules.allow_weaponized else "no" }}</li>
+{% if bundle.rules.notes %}<li>Engagement notes: {{ bundle.rules.notes }}</li>{% endif %}
+</ul>
+
+<h3>Recorded scope entries</h3>
+{% if bundle.scope_entries %}
+<table>
+<thead><tr><th>Scope ID</th><th>Origin</th><th>Path</th><th>Methods</th><th>Excluded</th></tr></thead>
+<tbody>
+{% for entry in bundle.scope_entries %}
+<tr><td><code>{{ entry.scope_id }}</code></td><td>{{ entry.origin }}</td><td><code>{{ entry.path }}</code></td><td>{{ entry.methods | join(", ") }}</td><td>{{ "yes" if entry.excluded else "no" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No scope entries were recorded.</p>{% endif %}
+
+<h2>Limitations</h2>
+{% if bundle.limitations %}
+<ul>
+{% for limitation in bundle.limitations %}
+<li><strong>{{ limitation.code }}</strong>{% if limitation.task_id %} (task <code>{{ limitation.task_id }}</code>){% endif %}: {{ limitation.message }}</li>
+{% endfor %}
+</ul>
+{% else %}<p class="muted">No limitations were recorded.</p>{% endif %}
+
+<h2>Untested areas</h2>
+{% if bundle.untested_areas %}
+<ul>
+{% for area in bundle.untested_areas %}
+<li><strong>{{ area.code }}</strong>: {{ area.message }}</li>
+{% endfor %}
+</ul>
+{% else %}<p class="muted">No untested areas were recorded.</p>{% endif %}
+
+<h2>Attack-surface inventory</h2>
+<h3>Routes</h3>
+{% if bundle.inventory.routes %}
+<table>
+<thead><tr><th>Method</th><th>Path template</th><th>Observed URL</th><th>Evidence</th><th>First seen</th></tr></thead>
+<tbody>
+{% for route in bundle.inventory.routes %}
+<tr><td>{{ route.method }}</td><td><code>{{ route.path_template }}</code></td><td>{{ route.observed_url }}</td><td>{{ route.evidence_ref or "—" }}</td><td>{{ route.first_seen_at.isoformat() }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No routes were observed in stored evidence.</p>{% endif %}
+
+<h3>Parameters</h3>
+{% if bundle.inventory.parameters %}
+<table>
+<thead><tr><th>Route</th><th>Name</th><th>Location</th><th>Type</th><th>Profile</th><th>Evidence</th></tr></thead>
+<tbody>
+{% for parameter in bundle.inventory.parameters %}
+<tr><td><code>{{ parameter.route_method }} {{ parameter.route_path_template }}</code></td><td><code>{{ parameter.name }}</code></td><td>{{ parameter.location.value }}</td><td>{{ parameter.observed_type.value }}</td><td>{{ parameter.owning_profile }}</td><td>{{ parameter.evidence_ref or "—" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No parameters were observed in stored evidence.</p>{% endif %}
+
+<h3>Forms</h3>
+{% if bundle.inventory.forms %}
+<table>
+<thead><tr><th>Method</th><th>Action URL</th><th>Path template</th><th>Fields</th><th>Profile</th><th>Evidence</th></tr></thead>
+<tbody>
+{% for form in bundle.inventory.forms %}
+<tr><td>{{ form.method }}</td><td>{{ form.action_url }}</td><td><code>{{ form.path_template }}</code></td><td>{{ form.field_names | join(", ") }}</td><td>{{ form.owning_profile }}</td><td>{{ form.evidence_ref or "—" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No forms were observed in stored evidence.</p>{% endif %}
+
+<h3>Objects</h3>
+{% if bundle.inventory.objects %}
+<table>
+<thead><tr><th>Type</th><th>Value</th><th>Owning profile</th><th>Evidence</th><th>Created</th></tr></thead>
+<tbody>
+{% for item in bundle.inventory.objects %}
+<tr><td>{{ item.object_type }}</td><td>{{ item.object_value }}</td><td>{{ item.owning_profile }}</td><td>{{ item.evidence_ref or "—" }}</td><td>{{ item.created_at.isoformat() }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No objects were observed in stored evidence.</p>{% endif %}
+
+<h2>Findings</h2>
+{% if bundle.findings %}
+{% for finding in findings_sorted %}
+<div class="finding">
+<h3>{{ loop.index }}. {{ finding.title }}</h3>
+<p>
+<strong>Finding ID:</strong> <code>{{ finding.finding_id }}</code>
+<span class="badge severity-{{ finding.severity.rating.value }}">{{ finding.severity.rating.value }}</span>
+{% if finding.severity.score is not none %}<span class="muted">CVSS {{ finding.severity.cvss_version }} score {{ finding.severity.score }}</span>{% endif %}
+</p>
+<p><strong>Severity rationale:</strong> {{ finding.severity.rationale }}</p>
+<p><strong>CWE:</strong> {{ finding.classification.cwe }} &middot; <strong>OWASP:</strong> {{ finding.classification.owasp_category }}</p>
+<p><strong>Confidence status:</strong> {{ finding.confidence.status.value }}{% if finding.confidence.score is not none %} (score {{ finding.confidence.score }}){% endif %}</p>
+<p><strong>Affected:</strong> <code>{{ finding.affected.method }}</code> {{ finding.affected.url }}{% if finding.affected.parameter %} (parameter <code>{{ finding.affected.parameter }}</code>){% endif %}</p>
+<p><strong>Proof verified:</strong> {{ "yes" if finding.proof.verified else "no" }}</p>
+<p><strong>Evidence references:</strong> {% for ref in finding.proof.evidence_refs %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<h4>Reproduction steps</h4>
+{% if finding.proof.reproduction_steps %}
+<ol>
+{% for step in finding.proof.reproduction_steps %}<li>{{ step }}</li>{% endfor %}
+</ol>
+{% else %}<p class="muted">No reproduction steps were recorded for this finding.</p>{% endif %}
+<h4>Recorded validation</h4>
+{% set finding_validations = validations_by_finding.get(finding.finding_id, []) %}
+{% if finding_validations %}
+{% for validation in finding_validations %}
+<p><strong>Validator:</strong> <code>{{ validation.validator }}</code> &middot; <strong>Verdict:</strong> {{ validation.verdict.value }}</p>
+<ul>
+{% for name, value in validation.checks | dictsort %}<li>{{ name }}: <span class="{{ "check-pass" if value else "check-fail" }}">{{ "passed" if value else "failed" }}</span></li>{% endfor %}
+{% if validation.markers_matched %}<li>Markers matched: {{ validation.markers_matched | join(", ") }}</li>{% endif %}
+{% if validation.reasons %}<li>Reasons: {{ validation.reasons | join(" | ") }}</li>{% endif %}
+<li>Validation evidence: {% for ref in validation.evidence_refs %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</li>
+</ul>
+{% endfor %}
+{% else %}<p class="muted">No validation result was recorded for this finding. It must not be treated as independently confirmed.</p>{% endif %}
+<p><strong>Remediation:</strong> {{ finding.remediation.summary }}</p>
+</div>
+{% endfor %}
+{% else %}
+<p>No findings were recorded.{% if not bundle.complete %} <strong>This is not a clean result:</strong> see the limitations above.{% endif %}</p>
+{% endif %}
+
+<h2>Tasks and executions</h2>
+<h3>Tasks</h3>
+{% if bundle.tasks %}
+<table>
+<thead><tr><th>Task ID</th><th>Status</th><th>Risk</th><th>Profile</th><th>Objective</th><th>Error</th></tr></thead>
+<tbody>
+{% for task in bundle.tasks %}
+<tr><td><code>{{ task.task_id }}</code></td><td>{{ task.status.value }}</td><td>{{ task.risk_level.value }}</td><td>{{ task.auth_profile_id }}</td><td>{{ task.objective }}</td><td>{{ task.error_code.value if task.error_code else "—" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No tasks were recorded.</p>{% endif %}
+
+<h3>Executions</h3>
+{% if bundle.executions %}
+<table>
+<thead><tr><th>Execution ID</th><th>Task</th><th>Status</th><th>HTTP</th><th>Worker</th><th>Evidence</th></tr></thead>
+<tbody>
+{% for execution in bundle.executions %}
+<tr><td><code>{{ execution.execution_id }}</code></td><td><code>{{ execution.task_id }}</code></td><td>{{ execution.status.value }}</td><td>{{ execution.http_status if execution.http_status is not none else "—" }}</td><td>{{ execution.worker_id }}</td><td>{% for ref in execution.evidence_refs %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No executions were recorded.</p>{% endif %}
+
+<h2>Evidence index</h2>
+{% if bundle.evidence %}
+<table>
+<thead><tr><th>Evidence ID</th><th>Type</th><th>Target</th><th>Profile</th><th>Observed</th><th>Request SHA-256</th><th>Response SHA-256</th></tr></thead>
+<tbody>
+{% for item in bundle.evidence %}
+<tr><td><code>{{ item.evidence_id }}</code></td><td>{{ item.type.value }}</td><td><code>{{ item.target.method }}</code> {{ item.target.url }}</td><td>{{ item.context.auth_profile }}</td><td>{{ item.observed_at.isoformat() }}</td><td><code>{{ item.integrity.request_hash }}</code></td><td>{% if item.integrity.response_hash %}<code>{{ item.integrity.response_hash }}</code>{% else %}—{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No evidence artifacts were recorded.</p>{% endif %}
+
+<h2>Agent hypotheses (proposals only)</h2>
+{% if bundle.hypotheses %}
+<table>
+<thead><tr><th>Hypothesis ID</th><th>Task</th><th>Status</th><th>Statement</th><th>Evidence</th></tr></thead>
+<tbody>
+{% for item in bundle.hypotheses %}
+<tr><td><code>{{ item.hypothesis_id }}</code></td><td><code>{{ item.task_id }}</code></td><td>{{ item.status.value }}</td><td>{{ item.statement }}</td><td>{% for ref in item.evidence_refs %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p class="muted">No agent hypotheses were recorded.</p>{% endif %}
+
+<footer>Generated by Kairos from stored, sanitized records only. No model-authored text is presented as an assessed result.</footer>
+</body>
+</html>

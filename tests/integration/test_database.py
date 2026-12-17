@@ -106,6 +106,22 @@ def _seed_audit(engine: Engine) -> None:
         )
 
 
+def _seed_report_artifact(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO report_artifacts (
+                    report_id, assessment_id, format, object_ref, sha256, version
+                ) VALUES (
+                    'rpt_db', 'asmt_db', 'JSON', 'object://reports/rpt_db',
+                    repeat('a', 64), 1
+                )
+                """
+            )
+        )
+
+
 def _seed_evidence(engine: Engine) -> None:
     now = datetime.now(UTC)
     with engine.begin() as connection:
@@ -129,31 +145,39 @@ def _seed_evidence(engine: Engine) -> None:
         )
 
 
-@pytest.mark.parametrize("table", ["audit_events", "evidence"])
+@pytest.mark.parametrize("table", ["audit_events", "evidence", "report_artifacts"])
 def test_append_only_tables_reject_update(migrated_engine: Engine, table: str) -> None:
     _seed_assessment_and_task(migrated_engine)
     if table == "audit_events":
         _seed_audit(migrated_engine)
         statement = "UPDATE audit_events SET actor = 'tampered' WHERE event_id = 'audit_db'"
-    else:
+    elif table == "evidence":
         _seed_evidence(migrated_engine)
         statement = (
             "UPDATE evidence SET redacted_ref = 'object://tampered' WHERE evidence_id = 'ev_db'"
+        )
+    else:
+        _seed_report_artifact(migrated_engine)
+        statement = (
+            "UPDATE report_artifacts SET sha256 = repeat('b', 64) WHERE report_id = 'rpt_db'"
         )
 
     with pytest.raises(DBAPIError, match="append-only"), migrated_engine.begin() as connection:
         connection.execute(text(statement))
 
 
-@pytest.mark.parametrize("table", ["audit_events", "evidence"])
+@pytest.mark.parametrize("table", ["audit_events", "evidence", "report_artifacts"])
 def test_append_only_tables_reject_delete(migrated_engine: Engine, table: str) -> None:
     _seed_assessment_and_task(migrated_engine)
     if table == "audit_events":
         _seed_audit(migrated_engine)
         statement = "DELETE FROM audit_events WHERE event_id = 'audit_db'"
-    else:
+    elif table == "evidence":
         _seed_evidence(migrated_engine)
         statement = "DELETE FROM evidence WHERE evidence_id = 'ev_db'"
+    else:
+        _seed_report_artifact(migrated_engine)
+        statement = "DELETE FROM report_artifacts WHERE report_id = 'rpt_db'"
 
     with pytest.raises(DBAPIError, match="append-only"), migrated_engine.begin() as connection:
         connection.execute(text(statement))

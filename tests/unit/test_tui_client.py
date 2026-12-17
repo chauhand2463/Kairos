@@ -102,7 +102,7 @@ async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down")
 
-    app = KairosApp(client=_client(handler))
+    app = KairosApp(client=_client(handler), skip_splash=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         banner = app.query_one("#health-banner", Static)
@@ -113,7 +113,7 @@ async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
 async def test_create_form_validation_errors_do_not_render_as_markup() -> None:
     """Pydantic detail contains brackets and must not be parsed as Rich markup."""
     client = FakeKairosClient()
-    app = KairosApp(client=client)
+    app = KairosApp(client=client, skip_splash=True)
     async with app.run_test(size=(120, 40), notifications=True) as pilot:
         await pilot.pause()
         app.query_one("#create-name", Input).value = ""
@@ -145,7 +145,7 @@ async def test_start_requires_typed_authorized_hostname_confirmation() -> None:
         )
     )
     assessment_id = detail.assessment.assessment_id
-    app = KairosApp(client=client)
+    app = KairosApp(client=client, skip_splash=True)
     async with app.run_test(size=(120, 40), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("s")
@@ -173,7 +173,7 @@ async def test_start_requires_typed_authorized_hostname_confirmation() -> None:
 @pytest.mark.asyncio
 async def test_policy_check_modal_shows_deny_for_out_of_scope_target() -> None:
     client = FakeKairosClient.demo()
-    app = KairosApp(client=client)
+    app = KairosApp(client=client, skip_splash=True)
     async with app.run_test(size=(120, 40), notifications=True) as pilot:
         await pilot.pause()
         await pilot.press("k")
@@ -324,7 +324,7 @@ async def test_tui_row_selection_and_duplicate_keys() -> None:
     def detail_text(screen: DetailScreen) -> str:
         return "\n".join(str(widget.content) for widget in screen.query(Static))
 
-    app = KairosApp(client=client)
+    app = KairosApp(client=client, skip_splash=True)
     async with app.run_test(size=(140, 42), notifications=True) as pilot:
         await pilot.pause()
         inspected: dict[str, str] = {}

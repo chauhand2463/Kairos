@@ -15,6 +15,7 @@ from contracts.interfaces import ObjectStore
 if TYPE_CHECKING:
     from api.event_hub import EventHub
     from api.services.assessment_service import AssessmentService
+    from api.services.report_service import ReportService
 
 
 def get_settings(request: Request) -> Settings:
@@ -41,11 +42,16 @@ def get_assessment_service(request: Request) -> AssessmentService:
     return cast("AssessmentService", request.app.state.assessment_service)
 
 
+def get_report_service(request: Request) -> ReportService:
+    return cast("ReportService", request.app.state.report_service)
+
+
 def build_runtime(settings: Settings) -> dict[str, object]:
     """Create shared runtime resources once, when the app starts."""
 
     from api.event_hub import EventHub
     from api.services.assessment_service import AssessmentService
+    from api.services.report_service import ReportService
     from contracts.interfaces import WorkflowEngine
 
     engine = make_engine(settings.database_url)
@@ -71,6 +77,7 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         object_store,
         workflow_engine=workflow_engine,
     )
+    report_service = ReportService(uow_factory, object_store)
     return {
         "engine": engine,
         "uow_factory": uow_factory,
@@ -79,4 +86,5 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         "event_hub": event_hub,
         "workflow_engine": workflow_engine,
         "assessment_service": service,
+        "report_service": report_service,
     }

@@ -46,10 +46,10 @@
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, and the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED). Existing enum values are unchanged."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged."
       },
       "schema_version": "1.0",
-      "sha256": "a1f719389fc97aebfb7c6c9ae1f38dd6dda14cbf38c79448063f419cc7660ef3"
+      "sha256": "3f96894c71ba19e0afb216cae8dadf10aabc37b8c26ee28dbe7fd1d72ae9ba66"
     },
     "evidence": {
       "notes": {},
@@ -65,6 +65,11 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "caf7bf6871e74c1423f987244e9e3099042d5050ef93ecd498602e8b8defa8b0"
+    },
+    "finding_replay": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "3f7194d58aebbb836d512638686bd670e97157b415f9189fb1d7f7a6f563e5aa"
     },
     "hypothesis": {
       "notes": {},
@@ -110,6 +115,31 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "a596fcca20a38d3af19a9298f411f41f7d42fb06fe5b257bbba0e9de3dd39bfd"
+    },
+    "replay_evidence": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "b3d3e450feffd747d2d83f3425e1468f3131a71761f43d428d113c795dda5578"
+    },
+    "replay_supporting_file": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "2c4603b8be8fa4861cef9e197e11361eb6f313cbab5dcd245cb9aa4f379b0030"
+    },
+    "report_artifact": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "53fbfe7b24c5e1d12bc9cbd8d5e660416a2e3a790c2e6a8372dfe0cc81edb097"
+    },
+    "report_bundle": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "f62b931add69c0f5e578281c3da6a7f27f8e27d64eeea54ee35a6606b44f21c5"
+    },
+    "report_limitation": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "3b1e0c0a7130387383c818a101febc01af29d48ec9723b5030eb017969a09017"
     },
     "scope_entry": {
       "notes": {},

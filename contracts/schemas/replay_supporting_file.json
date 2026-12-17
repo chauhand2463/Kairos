@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "description": "A stored object referenced by a finding replay.",
+  "properties": {
+    "kind": {
+      "pattern": "^[A-Z][A-Z0-9_]{1,31}$",
+      "title": "Kind",
+      "type": "string"
+    },
+    "object_ref": {
+      "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+      "title": "Object Ref",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sha256"
+    },
+    "size_bytes": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Size Bytes"
+    }
+  },
+  "required": [
+    "kind",
+    "object_ref"
+  ],
+  "title": "ReplaySupportingFile",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

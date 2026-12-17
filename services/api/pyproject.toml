@@ -9,6 +9,7 @@ dependencies = [
     "aihacker-policy-engine",
     "aihacker-evidence",
     "aihacker-orchestrator",
+    "aihacker-reporting",
     "aihacker-skills",
     "aihacker-workers",
     "fastapi>=0.115",

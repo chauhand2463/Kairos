@@ -5,7 +5,12 @@ description = "AI Hacker workspace member"
 requires-python = ">=3.12"
 dependencies = [
     "aihacker-contracts",
+    "aihacker-policy-engine",
+    "jinja2>=3.1",
 ]
+
+[project.optional-dependencies]
+pdf = ["weasyprint>=62.3"]
 
 [build-system]
 requires = ["hatchling"]

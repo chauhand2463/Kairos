@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
@@ -22,8 +22,7 @@ from contracts.base import ContractModel
 from contracts.enums import (
     ErrorCode,
     LoginType,
-    ParameterLocation,
-    ParameterType,
+    ReportFormat,
     RiskLevel,
     ScanProfile,
     SessionTokenSource,
@@ -31,7 +30,23 @@ from contracts.enums import (
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import Finding, Hypothesis
+from contracts.inventory import (
+    InventoryForm as InventoryForm,
+)
+from contracts.inventory import (
+    InventoryObject as InventoryObject,
+)
+from contracts.inventory import (
+    InventoryParameter as InventoryParameter,
+)
+from contracts.inventory import (
+    InventoryRoute as InventoryRoute,
+)
+from contracts.inventory import (
+    InventorySnapshot as InventorySnapshot,
+)
 from contracts.policy import PolicyDecision
+from contracts.reporting import ReportArtifact
 from contracts.task import Task
 from contracts.validation import (
     require_aware_datetime,
@@ -357,182 +372,6 @@ class HypothesisListResponse(ContractModel):
     total: int = Field(ge=0)
 
 
-class InventoryRoute(ContractModel):
-    """A normalized route derived only from verified response artifacts."""
-
-    method: str
-    path_template: str
-    observed_url: str = Field(min_length=1, max_length=2000)
-    evidence_ref: str | None = None
-    first_seen_at: datetime
-
-    @field_validator("method")
-    @classmethod
-    def _validate_method(cls, value: str) -> str:
-        return validate_http_method(value)
-
-    @field_validator("path_template")
-    @classmethod
-    def _validate_template(cls, value: str) -> str:
-        return validate_path(value)
-
-    @field_validator("observed_url")
-    @classmethod
-    def _validate_observed_url(cls, value: str) -> str:
-        return validate_absolute_http_url(value)
-
-    @field_validator("evidence_ref")
-    @classmethod
-    def _validate_evidence_ref(cls, value: str | None) -> str | None:
-        return None if value is None else validate_id(value)
-
-    @field_validator("first_seen_at")
-    @classmethod
-    def _validate_ts(cls, value: datetime) -> datetime:
-        return require_aware_datetime(value)
-
-
-class InventoryParameter(ContractModel):
-    """A route parameter observed in evidence, never generated from a guess."""
-
-    route_method: str
-    route_path_template: str
-    name: str = Field(min_length=1, max_length=200)
-    location: ParameterLocation
-    observed_type: ParameterType
-    source: str
-    owning_profile: str
-    evidence_ref: str | None = None
-    first_seen_at: datetime
-
-    @field_validator("route_method")
-    @classmethod
-    def _validate_method(cls, value: str) -> str:
-        return validate_http_method(value)
-
-    @field_validator("route_path_template")
-    @classmethod
-    def _validate_template(cls, value: str) -> str:
-        return validate_path(value)
-
-    @field_validator("name")
-    @classmethod
-    def _validate_name(cls, value: str) -> str:
-        return validate_parameter_name(value)
-
-    @field_validator("source")
-    @classmethod
-    def _validate_source(cls, value: str) -> str:
-        return validate_token(value)
-
-    @field_validator("owning_profile")
-    @classmethod
-    def _validate_profile(cls, value: str) -> str:
-        return validate_id(value)
-
-    @field_validator("evidence_ref")
-    @classmethod
-    def _validate_evidence_ref(cls, value: str | None) -> str | None:
-        return None if value is None else validate_id(value)
-
-    @field_validator("first_seen_at")
-    @classmethod
-    def _validate_ts(cls, value: datetime) -> datetime:
-        return require_aware_datetime(value)
-
-
-class InventoryForm(ContractModel):
-    """An HTML form observed in verified response bytes."""
-
-    method: str
-    action_url: str = Field(min_length=1, max_length=2000)
-    path_template: str
-    field_names: list[str] = Field(default_factory=list, max_length=64)
-    owning_profile: str
-    evidence_ref: str | None = None
-    first_seen_at: datetime
-
-    @field_validator("method")
-    @classmethod
-    def _validate_method(cls, value: str) -> str:
-        return validate_http_method(value)
-
-    @field_validator("action_url")
-    @classmethod
-    def _validate_action_url(cls, value: str) -> str:
-        return validate_absolute_http_url(value)
-
-    @field_validator("path_template")
-    @classmethod
-    def _validate_template(cls, value: str) -> str:
-        return validate_path(value)
-
-    @field_validator("field_names")
-    @classmethod
-    def _validate_field_names(cls, values: list[str]) -> list[str]:
-        return [validate_parameter_name(value) for value in values]
-
-    @field_validator("owning_profile")
-    @classmethod
-    def _validate_profile(cls, value: str) -> str:
-        return validate_id(value)
-
-    @field_validator("evidence_ref")
-    @classmethod
-    def _validate_evidence_ref(cls, value: str | None) -> str | None:
-        return None if value is None else validate_id(value)
-
-    @field_validator("first_seen_at")
-    @classmethod
-    def _validate_ts(cls, value: datetime) -> datetime:
-        return require_aware_datetime(value)
-
-
-class InventoryObject(ContractModel):
-    """An object identifier first observed by a specific role or profile."""
-
-    object_type: str
-    object_value: str = Field(min_length=1, max_length=1000)
-    owning_profile: str
-    evidence_ref: str | None = None
-    created_at: datetime
-
-    @field_validator("object_type")
-    @classmethod
-    def _validate_type(cls, value: str) -> str:
-        return validate_token(value)
-
-    @field_validator("owning_profile")
-    @classmethod
-    def _validate_profile(cls, value: str) -> str:
-        return validate_id(value)
-
-    @field_validator("evidence_ref")
-    @classmethod
-    def _validate_evidence_ref(cls, value: str | None) -> str | None:
-        return None if value is None else validate_id(value)
-
-    @field_validator("created_at")
-    @classmethod
-    def _validate_ts(cls, value: datetime) -> datetime:
-        return require_aware_datetime(value)
-
-
-class InventorySnapshot(ContractModel):
-    """Typed read-only view of the evidence-backed discovery inventory."""
-
-    assessment_id: str
-    routes: list[InventoryRoute] = Field(default_factory=list)
-    parameters: list[InventoryParameter] = Field(default_factory=list)
-    forms: list[InventoryForm] = Field(default_factory=list)
-    objects: list[InventoryObject] = Field(default_factory=list)
-
-    @field_validator("assessment_id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        return validate_id(value)
-
-
 class AuditEventListResponse(ContractModel):
     items: list[AuditEvent] = Field(default_factory=list)
     total: int = Field(ge=0)
@@ -586,6 +425,31 @@ class EvidenceView(ContractModel):
     redacted_request_preview: str | None = None
     redacted_response_preview: str | None = None
     integrity_verified: bool = False
+
+
+class GenerateReportRequest(ContractModel):
+    """Request one report artifact in a supported output format."""
+
+    format: ReportFormat = ReportFormat.JSON
+
+
+class ReportArtifactListResponse(ContractModel):
+    items: list[ReportArtifact] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class ReportContent(ContractModel):
+    """One stored report artifact with integrity status and encoded content.
+
+    Text formats are returned as ``utf-8`` text. Binary formats (PDF) are
+    returned base64-encoded with ``content_encoding="base64"``.
+    """
+
+    artifact: ReportArtifact
+    content_type: str = Field(min_length=1, max_length=200)
+    content: str
+    content_encoding: Literal["utf-8", "base64"]
+    integrity_verified: bool
 
 
 class SystemHealth(ContractModel):

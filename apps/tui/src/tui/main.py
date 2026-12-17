@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -44,15 +45,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_check_args(parser)
     args = parser.parse_args(argv)
 
+    skip_splash = (
+        args.check or args.screenshot is not None or os.environ.get("KAIROS_TUI_FAKE") == "1"
+    )
+
     if args.check or args.screenshot is not None:
         client = FakeKairosClient.demo()
-        app = KairosApp(client=client)
+        app = KairosApp(client=client, skip_splash=skip_splash)
         asyncio.run(_check(app, args.screenshot))
         print("TUI check passed: 7 screens mounted with the fake client; no network used")
         return 0
 
     try:
-        app = KairosApp(client=build_client())
+        app = KairosApp(client=build_client(), skip_splash=skip_splash)
     except KairosClientError as exc:
         print(f"kairos: {exc}")
         return 2

@@ -39,6 +39,16 @@ class ScanProfile(StrEnum):
     WEAPONIZED = "WEAPONIZED"
 
 
+class ReportFormat(StrEnum):
+    """Supported report artifact output formats."""
+
+    MARKDOWN = "MARKDOWN"
+    HTML = "HTML"
+    PDF = "PDF"
+    JSON = "JSON"
+    SARIF = "SARIF"
+
+
 SCAN_PROFILE_RANK: Final[dict[ScanProfile, int]] = {
     ScanProfile.PASSIVE: 0,
     ScanProfile.ACTIVE: 1,
@@ -324,6 +334,7 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ActionType": ActionType,
     "RiskLevel": RiskLevel,
     "ScanProfile": ScanProfile,
+    "ReportFormat": ReportFormat,
     "AssessmentState": AssessmentState,
     "TaskStatus": TaskStatus,
     "ErrorCode": ErrorCode,

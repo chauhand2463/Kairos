@@ -40,6 +40,7 @@ dev = [
     "types-pyyaml>=6.0",
     "pg8000>=1.31.6",
     "httpx2>=2.16.2",
+    "jsonschema>=4.23",
 ]
 
 [tool.uv.workspace]
@@ -131,6 +132,8 @@ module = [
     "evidence.*",
     "verification",
     "verification.*",
+    "reporting",
+    "reporting.*",
 ]
 strict = true
 

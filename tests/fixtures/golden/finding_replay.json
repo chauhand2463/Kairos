@@ -1,0 +1,193 @@
+{
+  "agent_role": "TESTER",
+  "assessment_id": "asmt_001",
+  "assessment_state": "AUTHORIZED",
+  "audit_events": [
+    {
+      "action": "evaluate_action",
+      "actor": "policy_engine",
+      "assessment_id": "asmt_001",
+      "decision": "ALLOW",
+      "event_id": "audit_001",
+      "event_type": "POLICY_APPROVED",
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "payload": {
+        "intent_id": "action_001",
+        "reasons": [
+          "origin in scope",
+          "path allowed"
+        ]
+      },
+      "policy_version": "policy-1.0",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schema_version": "1.0",
+      "timestamp": "2026-11-28T12:00:00Z"
+    }
+  ],
+  "exchanges": [
+    {
+      "deciding_response": true,
+      "evidence": {
+        "artifacts": {
+          "request_ref": "object://assessments/asmt_001/requests/req_001",
+          "response_ref": "object://assessments/asmt_001/responses/resp_001",
+          "schema_version": "1.0"
+        },
+        "assessment_id": "asmt_001",
+        "context": {
+          "auth_profile": "user_b",
+          "schema_version": "1.0",
+          "skill_id": "web.authz.object-access",
+          "skill_version": "1.0.0"
+        },
+        "evidence_id": "ev_001",
+        "integrity": {
+          "algorithm": "sha256",
+          "request_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "response_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "schema_version": "1.0"
+        },
+        "observed_at": "2026-11-28T12:00:00Z",
+        "redacted_ref": "object://assessments/asmt_001/redacted/req_001",
+        "schema_version": "1.0",
+        "target": {
+          "method": "GET",
+          "schema_version": "1.0",
+          "url": "https://shop.example.test:443/api/orders/ord_001"
+        },
+        "task_id": "task_001",
+        "type": "HTTP_EXCHANGE"
+      },
+      "integrity_verified": true,
+      "request_preview": "GET /api/orders/ord_001 HTTP/1.1\nCookie: [REDACTED]",
+      "response_preview": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"ok\": true}",
+      "schema_version": "1.0"
+    }
+  ],
+  "finding": {
+    "affected": {
+      "method": "GET",
+      "parameter": "id",
+      "schema_version": "1.0",
+      "url": "https://shop.example.test:443/api/orders/ord_001"
+    },
+    "assessment_id": "asmt_001",
+    "classification": {
+      "cwe": "CWE-639",
+      "owasp_category": "API1:2023",
+      "schema_version": "1.0"
+    },
+    "confidence": {
+      "schema_version": "1.0",
+      "score": 80.0,
+      "status": "PROBABLE"
+    },
+    "finding_id": "finding_001",
+    "proof": {
+      "evidence_refs": [
+        "ev_001",
+        "ev_002"
+      ],
+      "reproduction_steps": [
+        "Authenticate as user_a and request the owner order.",
+        "Authenticate as user_b and request the same order id."
+      ],
+      "schema_version": "1.0",
+      "verified": false
+    },
+    "remediation": {
+      "schema_version": "1.0",
+      "summary": "Enforce object ownership checks on every order read."
+    },
+    "schema_version": "1.0",
+    "severity": {
+      "cvss_version": "3.1",
+      "rating": "HIGH",
+      "rationale": "Cross-user read of order records exposes personal data.",
+      "schema_version": "1.0",
+      "score": 7.5
+    },
+    "title": "Object-level authorization bypass on GET /api/orders/{id}"
+  },
+  "generated_at": "2026-11-28T12:00:00Z",
+  "hypothesis": {
+    "assessment_id": "asmt_001",
+    "created_at": "2026-11-28T12:00:00Z",
+    "evidence_refs": [
+      "ev_001"
+    ],
+    "hypothesis_id": "hyp_001",
+    "schema_version": "1.0",
+    "skill_ref": "web.authz.object-access@1.0.0",
+    "statement": "A second user can read another user's order by changing the order id.",
+    "status": "SUSPECTED",
+    "task_id": "task_001"
+  },
+  "limitations": [
+    {
+      "code": "CONFIDENCE_NOT_CONFIRMED",
+      "message": "Finding finding_001 is PROBABLE, not CONFIRMED.",
+      "schema_version": "1.0",
+      "task_id": null
+    }
+  ],
+  "model_id": "deepseek-flash",
+  "model_profile": "deepseek_fast",
+  "schema_version": "1.0",
+  "skill_id": "web.authz.object-access",
+  "skill_ref": "web.authz.object-access@1.0.0",
+  "skill_version": "1.0.0",
+  "supporting_files": [
+    {
+      "kind": "REQUEST",
+      "object_ref": "object://assessments/asmt_001/requests/req_001",
+      "schema_version": "1.0",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 128
+    }
+  ],
+  "task": {
+    "assessment_id": "asmt_001",
+    "auth_profile_id": "user_a",
+    "created_at": "2026-11-28T12:00:00Z",
+    "dependencies": [],
+    "error_code": null,
+    "expected_evidence": [
+      "HTTP_EXCHANGE",
+      "VALIDATION_CONTROL"
+    ],
+    "max_iterations": 8,
+    "max_runtime_seconds": 300,
+    "objective": "Test object-level authorization on the orders API.",
+    "risk_level": "CONTROLLED",
+    "schema_version": "1.0",
+    "skill_ref": "web.authz.object-access@1.0.0",
+    "status": "QUEUED",
+    "task_id": "task_001",
+    "updated_at": "2026-11-28T12:00:00Z"
+  },
+  "validations": [
+    {
+      "candidate_id": "hyp_001",
+      "checks": {
+        "owner_baseline": true,
+        "repeatable": true,
+        "unauthorized_access": true
+      },
+      "evidence_refs": [
+        "ev_001",
+        "ev_002"
+      ],
+      "markers_matched": [
+        "order_id",
+        "email"
+      ],
+      "reasons": [
+        "differential reproduced with two isolated sessions"
+      ],
+      "schema_version": "1.0",
+      "validator": "authz-validator@1.0.0",
+      "verdict": "PROBABLE"
+    }
+  ]
+}

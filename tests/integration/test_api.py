@@ -11,9 +11,17 @@ from pathlib import Path
 
 import pytest
 from api.app import create_app
-from api.deps import get_assessment_service, get_event_hub, get_settings, get_uow_factory
+from api.deps import (
+    get_assessment_service,
+    get_event_hub,
+    get_report_service,
+    get_settings,
+    get_uow_factory,
+)
 from api.services.assessment_service import AssessmentService
+from api.services.report_service import ReportService
 from api.settings import Settings
+from evidence.hashing import build_integrity
 from evidence.object_store import LocalContentObjectStore
 from fastapi.testclient import TestClient
 from policy_engine.secrets import EncryptedLocalSecretStore
@@ -25,12 +33,24 @@ from contracts.enums import (
     ConfidenceStatus,
     EvidenceType,
     RiskLevel,
+    SeverityRating,
     TaskStatus,
 )
+from contracts.evidence import EvidenceArtifacts
 from contracts.fakes import FakeWorkflowEngine
-from contracts.finding import Hypothesis
+from contracts.finding import (
+    Finding,
+    FindingAffected,
+    FindingClassification,
+    FindingConfidence,
+    FindingProof,
+    FindingRemediation,
+    FindingSeverity,
+    Hypothesis,
+)
+from contracts.reporting import ReportBundle
 from contracts.task import Task
-from tests.fixtures.samples import sample_task
+from tests.fixtures.samples import sample_evidence, sample_task
 
 
 class _FakeEventHub:
@@ -70,15 +90,18 @@ def api_client(
     objects = LocalContentObjectStore(settings.object_root)
     workflow_engine = FakeWorkflowEngine()
     service = AssessmentService(factory, secrets, objects, workflow_engine=workflow_engine)
+    report_service = ReportService(factory, objects)
     hub = _FakeEventHub()
     app = create_app(settings)
     app.state.uow_factory = factory
     app.state.assessment_service = service
+    app.state.report_service = report_service
     app.state.event_hub = hub
     app.state.workflow_engine = workflow_engine
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_uow_factory] = lambda: factory
     app.dependency_overrides[get_assessment_service] = lambda: service
+    app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_event_hub] = lambda: hub
     with TestClient(app) as client:
         yield client, settings, hub
@@ -426,3 +449,156 @@ def test_websocket_replays_ordered_events(
     assert [first.seq, second.seq] == [2, 3]
     assert first.event_type == "ASSESSMENT_STATE_CHANGED"
     assert second.event_type == "ASSESSMENT_PAUSED"
+
+
+def test_generate_list_and_fetch_report_artifact(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+
+    generated = client.post(
+        f"/assessments/{assessment_id}/reports",
+        headers=auth,
+        json={"format": "JSON"},
+    )
+    assert generated.status_code == 201, generated.text
+    artifact = generated.json()
+    assert artifact["format"] == "JSON"
+    assert artifact["version"] == 1
+    assert artifact["object_ref"].startswith("object://")
+
+    listing = client.get(f"/assessments/{assessment_id}/reports", headers=auth)
+    assert listing.status_code == 200
+    assert listing.json()["total"] == 1
+
+    content = client.get(
+        f"/assessments/{assessment_id}/reports/{artifact['report_id']}",
+        headers=auth,
+    )
+    assert content.status_code == 200
+    body = content.json()
+    assert body["integrity_verified"] is True
+    assert body["content_encoding"] == "utf-8"
+    bundle = ReportBundle.model_validate_json(body["content"])
+    assert bundle.complete is False
+    codes = {item.code for item in bundle.limitations}
+    assert "ASSESSMENT_NOT_COMPLETED" in codes
+    assert "NO_TASKS_RECORDED" in codes
+    assert "NO_EVIDENCE_RECORDED" in codes
+    assert "phase1-secret-value" not in body["content"]
+
+    second = client.post(
+        f"/assessments/{assessment_id}/reports",
+        headers=auth,
+        json={"format": "JSON"},
+    )
+    assert second.status_code == 201
+    assert second.json()["version"] == 2
+
+    events = client.get(f"/assessments/{assessment_id}/events", headers=auth).json()
+    assert [item["event_type"] for item in events["items"]].count("REPORT_GENERATED") == 2
+    audit = client.get("/audit", headers=auth).json()
+    assert any(item["event_type"] == "REPORT_GENERATED" for item in audit["items"])
+
+    missing = client.get(
+        f"/assessments/{assessment_id}/reports/rpt_missing",
+        headers=auth,
+    )
+    assert missing.status_code == 404
+
+
+def test_finding_replay_endpoint_reconstructs_stored_records(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    migrated_engine: Engine,
+) -> None:
+    client, settings, _ = api_client
+    assessment_id = _create(client, auth)
+    objects = LocalContentObjectStore(settings.object_root)
+    request_bytes = b"GET /api/orders/ord_001 HTTP/1.1\r\n\r\n"
+    response_bytes = b"HTTP/1.1 200 OK\r\n\r\n{}"
+    request_key = f"raw/report/{assessment_id}/request"
+    response_key = f"raw/report/{assessment_id}/response"
+    asyncio.run(objects.put(request_key, request_bytes, "application/http"))
+    asyncio.run(objects.put(response_key, response_bytes, "application/http"))
+
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    task = sample_task().model_copy(
+        update={
+            "assessment_id": assessment_id,
+            "status": TaskStatus.SUCCEEDED,
+        }
+    )
+    evidence = sample_evidence().model_copy(
+        update={
+            "assessment_id": assessment_id,
+            "task_id": task.task_id,
+            "artifacts": EvidenceArtifacts(
+                request_ref=f"object://{request_key}",
+                response_ref=f"object://{response_key}",
+            ),
+            "integrity": build_integrity(request_bytes, response_bytes),
+        }
+    )
+    finding = Finding(
+        finding_id="fnd_report_001",
+        assessment_id=assessment_id,
+        title="Object-level authorization bypass on GET /api/orders/{id}",
+        classification=FindingClassification(cwe="CWE-639", owasp_category="API1:2023"),
+        severity=FindingSeverity(
+            rating=SeverityRating.HIGH,
+            rationale="Cross-user read of order records exposes personal data.",
+        ),
+        confidence=FindingConfidence(status=ConfidenceStatus.CONFIRMED),
+        affected=FindingAffected(url=evidence.target.url, method="GET", parameter="id"),
+        proof=FindingProof(
+            evidence_refs=[evidence.evidence_id],
+            reproduction_steps=["Replay the stored request through the scope-aware proxy."],
+            verified=True,
+        ),
+        remediation=FindingRemediation(summary="Enforce object ownership checks server-side."),
+    )
+    with factory() as unit:
+        unit.tasks.create(task)
+        unit.evidence.create(evidence)
+        unit.findings.upsert(finding)
+        unit.audit.append(
+            event_type="FINDING_CONFIRMED",
+            actor="validator",
+            action="confirm_finding",
+            timestamp=datetime.now(UTC),
+            assessment_id=assessment_id,
+            payload={
+                "finding_id": finding.finding_id,
+                "validator": "differential-control@0.1.0",
+                "checks": {
+                    "marker_in_test": True,
+                    "marker_absent_from_control": True,
+                    "responses_differ": True,
+                },
+                "evidence_refs": [evidence.evidence_id],
+            },
+        )
+
+    response = client.get(
+        f"/assessments/{assessment_id}/findings/{finding.finding_id}/replay",
+        headers=auth,
+    )
+    assert response.status_code == 200, response.text
+    replay = response.json()
+    assert replay["finding"]["finding_id"] == finding.finding_id
+    assert replay["task"]["task_id"] == task.task_id
+    assert replay["exchanges"][0]["integrity_verified"] is True
+    assert replay["exchanges"][0]["deciding_response"] is True
+    assert replay["validations"][0]["verdict"] == "CONFIRMED"
+    codes = {item["code"] for item in replay["limitations"]}
+    assert "AGENT_PROVENANCE_NOT_RECORDED" in codes
+    assert "MODEL_PROVENANCE_NOT_RECORDED" in codes
+    assert "VALIDATION_RECORD_RECONSTRUCTED" in codes
+
+    missing = client.get(
+        f"/assessments/{assessment_id}/findings/fnd_missing/replay",
+        headers=auth,
+    )
+    assert missing.status_code == 404

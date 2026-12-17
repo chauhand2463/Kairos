@@ -3,13 +3,6 @@
 from __future__ import annotations
 
 from contracts.action import ActionIntent, Target
-from contracts.api_models import (
-    InventoryForm,
-    InventoryObject,
-    InventoryParameter,
-    InventoryRoute,
-    InventorySnapshot,
-)
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
@@ -17,8 +10,23 @@ from contracts.base import ContractModel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import DifferentialControl, Finding, Hypothesis, ValidationResult
+from contracts.inventory import (
+    InventoryForm,
+    InventoryObject,
+    InventoryParameter,
+    InventoryRoute,
+    InventorySnapshot,
+)
 from contracts.model import ModelRequest, ModelResponse
 from contracts.policy import PolicyDecision
+from contracts.reporting import (
+    FindingReplay,
+    ReplayEvidence,
+    ReplaySupportingFile,
+    ReportArtifact,
+    ReportBundle,
+    ReportLimitation,
+)
 from contracts.skill import SkillManifest
 from contracts.task import Task
 from contracts.tool import ToolManifest
@@ -49,4 +57,10 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "InventoryObject": InventoryObject,
     "InventorySnapshot": InventorySnapshot,
     "ToolManifest": ToolManifest,
+    "ReportArtifact": ReportArtifact,
+    "ReportLimitation": ReportLimitation,
+    "ReportBundle": ReportBundle,
+    "ReplayEvidence": ReplayEvidence,
+    "ReplaySupportingFile": ReplaySupportingFile,
+    "FindingReplay": FindingReplay,
 }

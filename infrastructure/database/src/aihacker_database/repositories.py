@@ -50,6 +50,7 @@ from contracts.finding import (
     FindingSeverity,
     Hypothesis,
 )
+from contracts.reporting import ReportArtifact
 from contracts.task import Task
 
 _UNSET: Any = object()
@@ -1406,6 +1407,73 @@ class ObjectRepository:
         ]
 
 
+class ReportArtifactRepository:
+    """Immutable report artifact rows; rows are never updated or deleted."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, artifact: ReportArtifact) -> ReportArtifact:
+        row = models.ReportArtifact(
+            report_id=artifact.report_id,
+            assessment_id=artifact.assessment_id,
+            format=artifact.format.value,
+            object_ref=artifact.object_ref,
+            sha256=artifact.sha256,
+            version=artifact.version,
+            created_at=artifact.created_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return artifact
+
+    def get(self, report_id: str) -> ReportArtifact | None:
+        row = self._session.get(models.ReportArtifact, report_id)
+        return None if row is None else _report_artifact_contract(row)
+
+    def list(self, assessment_id: str) -> builtins.list[ReportArtifact]:
+        rows = (
+            self._session.execute(
+                select(models.ReportArtifact)
+                .where(models.ReportArtifact.assessment_id == assessment_id)
+                .order_by(models.ReportArtifact.created_at, models.ReportArtifact.report_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [_report_artifact_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        return int(
+            self._session.scalar(
+                select(func.count())
+                .select_from(models.ReportArtifact)
+                .where(models.ReportArtifact.assessment_id == assessment_id)
+            )
+            or 0
+        )
+
+    def next_version(self, assessment_id: str) -> int:
+        value = self._session.scalar(
+            select(func.coalesce(func.max(models.ReportArtifact.version), 0)).where(
+                models.ReportArtifact.assessment_id == assessment_id
+            )
+        )
+        return int(value or 0) + 1
+
+
+def _report_artifact_contract(row: models.ReportArtifact) -> ReportArtifact:
+    return ReportArtifact(
+        report_id=row.report_id,
+        assessment_id=row.assessment_id,
+        format=row.format,
+        object_ref=row.object_ref,
+        sha256=row.sha256,
+        version=row.version,
+        created_at=row.created_at,
+    )
+
+
 class UnitOfWork:
     """One transaction with every repository the Phase 1 core needs."""
 
@@ -1426,6 +1494,7 @@ class UnitOfWork:
         self.routes = RouteRepository(session)
         self.parameters = ParameterRepository(session)
         self.forms = FormRepository(session)
+        self.reports = ReportArtifactRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

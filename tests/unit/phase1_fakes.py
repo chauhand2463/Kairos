@@ -22,6 +22,7 @@ from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import Finding, Hypothesis
 from contracts.interfaces import StoredObject
+from contracts.reporting import ReportArtifact
 from contracts.task import Task
 
 UNIT_TEST_NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -117,6 +118,7 @@ class InMemoryWorkflowStore:
         self.parameters: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.forms: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.objects: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self.report_artifacts: dict[str, ReportArtifact] = {}
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.intent_rows: list[Any] = []
@@ -535,6 +537,32 @@ class FakeHypothesisRepository:
         ]
 
 
+class FakeReportArtifactRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def create(self, artifact: ReportArtifact) -> ReportArtifact:
+        self._store.report_artifacts[artifact.report_id] = artifact
+        return artifact
+
+    def get(self, report_id: str) -> ReportArtifact | None:
+        return self._store.report_artifacts.get(report_id)
+
+    def list(self, assessment_id: str) -> list[ReportArtifact]:
+        return [
+            artifact
+            for artifact in self._store.report_artifacts.values()
+            if artifact.assessment_id == assessment_id
+        ]
+
+    def count(self, assessment_id: str) -> int:
+        return len(self.list(assessment_id))
+
+    def next_version(self, assessment_id: str) -> int:
+        versions = [artifact.version for artifact in self.list(assessment_id)]
+        return max(versions, default=0) + 1
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -553,6 +581,7 @@ class FakeUnitOfWork:
         self.parameters = FakeParameterRepository(store)
         self.forms = FakeFormRepository(store)
         self.objects = FakeObjectRepository(store)
+        self.reports = FakeReportArtifactRepository(store)
         self.audit = FakeAuditRepository(store)
         self.outbox = FakeOutboxRepository(store)
 

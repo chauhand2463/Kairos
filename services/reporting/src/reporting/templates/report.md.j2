@@ -1,0 +1,248 @@
+# Kairos Assessment Report: {{ bundle.assessment.name | md_escape }}
+
+**Report status:** {{ "COMPLETE" if bundle.complete else "INCOMPLETE — DO NOT TREAT AS CLEAN" }}
+**Report ID:** `{{ bundle.report_id | md_escape }}`
+**Assessment ID:** `{{ bundle.assessment_id | md_escape }}`
+**Generated at:** {{ bundle.generated_at.isoformat() | md_escape }}
+**Assessment state:** {{ bundle.assessment.state.value | md_escape }}
+**Audit chain valid:** {{ "yes" if bundle.audit_chain_valid else "no" }}
+**Scan profile:** {{ bundle.rules.scan_profile.value | md_escape }}
+
+{% if not bundle.complete %}
+> This report is **not complete**. Every recorded limitation is listed below. An
+> incomplete assessment must never be read as a clean result.
+{% else %}
+> This report is complete for the recorded scope: the assessment reached
+> COMPLETED, every recorded task succeeded, evidence exists, and the audit hash
+> chain verifies.
+{% endif %}
+
+## Executive summary
+
+- Tasks recorded: {{ bundle.tasks | length }}
+- Executions recorded: {{ bundle.executions | length }}
+- Evidence artifacts recorded: {{ bundle.evidence | length }}
+- Findings recorded: {{ bundle.findings | length }}
+- CONFIRMED findings: {{ finding_counts.get("CONFIRMED", 0) }}
+- PROBABLE findings: {{ finding_counts.get("PROBABLE", 0) }}
+- SUSPECTED findings: {{ finding_counts.get("SUSPECTED", 0) }}
+- INCONCLUSIVE findings: {{ finding_counts.get("INCONCLUSIVE", 0) }}
+- Limitations: {{ bundle.limitations | length }}
+- Untested areas: {{ bundle.untested_areas | length }}
+
+## Scope and authorization
+
+- Authorized by: {{ bundle.rules.authorization.approved_by | md_escape }}
+- Authorization expires: {{ bundle.rules.authorization.expires_at.isoformat() | md_escape }}
+- Origins: {{ bundle.rules.target.origins | join(", ") | md_escape }}
+- Allowed paths: {{ bundle.rules.target.allowed_paths | join(", ") | md_escape }}
+- Excluded paths: {{ bundle.rules.target.excluded_paths | join(", ") | md_escape }}
+- Permitted profiles: {{ bundle.rules.permitted_profiles | join(", ") | md_escape }}
+- Wildcard origins allowed: {{ "yes" if bundle.rules.allow_wildcard_origins else "no" }}
+- Private ranges allowed: {{ "yes" if bundle.rules.allow_private_ranges else "no" }}
+- Weaponized profile allowed: {{ "yes" if bundle.rules.allow_weaponized else "no" }}
+{% if bundle.rules.notes %}
+- Engagement notes: {{ bundle.rules.notes | md_escape }}
+{% endif %}
+
+### Recorded scope entries
+
+{% if bundle.scope_entries %}
+| Scope ID | Origin | Path | Methods | Excluded |
+| --- | --- | --- | --- | --- |
+{% for entry in bundle.scope_entries %}
+| `{{ entry.scope_id | md_escape }}` | {{ entry.origin | md_escape }} | `{{ entry.path | md_escape }}` | {{ entry.methods | join(", ") | md_escape }} | {{ "yes" if entry.excluded else "no" }} |
+{% endfor %}
+{% else %}
+No scope entries were recorded.
+{% endif %}
+
+## Limitations
+
+{% if bundle.limitations %}
+{% for limitation in bundle.limitations %}
+- **{{ limitation.code | md_escape }}**{% if limitation.task_id %} (task `{{ limitation.task_id | md_escape }}`){% endif %}: {{ limitation.message | md_escape }}
+{% endfor %}
+{% else %}
+No limitations were recorded.
+{% endif %}
+
+## Untested areas
+
+{% if bundle.untested_areas %}
+{% for area in bundle.untested_areas %}
+- **{{ area.code | md_escape }}**: {{ area.message | md_escape }}
+{% endfor %}
+{% else %}
+No untested areas were recorded.
+{% endif %}
+
+## Attack-surface inventory
+
+### Routes
+
+{% if bundle.inventory.routes %}
+| Method | Path template | Observed URL | Evidence | First seen |
+| --- | --- | --- | --- | --- |
+{% for route in bundle.inventory.routes %}
+| {{ route.method | md_escape }} | `{{ route.path_template | md_escape }}` | {{ route.observed_url | md_escape }} | {{ route.evidence_ref or "—" | md_escape }} | {{ route.first_seen_at.isoformat() | md_escape }} |
+{% endfor %}
+{% else %}
+No routes were observed in stored evidence.
+{% endif %}
+
+### Parameters
+
+{% if bundle.inventory.parameters %}
+| Route | Name | Location | Type | Profile | Evidence |
+| --- | --- | --- | --- | --- | --- |
+{% for parameter in bundle.inventory.parameters %}
+| `{{ parameter.route_method }} {{ parameter.route_path_template | md_escape }}` | `{{ parameter.name | md_escape }}` | {{ parameter.location.value | md_escape }} | {{ parameter.observed_type.value | md_escape }} | {{ parameter.owning_profile | md_escape }} | {{ parameter.evidence_ref or "—" | md_escape }} |
+{% endfor %}
+{% else %}
+No parameters were observed in stored evidence.
+{% endif %}
+
+### Forms
+
+{% if bundle.inventory.forms %}
+| Method | Action URL | Path template | Fields | Profile | Evidence |
+| --- | --- | --- | --- | --- | --- |
+{% for form in bundle.inventory.forms %}
+| {{ form.method | md_escape }} | {{ form.action_url | md_escape }} | `{{ form.path_template | md_escape }}` | {{ form.field_names | join(", ") | md_escape }} | {{ form.owning_profile | md_escape }} | {{ form.evidence_ref or "—" | md_escape }} |
+{% endfor %}
+{% else %}
+No forms were observed in stored evidence.
+{% endif %}
+
+### Objects
+
+{% if bundle.inventory.objects %}
+| Type | Value | Owning profile | Evidence | Created |
+| --- | --- | --- | --- | --- |
+{% for item in bundle.inventory.objects %}
+| {{ item.object_type | md_escape }} | {{ item.object_value | md_escape }} | {{ item.owning_profile | md_escape }} | {{ item.evidence_ref or "—" | md_escape }} | {{ item.created_at.isoformat() | md_escape }} |
+{% endfor %}
+{% else %}
+No objects were observed in stored evidence.
+{% endif %}
+
+## Findings
+
+{% if bundle.findings %}
+{% for finding in findings_sorted %}
+### {{ loop.index }}. {{ finding.title | md_escape }}
+
+- **Finding ID:** `{{ finding.finding_id | md_escape }}`
+- **Severity:** {{ finding.severity.rating.value | md_escape }}{% if finding.severity.score is not none %} (CVSS {{ finding.severity.cvss_version | md_escape }} score {{ finding.severity.score }}){% endif %}
+
+- **Severity rationale:** {{ finding.severity.rationale | md_escape }}
+- **CWE:** {{ finding.classification.cwe | md_escape }}
+- **OWASP:** {{ finding.classification.owasp_category | md_escape }}
+- **Confidence status:** {{ finding.confidence.status.value | md_escape }}{% if finding.confidence.score is not none %} (score {{ finding.confidence.score }}){% endif %}
+
+- **Affected:** `{{ finding.affected.method | md_escape }}` {{ finding.affected.url | md_escape }}{% if finding.affected.parameter %} (parameter `{{ finding.affected.parameter | md_escape }}`){% endif %}
+
+- **Proof verified:** {{ "yes" if finding.proof.verified else "no" }}
+- **Evidence references:** {% for ref in finding.proof.evidence_refs %}`{{ ref | md_escape }}`{% if not loop.last %}, {% endif %}{% endfor %}
+
+#### Reproduction steps
+
+{% if finding.proof.reproduction_steps %}
+{% for step in finding.proof.reproduction_steps %}
+{{ loop.index }}. {{ step | md_escape }}
+{% endfor %}
+{% else %}
+No reproduction steps were recorded for this finding.
+{% endif %}
+
+#### Recorded validation
+
+{% set finding_validations = validations_by_finding.get(finding.finding_id, []) %}
+{% if finding_validations %}
+{% for validation in finding_validations %}
+- Validator: `{{ validation.validator | md_escape }}`
+- Verdict: {{ validation.verdict.value | md_escape }}
+- Checks:
+{% for name, value in validation.checks | dictsort %}
+  - {{ name | md_escape }}: {{ "passed" if value else "failed" }}
+{% endfor %}
+{% if validation.markers_matched %}
+- Markers matched: {{ validation.markers_matched | join(", ") | md_escape }}
+{% endif %}
+{% if validation.reasons %}
+- Reasons: {{ validation.reasons | join(" | ") | md_escape }}
+{% endif %}
+- Validation evidence: {% for ref in validation.evidence_refs %}`{{ ref | md_escape }}`{% if not loop.last %}, {% endif %}{% endfor %}
+
+{% endfor %}
+{% else %}
+No validation result was recorded for this finding. It must not be treated as
+independently confirmed.
+{% endif %}
+
+#### Remediation
+
+{{ finding.remediation.summary | md_escape }}
+
+{% endfor %}
+{% else %}
+No findings were recorded.{% if not bundle.complete %} This is **not** a clean
+result: see the limitations above.{% endif %}
+
+{% endif %}
+
+## Tasks and executions
+
+### Tasks
+
+{% if bundle.tasks %}
+| Task ID | Status | Risk | Profile | Objective | Error |
+| --- | --- | --- | --- | --- | --- |
+{% for task in bundle.tasks %}
+| `{{ task.task_id | md_escape }}` | {{ task.status.value | md_escape }} | {{ task.risk_level.value | md_escape }} | {{ task.auth_profile_id | md_escape }} | {{ task.objective | md_escape }} | {{ task.error_code.value if task.error_code else "—" | md_escape }} |
+{% endfor %}
+{% else %}
+No tasks were recorded.
+{% endif %}
+
+### Executions
+
+{% if bundle.executions %}
+| Execution ID | Task | Status | HTTP | Worker | Evidence |
+| --- | --- | --- | --- | --- | --- |
+{% for execution in bundle.executions %}
+| `{{ execution.execution_id | md_escape }}` | `{{ execution.task_id | md_escape }}` | {{ execution.status.value | md_escape }} | {{ execution.http_status if execution.http_status is not none else "—" }} | {{ execution.worker_id | md_escape }} | {% for ref in execution.evidence_refs %}`{{ ref | md_escape }}`{% if not loop.last %}, {% endif %}{% endfor %} |
+{% endfor %}
+{% else %}
+No executions were recorded.
+{% endif %}
+
+## Evidence index
+
+{% if bundle.evidence %}
+| Evidence ID | Type | Target | Profile | Observed | Request SHA-256 | Response SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for item in bundle.evidence %}
+| `{{ item.evidence_id | md_escape }}` | {{ item.type.value | md_escape }} | `{{ item.target.method | md_escape }}` {{ item.target.url | md_escape }} | {{ item.context.auth_profile | md_escape }} | {{ item.observed_at.isoformat() | md_escape }} | `{{ item.integrity.request_hash | md_escape }}` | {% if item.integrity.response_hash %}`{{ item.integrity.response_hash | md_escape }}`{% else %}—{% endif %} |
+{% endfor %}
+{% else %}
+No evidence artifacts were recorded.
+{% endif %}
+
+## Agent hypotheses (proposals only)
+
+{% if bundle.hypotheses %}
+| Hypothesis ID | Task | Status | Statement | Evidence |
+| --- | --- | --- | --- | --- |
+{% for item in bundle.hypotheses %}
+| `{{ item.hypothesis_id | md_escape }}` | `{{ item.task_id | md_escape }}` | {{ item.status.value | md_escape }} | {{ item.statement | md_escape }} | {% for ref in item.evidence_refs %}`{{ ref | md_escape }}`{% if not loop.last %}, {% endif %}{% endfor %} |
+{% endfor %}
+{% else %}
+No agent hypotheses were recorded.
+{% endif %}
+
+---
+
+Generated by Kairos from stored, sanitized records only. No model-authored text
+is presented as an assessed result.

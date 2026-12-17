@@ -5,13 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from contracts.action import ActionIntent, Target
-from contracts.api_models import (
-    InventoryForm,
-    InventoryObject,
-    InventoryParameter,
-    InventoryRoute,
-    InventorySnapshot,
-)
 from contracts.assessment import (
     Assessment,
     AuthorizationGrant,
@@ -38,6 +31,7 @@ from contracts.enums import (
     ModelOutcome,
     ParameterLocation,
     ParameterType,
+    ReportFormat,
     RiskLevel,
     SessionTokenSource,
     SeverityRating,
@@ -62,8 +56,23 @@ from contracts.finding import (
     Hypothesis,
     ValidationResult,
 )
+from contracts.inventory import (
+    InventoryForm,
+    InventoryObject,
+    InventoryParameter,
+    InventoryRoute,
+    InventorySnapshot,
+)
 from contracts.model import ModelRequest, ModelResponse
 from contracts.policy import PolicyDecision
+from contracts.reporting import (
+    FindingReplay,
+    ReplayEvidence,
+    ReplaySupportingFile,
+    ReportArtifact,
+    ReportBundle,
+    ReportLimitation,
+)
 from contracts.skill import (
     SkillAccounts,
     SkillManifest,
@@ -516,6 +525,100 @@ def sample_tool_manifest() -> ToolManifest:
     )
 
 
+def sample_report_artifact() -> ReportArtifact:
+    return ReportArtifact(
+        report_id="rpt_001",
+        assessment_id="asmt_001",
+        format=ReportFormat.JSON,
+        object_ref="object://reports/asmt_001/rpt_001/report.json",
+        sha256=HASH_A,
+        version=1,
+        created_at=NOW,
+    )
+
+
+def sample_report_limitation() -> ReportLimitation:
+    return ReportLimitation(
+        code="TASK_UNFINISHED",
+        message="Task task_001 is QUEUED and has not completed.",
+        task_id="task_001",
+    )
+
+
+def sample_report_bundle() -> ReportBundle:
+    return ReportBundle(
+        report_id="rpt_001",
+        assessment_id="asmt_001",
+        generated_at=NOW,
+        complete=False,
+        assessment=sample_assessment(),
+        rules=sample_engagement_rules(),
+        scope_entries=[sample_scope_entry()],
+        inventory=sample_inventory_snapshot(),
+        tasks=[sample_task()],
+        executions=[sample_execution_result()],
+        evidence=[sample_evidence()],
+        hypotheses=[sample_hypothesis()],
+        findings=[sample_finding()],
+        validations=[sample_validation_result()],
+        limitations=[sample_report_limitation()],
+        untested_areas=[
+            ReportLimitation(
+                code="EXCLUDED_PATH",
+                message="/admin is excluded by the engagement rules.",
+            )
+        ],
+        audit_chain_valid=True,
+    )
+
+
+def sample_replay_evidence() -> ReplayEvidence:
+    evidence = sample_evidence()
+    return ReplayEvidence(
+        evidence=evidence,
+        integrity_verified=True,
+        deciding_response=True,
+        request_preview="GET /api/orders/ord_001 HTTP/1.1\nCookie: [REDACTED]",
+        response_preview='HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"ok": true}',
+    )
+
+
+def sample_replay_supporting_file() -> ReplaySupportingFile:
+    return ReplaySupportingFile(
+        kind="REQUEST",
+        object_ref=sample_evidence().artifacts.request_ref,
+        sha256=HASH_A,
+        size_bytes=128,
+    )
+
+
+def sample_finding_replay() -> FindingReplay:
+    return FindingReplay(
+        finding=sample_finding(),
+        assessment_id="asmt_001",
+        generated_at=NOW,
+        assessment_state=AssessmentState.AUTHORIZED,
+        skill_ref="web.authz.object-access@1.0.0",
+        skill_id="web.authz.object-access",
+        skill_version="1.0.0",
+        agent_role=AgentRole.TESTER,
+        model_profile="deepseek_fast",
+        model_id="deepseek-flash",
+        task=sample_task(),
+        hypothesis=sample_hypothesis(),
+        exchanges=[sample_replay_evidence()],
+        validations=[sample_validation_result()],
+        supporting_files=[sample_replay_supporting_file()],
+        audit_events=[sample_audit_event()],
+        limitations=[
+            ReportLimitation(
+                code="CONFIDENCE_NOT_CONFIRMED",
+                message="Finding finding_001 is PROBABLE, not CONFIRMED.",
+            )
+        ],
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -543,4 +646,10 @@ def sample_contracts() -> dict[str, ContractModel]:
         "inventory_object": sample_inventory_object(),
         "inventory_snapshot": sample_inventory_snapshot(),
         "tool_manifest": sample_tool_manifest(),
+        "report_artifact": sample_report_artifact(),
+        "report_limitation": sample_report_limitation(),
+        "report_bundle": sample_report_bundle(),
+        "replay_evidence": sample_replay_evidence(),
+        "replay_supporting_file": sample_replay_supporting_file(),
+        "finding_replay": sample_finding_replay(),
     }

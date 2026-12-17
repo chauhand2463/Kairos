@@ -1,0 +1,10 @@
+{
+  "assessment_id": "asmt_001",
+  "created_at": "2026-11-28T12:00:00Z",
+  "format": "JSON",
+  "object_ref": "object://reports/asmt_001/rpt_001/report.json",
+  "report_id": "rpt_001",
+  "schema_version": "1.0",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "version": 1
+}

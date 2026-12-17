@@ -72,6 +72,35 @@ the full contract record; values are escaped, never interpreted as markup.
 """
 
 
+class KairosSplash(ModalScreen[None]):
+    """Entry branding screen with 'kairos'.
+
+    shortcut: Textual 8 removed ``textual.animation``; this is a static splash.
+    Upgrade path: re-add motion through ``App.animator`` if the product wants it.
+    """
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("space", "skip", "Skip", show=True),
+        Binding("escape", "skip", "Skip", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Center(), Vertical(id="splash-container"):
+            yield Static("KAIROS", id="splash-title")
+            yield Static("Assessment Shell", id="splash-subtitle")
+            yield Static("■■■■■", id="splash-bar")
+            yield Static("[dim]Press Space to skip[/]", id="splash-hint")
+
+    def on_mount(self) -> None:
+        self.set_timer(1.8, self._dismiss)
+
+    def _dismiss(self) -> None:
+        self.dismiss(None)
+
+    def action_skip(self) -> None:
+        self._dismiss()
+
+
 def _markup(value: object) -> str:
     return escape(str(value))
 
@@ -280,10 +309,11 @@ class KairosApp(App[None]):
         Binding("q", "quit", "Quit", show=True),
     ]
 
-    def __init__(self, client: KairosClient | None = None) -> None:
+    def __init__(self, client: KairosClient | None = None, *, skip_splash: bool = False) -> None:
         super().__init__()
         self._client = client if client is not None else HttpKairosClient.from_env()
         self._owns_client = client is None
+        self._skip_splash = skip_splash
         self._selected_id: str | None = None
         self._last_seq = 0
         self._policy_rows: dict[str, list[tuple[str, str, str, str]]] = {}
@@ -374,7 +404,15 @@ class KairosApp(App[None]):
         yield Footer()
 
     # ---------------------------------------------------------------- lifecycle
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
+        if not self._skip_splash:
+            self.run_worker(self._show_splash(), exclusive=True)
+        else:
+            self._refresh_all()
+
+    async def _show_splash(self) -> None:
+        """Show splash animation, then refresh."""
+        await self.push_screen_wait(KairosSplash())
         self._refresh_all()
 
     def on_unmount(self) -> None:

@@ -78,6 +78,7 @@ jobs:
           services/policy_engine/src
           services/evidence/src
           services/verification/src
+          services/reporting/src
           infrastructure/database/src
           services/api/src
           services/orchestrator/src

@@ -4,8 +4,9 @@
 > Last verified: **2026-12-17** — Windows dev box — Phase **0 complete**, Phase **1 walking
 > skeleton implemented**, with additive scan profiles, deterministic active analysis,
 > model gateway, agent hypothesis loop, differential confirmation, tool registry,
-> authenticated public API on `api.<domain>` (deployment artifacts/runbook only),
-> scrollable TUI record inspection, and CI/CD validated locally.
+> deterministic reporting/replay slice, authenticated public API on `api.<domain>`
+> (deployment artifacts/runbook only), scrollable TUI record inspection, and CI/CD
+> validated locally.
 > Source of truth for intent: `CLAUDE.md`,
 > `docs/AI_Hacker_Architecture_Blueprint.md`,
 > `docs/AI_Hacker_Phase_Build_Plan_and_Knowledge_Ingestion.md`.
@@ -24,6 +25,13 @@ Active coverage is additive: `PASSIVE → ACTIVE → DEEP → WEAPONIZED`. The i
 active path uses observed query parameters and deterministic canaries only. An
 evidence-backed differential validator can now upgrade a deterministic finding to
 `CONFIRMED`; agents only emit `SUSPECTED` hypotheses and never confirm anything.
+
+The Phase 6 reporting slice is implemented as deterministic stored-record exports:
+canonical JSON, SARIF 2.1.0, Jinja2 Markdown, autoescaped HTML, optional WeasyPrint
+PDF, immutable report artifacts, and a finding replay view. Incomplete assessments
+always carry explicit limitations and can never render as clean. The confidence
+engine, CVSS computation, correlation and CWE/OWASP classification table remain
+stubs; reports surface recorded status/checks rather than invented scores.
 
 **Temporal is implemented.** ADR 002 is the target architecture; the local-durable-runner
 is the fallback; API `/health` reports `workflow_engine: "local-durable-runner"` when
@@ -52,6 +60,8 @@ follow-up (ADR 002).
 | 4 — Agent hypothesis loop | **Implemented (SUSPECTED only)** | `agents/src/agents/hypothesis.py`, `loop.py` |
 | 4 — Differential confirmation | **Implemented (paired evidence only)** | `services/verification/src/verification/differential.py`, `services/orchestrator/src/orchestrator/runner.py` |
 | 6 — Tool registry + offline ZAP adapter | **Implemented (registry/parser); live ZAP execution deferred** | `contracts/tool.py`, `services/skill_registry/src/skill_registry/`, ADR 012 |
+| 6 — Reporting, artifacts and replay | **Implemented slice (JSON/SARIF/Markdown/HTML/PDF seam; replay; append-only artifacts)** | `services/reporting/src/reporting/`, `services/api/src/api/routers/reports.py`, `contracts/reporting.py` |
+| 6 — Confidence engine, CVSS, correlation, classification table | **Stub** (reports show recorded status/checks only) | `services/correlation/`, future confidence/CVSS modules |
 | 9 — Public API hardening + deployment docs | **Implemented (readiness, rate limit, body cap, headers, runbooks)** | `services/api/src/api/middleware.py`, `docs/public-api.md`, `docs/deployment-cloudflare.md` |
 | 9 — Production compose + deploy workflow | **Artifacts validated; not deployed** | `docker-compose.prod.yml`, `.github/workflows/deploy.yml`, `deploy/README.md` |
 
@@ -59,14 +69,14 @@ follow-up (ADR 002).
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches, `labs/`) | 149 |
-| Pydantic contract models | 51 core + shared API DTOs (inventory, auth, health, tool DTOs included) |
-| Exported JSON Schemas | 27 (+ compatibility baseline) |
-| Golden round-trip fixtures | 25 |
+| Python files (excl. `.venv`, caches, `labs/`) | 175 |
+| Pydantic contract models | 51 core + shared API/report DTOs (inventory, auth, health, tool, reporting DTOs included) |
+| Exported JSON Schemas | 32 (+ compatibility baseline) |
+| Golden round-trip fixtures | 31 |
 | Database tables | 25 |
 | ADRs | 12 |
-| Unit tests | 320 passing |
-| Integration tests | 18 passing against migrated local PostgreSQL |
+| Unit tests | 340 passing |
+| Integration tests | 22 passing against migrated local PostgreSQL |
 | TUI screens | 7 |
 | Valid sample skills | 3 |
 | Invalid skill fixtures (must fail for the expected reason) | 5 |
@@ -74,7 +84,7 @@ follow-up (ADR 002).
 
 ---
 
-## 2. Verification — final gate re-run on 2026-12-16
+## 2. Verification — reporting gate re-run on 2026-12-17
 
 Every command below was executed in `D:\kairos - Copy` against the working tree, not copied
 from CI. Docker-dependent checks were run with Docker Desktop up.
@@ -82,19 +92,19 @@ from CI. Docker-dependent checks were run with Docker Desktop up.
 | Check | Command | Result |
 |---|---|---|
 | Lint | `uv run ruff check .` | **All checks passed** |
-| Format | `uv run ruff format --check .` | **185 files already formatted** |
-| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 92 source files** |
+| Format | `uv run ruff format --check .` | **205 files already formatted** |
+| Types | `uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src services/reporting/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src` | **No issues in 110 source files** |
 | Import boundaries | `uv run lint-imports` | **5 kept, 0 broken** |
-| Unit + property | `uv run pytest -q tests/unit` | **320 passed** |
-| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **18 passed** (against local PostgreSQL) |
-| TUI headless | `uv run kairos --check` | **Passed** (7 screens; re-run 2026-12-16) |
+| Unit + property | `uv run pytest -q tests/unit` | **340 passed** |
+| Integration | `AIHACKER_TEST_DATABASE_URL=... uv run pytest -q tests/integration` | **22 passed** (against local PostgreSQL) |
+| TUI headless | `uv run kairos --check` | **Passed** (7 screens; Textual 8 splash/CSS compatibility fixed) |
 | Schemas current | `uv run python scripts/export_schemas.py --check` | **schemas are current** |
 | Compatibility gate | `uv run python scripts/check_schema_compat.py` | **passed** |
-| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (pinned v8.28.0 scanner) |
+| gitleaks | `uv run python scripts/run_gitleaks.py` | **no leaks found** (pinned v8.28.0 scanner; re-run after Docker Desktop restart) |
 | Compose config | `docker compose -f docker-compose.dev.yml config --quiet` | **exit 0** |
 | Prod compose config | `KAIROS_IMAGE=... docker compose -f docker-compose.prod.yml config --quiet` | **exit 0** |
 | Workflow YAML | parse `ci.yml`, `deploy.yml`, `monitor.yml`, `post-deploy-verify.yml` | **all ok** |
-| CI on GitHub | `.github/workflows/ci.yml` | Checked for `0db783c`: all 8 jobs success (`lint`, `dependency audit`, `types`, `unit`, `integration (compose)`, `schema compatibility`, `docker build`, `deployment validation`) |
+| CI on GitHub | `.github/workflows/ci.yml` | Pending for the reporting commit; previous green run was `811532c` (all 8 jobs) |
 
 The five enforced import rules (all passing):
 
@@ -139,6 +149,26 @@ Re-run on 2026-12-17: `uv run kairos --check` passed (7 screens), TUI tests
 11 passed, full unit suite 320 passed, `uv run ruff check .` and
 `ruff format --check .` passed (185 files), `uv run mypy ...` no issues in 92
 source files, `uv run lint-imports` 5 kept / 0 broken.
+
+### 2.3 Phase 6 reporting slice — verified 2026-12-17
+
+`POST /assessments/{id}/reports` generates an immutable artifact in JSON, SARIF,
+Markdown, HTML or PDF; `GET .../reports` lists versions and `GET .../reports/{id}`
+returns the stored bytes with SHA-256 integrity status. `GET
+.../findings/{id}/replay` reconstructs the finding from stored records only.
+Report generation writes `REPORT_GENERATED` to audit and outbox in the same
+transaction. An incomplete assessment always returns `complete: false` with
+explicit limitation codes; the templates render that as a visible warning.
+
+SARIF output validates against the vendored OASIS 2.1.0 schema in
+`tests/fixtures/schemas/`. PDF uses an injectable engine seam; WeasyPrint is an
+optional extra and an unavailable engine raises an explicit error instead of
+downgrading the format. Real PDF rendering was not verified on this Windows box
+and CI does not install the extra yet, so that remains a documented gap.
+
+The TUI splash was repaired for Textual 8 (the removed `textual.animation`
+module and unsupported CSS properties), preserving the uncommitted splash work
+and making `uv run kairos --check` pass again.
 
 ---
 
@@ -193,4 +223,15 @@ no live production URL is claimed.
    path parameters and authenticated state transitions are not yet probed by it.
 5. `pip-audit` audits dependencies, not application logic; third-party findings
    were filtered to exclude expected workspace-package warnings.
-6. New work is additive; no earlier history was rewritten.
+6. Reporting: real PDF rendering is unverified locally and the `weasyprint`
+   extra is not installed in CI or the platform image yet; the API returns an
+   explicit unavailability error instead of a silent fallback.
+7. Reporting: `agent_runs` and `model_calls` are not persisted, so replay always
+   states missing agent/model provenance; validation results are reconstructed
+   from `FINDING_CONFIRMED` audit events and say so.
+8. Phase 6 remains incomplete: the confidence engine, CVSS 4.0 computation,
+   correlation and maintained CWE/OWASP classification table are still stubs.
+   Reports show recorded confidence status/score/checks and never invent a score.
+9. The TUI has no dedicated Reports/Replay screen yet; report and replay
+   functionality is available through the token-authenticated API only.
+10. New work is additive; no earlier history was rewritten.

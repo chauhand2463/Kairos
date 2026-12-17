@@ -1,0 +1,1286 @@
+{
+  "$defs": {
+    "AgentRole": {
+      "enum": [
+        "PLANNER",
+        "RECON",
+        "RESEARCHER",
+        "TESTER",
+        "VALIDATOR",
+        "REPORTER"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "AssessmentState": {
+      "enum": [
+        "CREATED",
+        "PREFLIGHT",
+        "AUTHORIZED",
+        "DISCOVERY",
+        "AUTHENTICATION",
+        "CONTEXT_BUILD",
+        "PLANNING",
+        "EXECUTION",
+        "VALIDATION",
+        "CORRELATION",
+        "REPORTING",
+        "COMPLETED",
+        "COMPLETED_WITH_LIMITATIONS",
+        "PARTIAL_FAILURE",
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "AssessmentState",
+      "type": "string"
+    },
+    "AuditEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "actor": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Actor",
+          "type": "string"
+        },
+        "assessment_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessment Id"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "maxLength": 100,
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Hash",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Payload",
+          "type": "object"
+        },
+        "policy_version": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy Version"
+        },
+        "prev_hash": {
+          "default": "0000000000000000000000000000000000000000000000000000000000000000",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Prev Hash",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "event_type",
+        "actor",
+        "action",
+        "timestamp",
+        "hash"
+      ],
+      "title": "AuditEvent",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "ConfidenceStatus": {
+      "enum": [
+        "CONFIRMED",
+        "PROBABLE",
+        "SUSPECTED",
+        "INCONCLUSIVE"
+      ],
+      "title": "ConfidenceStatus",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "enum": [
+        "SCOPE_VIOLATION",
+        "UNAUTHORIZED_ACTION",
+        "AUTHENTICATION_FAILURE",
+        "SESSION_EXPIRED",
+        "MODEL_TIMEOUT",
+        "MODEL_INVALID_OUTPUT",
+        "MODEL_PROVIDER_FAILURE",
+        "SKILL_SCHEMA_FAILURE",
+        "SKILL_DEPENDENCY_FAILURE",
+        "WORKER_FAILURE",
+        "NETWORK_FAILURE",
+        "TARGET_UNAVAILABLE",
+        "EVIDENCE_CAPTURE_FAILURE",
+        "VALIDATION_INCONCLUSIVE",
+        "RESOURCE_LIMIT_EXCEEDED",
+        "ASSESSMENT_INTERRUPTED"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "$ref": "#/$defs/EvidenceArtifacts"
+        },
+        "assessment_id": {
+          "title": "Assessment Id",
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/$defs/EvidenceContext"
+        },
+        "evidence_id": {
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "integrity": {
+          "$ref": "#/$defs/EvidenceIntegrity"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "redacted_ref": {
+          "anyOf": [
+            {
+              "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Redacted Ref"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/EvidenceTarget"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/EvidenceType"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "assessment_id",
+        "task_id",
+        "type",
+        "target",
+        "context",
+        "artifacts",
+        "integrity",
+        "observed_at"
+      ],
+      "title": "Evidence",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EvidenceArtifacts": {
+      "additionalProperties": false,
+      "properties": {
+        "request_ref": {
+          "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+          "title": "Request Ref",
+          "type": "string"
+        },
+        "response_ref": {
+          "anyOf": [
+            {
+              "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response Ref"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_ref"
+      ],
+      "title": "EvidenceArtifacts",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EvidenceContext": {
+      "additionalProperties": false,
+      "properties": {
+        "auth_profile": {
+          "title": "Auth Profile",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "skill_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Id"
+        },
+        "skill_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Version"
+        }
+      },
+      "required": [
+        "auth_profile"
+      ],
+      "title": "EvidenceContext",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EvidenceIntegrity": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "sha256",
+          "default": "sha256",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "request_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "response_hash": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response Hash"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_hash"
+      ],
+      "title": "EvidenceIntegrity",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EvidenceTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "EvidenceTarget",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "EvidenceType": {
+      "enum": [
+        "HTTP_EXCHANGE",
+        "BROWSER_TRACE",
+        "SCREENSHOT",
+        "AUTH_CONTEXT",
+        "TOOL_OUTPUT",
+        "VALIDATION_CONTROL",
+        "RESEARCH_REFERENCE",
+        "REPRODUCTION_STEPS"
+      ],
+      "title": "EvidenceType",
+      "type": "string"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "$ref": "#/$defs/FindingAffected"
+        },
+        "assessment_id": {
+          "title": "Assessment Id",
+          "type": "string"
+        },
+        "classification": {
+          "$ref": "#/$defs/FindingClassification"
+        },
+        "confidence": {
+          "$ref": "#/$defs/FindingConfidence"
+        },
+        "finding_id": {
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "proof": {
+          "$ref": "#/$defs/FindingProof"
+        },
+        "remediation": {
+          "$ref": "#/$defs/FindingRemediation"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/FindingSeverity"
+        },
+        "title": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "assessment_id",
+        "title",
+        "classification",
+        "severity",
+        "confidence",
+        "affected",
+        "proof",
+        "remediation"
+      ],
+      "title": "Finding",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingAffected": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "parameter": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parameter"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "FindingAffected",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingClassification": {
+      "additionalProperties": false,
+      "properties": {
+        "cwe": {
+          "pattern": "^CWE-[1-9]\\d{0,5}$",
+          "title": "Cwe",
+          "type": "string"
+        },
+        "owasp_category": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Owasp Category",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwe",
+        "owasp_category"
+      ],
+      "title": "FindingClassification",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingConfidence": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "status": {
+          "$ref": "#/$defs/ConfidenceStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "FindingConfidence",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingProof": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "reproduction_steps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reproduction Steps",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence_refs"
+      ],
+      "title": "FindingProof",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingRemediation": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "FindingRemediation",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FindingSeverity": {
+      "additionalProperties": false,
+      "properties": {
+        "cvss_version": {
+          "anyOf": [
+            {
+              "maxLength": 20,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cvss Version"
+        },
+        "rating": {
+          "$ref": "#/$defs/SeverityRating"
+        },
+        "rationale": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        }
+      },
+      "required": [
+        "rating",
+        "rationale"
+      ],
+      "title": "FindingSeverity",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "Hypothesis": {
+      "additionalProperties": false,
+      "properties": {
+        "assessment_id": {
+          "title": "Assessment Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "hypothesis_id": {
+          "title": "Hypothesis Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "skill_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Ref"
+        },
+        "statement": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ConfidenceStatus",
+          "default": "SUSPECTED"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hypothesis_id",
+        "assessment_id",
+        "task_id",
+        "statement",
+        "created_at"
+      ],
+      "title": "Hypothesis",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "JsonValue": {},
+    "ReplayEvidence": {
+      "additionalProperties": false,
+      "description": "One evidence artifact pair as reconstructed for a finding replay.",
+      "properties": {
+        "deciding_response": {
+          "default": false,
+          "title": "Deciding Response",
+          "type": "boolean"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        },
+        "integrity_verified": {
+          "title": "Integrity Verified",
+          "type": "boolean"
+        },
+        "request_preview": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Request Preview",
+          "type": "string"
+        },
+        "response_preview": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response Preview"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "integrity_verified"
+      ],
+      "title": "ReplayEvidence",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "ReplaySupportingFile": {
+      "additionalProperties": false,
+      "description": "A stored object referenced by a finding replay.",
+      "properties": {
+        "kind": {
+          "pattern": "^[A-Z][A-Z0-9_]{1,31}$",
+          "title": "Kind",
+          "type": "string"
+        },
+        "object_ref": {
+          "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+          "title": "Object Ref",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size Bytes"
+        }
+      },
+      "required": [
+        "kind",
+        "object_ref"
+      ],
+      "title": "ReplaySupportingFile",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "ReportLimitation": {
+      "additionalProperties": false,
+      "description": "One explicit reason a report is not clean or an area is untested.",
+      "properties": {
+        "code": {
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ReportLimitation",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "RiskLevel": {
+      "enum": [
+        "PASSIVE",
+        "LOW",
+        "CONTROLLED",
+        "STATE_CHANGING"
+      ],
+      "title": "RiskLevel",
+      "type": "string"
+    },
+    "SeverityRating": {
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "INFO"
+      ],
+      "title": "SeverityRating",
+      "type": "string"
+    },
+    "Task": {
+      "additionalProperties": false,
+      "properties": {
+        "assessment_id": {
+          "title": "Assessment Id",
+          "type": "string"
+        },
+        "auth_profile_id": {
+          "title": "Auth Profile Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "dependencies": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expected_evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceType"
+          },
+          "minItems": 1,
+          "title": "Expected Evidence",
+          "type": "array"
+        },
+        "max_iterations": {
+          "default": 8,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "max_runtime_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Max Runtime Seconds",
+          "type": "integer"
+        },
+        "objective": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Objective",
+          "type": "string"
+        },
+        "risk_level": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "skill_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Ref"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "assessment_id",
+        "status",
+        "objective",
+        "auth_profile_id",
+        "risk_level",
+        "expected_evidence",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "Task",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "TaskStatus": {
+      "enum": [
+        "PENDING",
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "BLOCKED",
+        "CANCELLED"
+      ],
+      "title": "TaskStatus",
+      "type": "string"
+    },
+    "ValidationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_id": {
+          "title": "Candidate Id",
+          "type": "string"
+        },
+        "checks": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "minProperties": 1,
+          "title": "Checks",
+          "type": "object"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "markers_matched": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Markers Matched",
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "validator": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Validator",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/ConfidenceStatus"
+        }
+      },
+      "required": [
+        "candidate_id",
+        "validator",
+        "checks",
+        "verdict"
+      ],
+      "title": "ValidationResult",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Audit and reproduction view reconstructed from stored records.\n\nMissing provenance is stated in ``limitations`` instead of being invented;\nconfidence is represented by the finding's status, checks and evidence.",
+  "properties": {
+    "agent_role": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentRole"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "assessment_state": {
+      "$ref": "#/$defs/AssessmentState"
+    },
+    "audit_events": {
+      "items": {
+        "$ref": "#/$defs/AuditEvent"
+      },
+      "title": "Audit Events",
+      "type": "array"
+    },
+    "exchanges": {
+      "items": {
+        "$ref": "#/$defs/ReplayEvidence"
+      },
+      "title": "Exchanges",
+      "type": "array"
+    },
+    "finding": {
+      "$ref": "#/$defs/Finding"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "hypothesis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Hypothesis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "limitations": {
+      "items": {
+        "$ref": "#/$defs/ReportLimitation"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "model_id": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Id"
+    },
+    "model_profile": {
+      "anyOf": [
+        {
+          "maxLength": 100,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Profile"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "skill_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Id"
+    },
+    "skill_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Ref"
+    },
+    "skill_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Version"
+    },
+    "supporting_files": {
+      "items": {
+        "$ref": "#/$defs/ReplaySupportingFile"
+      },
+      "title": "Supporting Files",
+      "type": "array"
+    },
+    "task": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Task"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "validations": {
+      "items": {
+        "$ref": "#/$defs/ValidationResult"
+      },
+      "title": "Validations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "finding",
+    "assessment_id",
+    "generated_at",
+    "assessment_state"
+  ],
+  "title": "FindingReplay",
+  "type": "object",
+  "x-schema-version": "1.0"
+}
