@@ -15,7 +15,6 @@ from api.deps import (
     get_assessment_service,
     get_event_hub,
     get_report_service,
-    get_settings,
     get_uow_factory,
 )
 from api.services.assessment_service import AssessmentService
@@ -98,7 +97,6 @@ def api_client(
     app.state.report_service = report_service
     app.state.event_hub = hub
     app.state.workflow_engine = workflow_engine
-    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_uow_factory] = lambda: factory
     app.dependency_overrides[get_assessment_service] = lambda: service
     app.dependency_overrides[get_report_service] = lambda: report_service

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 from api.auth import require_api_token, token_matches
 from api.deps import get_settings
 from api.errors import install_error_handlers
 from api.settings import Settings
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, WebSocket
 from fastapi.testclient import TestClient
 
 
@@ -54,6 +55,28 @@ def test_protected_route_requires_bearer_token() -> None:
         response = client.get("/protected", headers={"Authorization": "Bearer unit-token"})
         assert response.status_code == 200
         assert response.json() == {"ok": "true"}
+
+
+def test_websocket_dependency_resolves_settings() -> None:
+    app = FastAPI()
+    app.state.settings = _settings()
+
+    @app.get("/http")
+    def http(settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str | None]:
+        return {"token": settings.api_token}
+
+    @app.websocket("/ws")
+    async def ws(
+        websocket: WebSocket, settings: Annotated[Settings, Depends(get_settings)]
+    ) -> None:
+        await websocket.accept()
+        await websocket.send_json({"token": settings.api_token})
+        await websocket.close()
+
+    with TestClient(app) as client:
+        assert client.get("/http").json() == {"token": "unit-token"}
+        with client.websocket_connect("/ws") as websocket:
+            assert websocket.receive_json() == {"token": "unit-token"}
 
 
 def test_auth_error_uses_api_error_shape() -> None:

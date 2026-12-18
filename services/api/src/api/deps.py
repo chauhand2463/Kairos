@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from evidence.object_store import LocalContentObjectStore
-from fastapi import Request
 from policy_engine.secrets import EncryptedLocalSecretStore
+from starlette.requests import HTTPConnection
 
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
 from api.settings import Settings
@@ -18,32 +18,32 @@ if TYPE_CHECKING:
     from api.services.report_service import ReportService
 
 
-def get_settings(request: Request) -> Settings:
-    return cast("Settings", request.app.state.settings)
+def get_settings(connection: HTTPConnection) -> Settings:
+    return cast("Settings", connection.app.state.settings)
 
 
-def get_uow_factory(request: Request) -> UnitOfWorkFactory:
-    return cast("UnitOfWorkFactory", request.app.state.uow_factory)
+def get_uow_factory(connection: HTTPConnection) -> UnitOfWorkFactory:
+    return cast("UnitOfWorkFactory", connection.app.state.uow_factory)
 
 
-def get_object_store(request: Request) -> ObjectStore:
-    return cast("ObjectStore", request.app.state.object_store)
+def get_object_store(connection: HTTPConnection) -> ObjectStore:
+    return cast("ObjectStore", connection.app.state.object_store)
 
 
-def get_secret_store(request: Request) -> EncryptedLocalSecretStore:
-    return cast("EncryptedLocalSecretStore", request.app.state.secret_store)
+def get_secret_store(connection: HTTPConnection) -> EncryptedLocalSecretStore:
+    return cast("EncryptedLocalSecretStore", connection.app.state.secret_store)
 
 
-def get_event_hub(request: Request) -> EventHub:
-    return cast("EventHub", request.app.state.event_hub)
+def get_event_hub(connection: HTTPConnection) -> EventHub:
+    return cast("EventHub", connection.app.state.event_hub)
 
 
-def get_assessment_service(request: Request) -> AssessmentService:
-    return cast("AssessmentService", request.app.state.assessment_service)
+def get_assessment_service(connection: HTTPConnection) -> AssessmentService:
+    return cast("AssessmentService", connection.app.state.assessment_service)
 
 
-def get_report_service(request: Request) -> ReportService:
-    return cast("ReportService", request.app.state.report_service)
+def get_report_service(connection: HTTPConnection) -> ReportService:
+    return cast("ReportService", connection.app.state.report_service)
 
 
 def build_runtime(settings: Settings) -> dict[str, object]:
