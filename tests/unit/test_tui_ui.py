@@ -1,0 +1,186 @@
+"""Unit tests for Kairos TUI responsiveness, animations, filters, and visual states."""
+
+from __future__ import annotations
+
+import pytest
+from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
+from tui.app import ConfirmStartScreen, KairosApp, KairosSplash
+from tui.client import FakeKairosClient
+from tui.theme import (
+    decision_text,
+    event_type_text,
+    format_http_preview,
+    method_text,
+    render_budget_bar,
+    render_gradient_logo,
+    render_progress_bar,
+    risk_text,
+    short_timestamp,
+    state_text,
+)
+
+from contracts.api_models import AuditVerificationResult
+
+
+@pytest.mark.asyncio
+async def test_responsive_breakpoint_classes_on_resize() -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert app.screen.has_class("-compact")
+        assert app.screen.has_class("-short")
+        assert not app.screen.has_class("-wide")
+
+        await pilot.resize_terminal(118, 36)
+        await pilot.pause()
+        assert app.screen.has_class("-normal")
+        assert not app.screen.has_class("-compact")
+        assert not app.screen.has_class("-short")
+
+        await pilot.resize_terminal(160, 44)
+        await pilot.pause()
+        assert app.screen.has_class("-wide")
+        assert not app.screen.has_class("-normal")
+
+
+@pytest.mark.asyncio
+async def test_modal_receives_responsive_classes_on_small_terminal() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, ConfirmStartScreen)
+        assert app.screen.has_class("-compact")
+        assert app.screen.has_class("-short")
+        # Live match feedback reacts safely to typing and wrong hostname stays open.
+        host_input = app.screen.query_one("#confirm-hostname", Input)
+        host_input.value = "aegis"
+        await pilot.pause()
+        indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
+        assert "Keep typing" in indicator
+
+        host_input.value = "wrong"
+        await pilot.pause()
+        indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
+        assert "does not match" in indicator
+
+        app.screen.query_one("#confirm-start", Button).press()
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, ConfirmStartScreen)
+
+        host_input.value = "aegis-shop"
+        await pilot.pause()
+        indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
+        assert "matches" in indicator
+
+
+@pytest.mark.asyncio
+async def test_splash_animates_and_skips_cleanly() -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=False)
+    async with app.run_test(size=(120, 34)) as pilot:
+        await pilot.pause(0.35)
+        assert isinstance(app.screen, KairosSplash)
+        bar_text = str(app.screen.query_one("#splash-bar", Static).content)
+        assert "%" in bar_text
+        await pilot.press("space")
+        await pilot.pause(0.3)
+        assert not isinstance(app.screen, KairosSplash)
+        assert app.query_one("#tabs", TabbedContent).active == "assessments"
+
+
+@pytest.mark.asyncio
+async def test_events_live_filter_and_clear() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("3")
+        await pilot.pause()
+        table = app.query_one("#events-table", DataTable)
+        initial_count = table.row_count
+        assert initial_count >= 2
+
+        filter_input = app.query_one("#events-filter", Input)
+        filter_input.value = "PREFLIGHT"
+        await pilot.pause()
+        assert table.row_count == 1
+
+        filter_input.value = "no-such-event-xyz"
+        await pilot.pause()
+        assert table.row_count == 0
+
+        app.query_one("#events-filter-clear", Button).press()
+        await pilot.pause()
+        assert table.row_count == initial_count
+
+
+@pytest.mark.asyncio
+async def test_create_tab_cidr_toggle_and_live_preview() -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        await pilot.press("6")
+        await pilot.pause()
+
+        cidr = app.query_one("#create-cidr", Input)
+        checkbox = app.query_one("#create-private", Checkbox)
+        assert cidr.disabled is True
+
+        checkbox.value = True
+        await pilot.pause()
+        assert cidr.disabled is False
+
+        app.query_one("#create-name", Input).value = "Preview Lab"
+        app.query_one("#create-origin", Input).value = "http://lab.local:8080"
+        await pilot.pause()
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "Preview Lab" in preview
+        assert "lab.local:8080" in preview
+        assert "private range allowed" in preview
+
+
+@pytest.mark.asyncio
+async def test_broken_audit_chain_renders_error_state_never_clean() -> None:
+    class BrokenAuditClient(FakeKairosClient):
+        def verify_audit(self) -> AuditVerificationResult:
+            return AuditVerificationResult(
+                valid=False,
+                total_events=5,
+                verified_events=2,
+                broken_event_id="aud_bad0003",
+                reason="hash mismatch",
+            )
+
+    app = KairosApp(client=BrokenAuditClient.demo(), skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        banner = app.query_one("#audit-banner", Static)
+        assert banner.has_class("-error")
+        assert "CHAIN BROKEN" in str(banner.content)
+        assert "aud_bad0003" in str(banner.content)
+
+
+def test_theme_helpers_and_markup_escaping() -> None:
+    logo = render_gradient_logo(("KAIROS",), phase=1.2)
+    assert "KAIROS" in logo.plain
+
+    bar = render_progress_bar(0.5, width=20, show_percent=True)
+    assert "50%" in bar.plain
+
+    budget = render_budget_bar(9, 10, width=8)
+    assert "9/10" in budget.plain
+
+    assert "COMPLETED" in state_text("COMPLETED").plain
+    assert "ALLOW" in decision_text("ALLOW").plain
+    assert "DENY" in decision_text("DENY").plain
+    assert method_text("delete").plain == "DELETE"
+    assert risk_text("STATE_CHANGING").plain == "STATE_CHANGING"
+    assert event_type_text("POLICY_DECISION").plain == "POLICY_DECISION"
+    assert short_timestamp("2026-12-20T12:34:56.789+00:00") == "2026-12-20 12:34:56"
+
+    # Malicious markup inside HTTP preview must be escaped, not parsed.
+    tinted = format_http_preview("GET /x HTTP/1.1\nX-Test: [bold red]boom[/]\n\n[evil]")
+    assert r"\[bold red]boom\[/]" in tinted
+    assert r"\[evil]" in tinted

@@ -104,13 +104,16 @@ def require_aware_datetime(value: datetime) -> datetime:
 
 def _parse_origin(value: str, *, allow_wildcard: bool) -> str:
     if not value or value != value.strip():
-        raise ValueError("origin must be a non-empty, untrimmed scheme://host:port")
+        raise ValueError("origin must be a non-empty, trimmed scheme://host:port")
     try:
         parts = urlsplit(value)
     except ValueError as exc:  # pragma: no cover - urlsplit rarely raises directly
         raise ValueError("origin is not a valid URL") from exc
     if parts.scheme.lower() not in ALLOWED_SCHEMES:
-        raise ValueError("origin scheme must be http or https")
+        raise ValueError(
+            "origin must start with http:// or https:// and include an explicit port, "
+            "e.g. https://example.com:443"
+        )
     if parts.username is not None or parts.password is not None:
         raise ValueError("origin must not contain credentials")
     if parts.path not in ("", "/") or parts.query or parts.fragment:

@@ -9,15 +9,17 @@ import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
-from urllib.parse import urlsplit
 
 from rich.markup import escape
 from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Center, Horizontal, Middle, Vertical, VerticalScroll
-from textual.screen import ModalScreen
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
+from textual.css.scalar import ScalarOffset
+from textual.events import Resize
+from textual.timer import Timer
 from textual.widgets import (
     Button,
     Checkbox,
@@ -38,6 +40,7 @@ from contracts.api_models import (
     InventorySnapshot,
     OutboxMessage,
     ProbeActionRequest,
+    SystemHealth,
 )
 from contracts.base import ContractModel
 from contracts.enums import AssessmentState
@@ -47,62 +50,79 @@ from tui.client import (
     KairosClient,
     KairosClientError,
 )
+from tui.screens import (
+    ConfirmStartScreen,
+    DetailScreen,
+    KairosSplash,
+    PolicyCheckScreen,
+    expected_hostname,
+    normalize_origin,
+)
+from tui.theme import (
+    ACCENT_CYAN,
+    ACCENT_INDIGO,
+    ACCENT_TEAL,
+    COLOR_DANGER,
+    COLOR_SUCCESS,
+    COLOR_WARNING,
+    KAIROS_THEME,
+    PULSE_FRAMES,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+    decision_text,
+    event_type_text,
+    format_http_preview,
+    markup,
+    method_text,
+    pill_markup,
+    render_budget_bar,
+    risk_text,
+    short_timestamp,
+    state_text,
+)
+
+__all__ = [
+    "TAB_IDS",
+    "ConfirmStartScreen",
+    "DetailScreen",
+    "KairosApp",
+    "KairosSplash",
+    "PolicyCheckScreen",
+    "build_client",
+]
 
 TAB_IDS = ("assessments", "detail", "events", "evidence", "audit", "create", "help")
 
 HELP_MARKDOWN = """\
 # Kairos assessment shell
 
-This is the Phase 1 API-backed shell. It reads and writes only the local
-Application API. It never imports a service, an agent, a worker, or the database.
+An API-backed **Textual** operator console. It reads and writes only the local
+Application API — it never imports a service, an agent, a worker, or the database.
 No lab target is contacted from this process.
+
+## Navigation & Actions
 
 | Key | Action |
 |---|---|
-| `1` … `7` | Jump to a screen |
-| `r` | Refresh from the API |
-| `s` / `p` / `u` / `c` | Start (typed hostname confirmation) / pause / resume / cancel selected assessment |
-| `k` | Run a passive policy check for the selected assessment |
-| `Enter` | Inspect the selected row in a scrollable detail view (`Esc` closes) |
-| `q` | Quit |
+| `1` … `7` | Jump to a workspace screen |
+| `?` | Open this help guide |
+| `/` | Focus the live event filter (on Events screen) |
+| `r` | Refresh all views from the Application API |
+| `s` | Start selected assessment *(requires typed hostname confirmation)* |
+| `p` / `u` / `c` | Pause / resume / cancel selected assessment |
+| `k` | Run a dry-run passive policy check for the selected assessment |
+| `Enter` | Inspect the selected table row in a scrollable detail modal |
+| `Esc` / `q` | Close active modal (`q` quits from the main shell) |
+| `Ctrl+P` | Open the command palette & switch themes |
 
-The event screen resumes from the last seen `seq`; a failed or partial API call
-is displayed as unavailable, never as "no issues found". Every table row opens
-the full contract record; values are escaped, never interpreted as markup.
+## Safety Invariants
+
+- **No silent clean states:** Failed, partial, or unavailable API responses always render as errors — never as "no issues found".
+- **Strict markup escaping:** All dynamic contract values are escaped before rendering.
+- **Evidence before intelligence:** Secrets stay as references (`secret://...`) and never cross the API.
+- **Responsive layout:** Adapts smoothly from compact `80x24` terminals to wide operator consoles.
 """
-
-
-class KairosSplash(ModalScreen[None]):
-    """Entry branding screen with 'kairos'.
-
-    shortcut: Textual 8 removed ``textual.animation``; this is a static splash.
-    Upgrade path: re-add motion through ``App.animator`` if the product wants it.
-    """
-
-    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
-        Binding("space", "skip", "Skip", show=True),
-        Binding("escape", "skip", "Skip", show=False),
-    ]
-
-    def compose(self) -> ComposeResult:
-        with Middle(), Center(), Vertical(id="splash-container"):
-            yield Static("KAIROS", id="splash-title")
-            yield Static("Assessment Shell", id="splash-subtitle")
-            yield Static("■■■■■", id="splash-bar")
-            yield Static("[dim]Press Space to skip[/]", id="splash-hint")
-
-    def on_mount(self) -> None:
-        self.set_timer(1.8, self._dismiss)
-
-    def _dismiss(self) -> None:
-        self.dismiss(None)
-
-    def action_skip(self) -> None:
-        self._dismiss()
-
-
-def _markup(value: object) -> str:
-    return escape(str(value))
 
 
 def _contract_fields(model: ContractModel) -> list[tuple[str, object]]:
@@ -119,177 +139,12 @@ def _contract_fields(model: ContractModel) -> list[tuple[str, object]]:
     return fields
 
 
-def _state_text(value: str) -> Text:
-    if value in {"COMPLETED", "PREFLIGHT", "AUTHORIZED", "EXECUTION"}:
-        return Text(value, style="bold #3fb950")
-    if value in {"CREATED", "PENDING"}:
-        return Text(value, style="bold #58a6ff")
-    if value in {"BLOCKED", "FAILED", "CANCELLED"}:
-        return Text(value, style="bold #f85149")
-    if value:
-        return Text(value, style="bold #d29922")
-    return Text("—", style="#8b949e")
-
-
-def _expected_hostname(origins: Sequence[str]) -> str:
-    """Pick the first explicit in-scope hostname the operator must type."""
-
-    for origin in origins:
-        if "*" in origin:
-            continue
-        host = urlsplit(origin).hostname
-        if host:
-            return host
-    return ""
-
-
-class ConfirmStartScreen(ModalScreen[bool]):
-    """Typed hostname confirmation before an assessment is started."""
-
-    def __init__(self, assessment_name: str, origins: Sequence[str]) -> None:
-        super().__init__()
-        self._assessment_name = assessment_name
-        self._origins = list(origins)
-        self._expected = _expected_hostname(self._origins)
-
-    def compose(self) -> ComposeResult:
-        origins = ", ".join(self._origins) or "(no origins)"
-        with Middle(), Vertical(id="confirm-start-dialog", classes="modal-dialog"):
-            yield Static("[bold #f85149]Confirm start target[/]", classes="modal-title")
-            yield Static(
-                "Type the exact authorized hostname before starting this assessment. "
-                "The TUI never contacts a target directly.",
-                classes="modal-copy",
-            )
-            yield Static(
-                f"[#8b949e]Assessment:[/] [bold]{_markup(self._assessment_name)}[/]\n"
-                f"[#8b949e]Authorized origins:[/] {_markup(origins)}",
-                classes="modal-copy",
-            )
-            yield Label("Authorized hostname", classes="field-label")
-            yield Input(id="confirm-hostname", placeholder=self._expected)
-            yield Static(
-                f"[#8b949e]Expected hostname:[/] [bold]{_markup(self._expected)}[/]",
-                classes="footnote",
-                id="confirm-hostname-note",
-            )
-            with Center(classes="modal-actions"):
-                yield Button("Cancel", id="confirm-cancel")
-                yield Button("Start assessment", id="confirm-start", variant="error")
-
-    @on(Button.Pressed, "#confirm-cancel")
-    def _cancel(self) -> None:
-        self.dismiss(False)
-
-    @on(Button.Pressed, "#confirm-start")
-    def _confirm(self) -> None:
-        typed = self.query_one("#confirm-hostname", Input).value.strip().lower()
-        expected = self._expected.lower()
-        if expected and typed == expected:
-            self.dismiss(True)
-            return
-        self.notify(
-            f"Type the exact authorized hostname ({self._expected or 'unavailable'}) to start.",
-            severity="error",
-            markup=False,
-        )
-
-    @on(Input.Submitted, "#confirm-hostname")
-    def _submitted(self) -> None:
-        self._confirm()
-
-
-class PolicyCheckScreen(ModalScreen[ProbeActionRequest | None]):
-    """Dry-run policy check; the operator may propose an out-of-scope target."""
-
-    def __init__(self, origin: str, path: str) -> None:
-        super().__init__()
-        self._origin = origin
-        self._path = path
-
-    def compose(self) -> ComposeResult:
-        with Middle(), Vertical(id="policy-check-dialog", classes="modal-dialog"):
-            yield Static("[bold #58a6ff]Policy check (no network)[/]", classes="modal-title")
-            yield Static(
-                "Evaluate a proposed action against the recorded engagement rules. "
-                "The API records the decision in the audit log; nothing is executed.",
-                classes="modal-copy",
-            )
-            yield Label("Origin", classes="field-label")
-            yield Input(
-                id="policy-origin", value=self._origin, placeholder="https://target.example:443"
-            )
-            yield Label("Path", classes="field-label")
-            yield Input(id="policy-path", value=self._path, placeholder="/")
-            with Center(classes="modal-actions"):
-                yield Button("Cancel", id="policy-cancel")
-                yield Button("Evaluate", id="policy-submit", variant="primary")
-
-    @on(Button.Pressed, "#policy-cancel")
-    def _cancel(self) -> None:
-        self.dismiss(None)
-
-    @on(Button.Pressed, "#policy-submit")
-    def _submit(self) -> None:
-        origin = self.query_one("#policy-origin", Input).value.strip()
-        path = self.query_one("#policy-path", Input).value.strip() or "/"
-        try:
-            request = ProbeActionRequest(origin=origin, path=path)
-        except ValueError as exc:
-            self.notify(str(exc), severity="error", markup=False)
-            return
-        self.dismiss(request)
-
-    @on(Input.Submitted)
-    def _submitted(self) -> None:
-        self._submit()
-
-
-class DetailScreen(ModalScreen[None]):
-    """Scrollable read-only view of one selected contract record."""
-
-    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
-        Binding("escape", "close", "Close", show=True),
-        Binding("q", "close", "Close", show=False),
-    ]
-
-    def __init__(
-        self,
-        title: str,
-        fields: Sequence[tuple[str, object]],
-        subtitle: str | None = None,
-    ) -> None:
-        super().__init__()
-        self._title = title
-        self._subtitle = subtitle
-        self._fields = [(label, "—" if value is None else str(value)) for label, value in fields]
-
-    def compose(self) -> ComposeResult:
-        with Middle(), Vertical(id="detail-dialog", classes="modal-dialog"):
-            yield Static(f"[bold #58a6ff]{_markup(self._title)}[/]", classes="modal-title")
-            if self._subtitle:
-                yield Static(_markup(self._subtitle), classes="modal-copy")
-            with VerticalScroll(id="detail-body"):
-                for label, value in self._fields:
-                    yield Static(_markup(label), classes="detail-label")
-                    yield Static(_markup(value) or "—", classes="detail-value")
-            with Center(classes="modal-actions"):
-                yield Button("Close", id="detail-close", variant="primary")
-
-    @on(Button.Pressed, "#detail-close")
-    def _close_button(self) -> None:
-        self.dismiss(None)
-
-    def action_close(self) -> None:
-        self.dismiss(None)
-
-
 class KairosApp(App[None]):
     """A live client of the Application API; no target or repository access."""
 
     CSS_PATH = "app.tcss"
     TITLE = "KAIROS"
-    SUB_TITLE = "Assessment shell"
+    SUB_TITLE = "Black-Box Assessment Shell"
 
     BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
         Binding("1", "show_tab('assessments')", "Assessments", show=True),
@@ -300,17 +155,20 @@ class KairosApp(App[None]):
         Binding("6", "show_tab('create')", "Create", show=True),
         Binding("7", "show_tab('help')", "Help", show=False),
         Binding("question_mark", "show_tab('help')", "Help", show=True),
+        Binding("slash", "focus_filter", "Filter", show=False),
         Binding("r", "refresh", "Refresh", show=True),
         Binding("s", "start", "Start", show=True),
         Binding("p", "pause", "Pause", show=True),
         Binding("u", "resume", "Resume", show=True),
         Binding("c", "cancel", "Cancel", show=True),
-        Binding("k", "policy_check", "Policy check", show=True),
+        Binding("k", "policy_check", "Policy", show=True),
         Binding("q", "quit", "Quit", show=True),
     ]
 
     def __init__(self, client: KairosClient | None = None, *, skip_splash: bool = False) -> None:
         super().__init__()
+        self.register_theme(KAIROS_THEME)
+        self.theme = KAIROS_THEME.name
         self._client = client if client is not None else HttpKairosClient.from_env()
         self._owns_client = client is None
         self._skip_splash = skip_splash
@@ -320,111 +178,355 @@ class KairosApp(App[None]):
         self._detail: AssessmentDetail | None = None
         self._inventory: InventorySnapshot | None = None
         self._events_by_id: dict[str, OutboxMessage] = {}
+        self._events_order: list[OutboxMessage] = []
+        self._event_filter = ""
         self._event_task: asyncio.Task[None] | None = None
+        self._stream_state: str = "idle"  # idle | live | error
         self._available = False
+        self._last_health: SystemHealth | None = None
+        self._pulse_index = 0
+        self._pulse_timer: Timer | None = None
+        self._stat_targets: dict[str, int] = {}
+        self._stat_display: dict[str, int] = {}
+        self._stat_labels: dict[str, tuple[str, str]] = {}
+        self._counter_timer: Timer | None = None
+        self._last_tab: str = "assessments"
+        self._layout_mode: str = "normal"
 
     # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with TabbedContent(initial="assessments", id="tabs"):
             with (
-                TabPane("1 · Assessments", id="assessments"),
-                VerticalScroll(id="assessments-scroll"),
+                TabPane("1 Assessments", id="assessments"),
+                VerticalScroll(id="assessments-scroll", classes="tab-scroll"),
             ):
                 yield Static(id="health-banner", classes="banner")
-                with Horizontal(id="stat-row"):
-                    yield Static("—\nassessments", id="stat-assessments", classes="stat")
-                    yield Static("—\nactive", id="stat-active", classes="stat")
-                    yield Static("—\naudit chain", id="stat-audit", classes="stat")
-                    yield Static("—\nengine", id="stat-engine", classes="stat")
-                yield Static("Assessments", classes="section-title")
+                with Grid(id="stat-row"):
+                    yield Static("—\nassessments", id="stat-assessments", classes="stat stat-info")
+                    yield Static("—\nactive", id="stat-active", classes="stat stat-teal")
+                    yield Static("—\naudit chain", id="stat-audit", classes="stat stat-ok")
+                    yield Static("—\nengine", id="stat-engine", classes="stat stat-indigo")
+                yield Static("Assessments", id="assessments-title", classes="section-title")
                 yield DataTable(id="assessments-table", classes="status-table", cursor_type="row")
                 yield Static(id="assessments-note", classes="footnote")
 
-            with TabPane("2 · Detail", id="detail"), VerticalScroll(id="detail-scroll"):
+            with (
+                TabPane("2 Detail", id="detail"),
+                VerticalScroll(id="detail-scroll", classes="tab-scroll"),
+            ):
                 yield Static(id="detail-banner", classes="banner")
-                yield Static("Scope", classes="section-title")
-                yield Static(id="scope-status", classes="footnote")
-                yield DataTable(id="scope-table", classes="status-table", cursor_type="row")
-                yield Static("Policy", classes="section-title")
-                yield Static(id="policy-status", classes="footnote")
-                yield DataTable(
-                    id="policy-history-table", classes="status-table", cursor_type="row"
-                )
-                yield Static("Authentication", classes="section-title")
-                yield DataTable(id="auth-table", classes="status-table", cursor_type="row")
-                yield Static("Tasks", classes="section-title")
-                yield DataTable(id="tasks-table", classes="status-table", cursor_type="row")
-                yield Static("Executions", classes="section-title")
-                yield DataTable(id="executions-table", classes="status-table", cursor_type="row")
-                yield Static("Discovered routes", classes="section-title")
-                yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
-                yield Static("Parameters", classes="section-title")
-                yield DataTable(id="parameters-table", classes="status-table", cursor_type="row")
-                yield Static("Forms", classes="section-title")
-                yield DataTable(id="forms-table", classes="status-table", cursor_type="row")
-                yield Static("Discovered objects", classes="section-title")
-                yield DataTable(id="objects-table", classes="status-table", cursor_type="row")
+                yield Static(id="detail-metrics", classes="metrics-strip")
+                with Vertical(id="detail-pair-scope", classes="detail-pair"):
+                    with Vertical(classes="section-card"):
+                        yield Static("Scope", id="scope-title", classes="section-title")
+                        yield Static(id="scope-status", classes="footnote-tight")
+                        yield DataTable(
+                            id="scope-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
+                    with Vertical(classes="section-card"):
+                        yield Static("Policy Checks", id="policy-title", classes="section-title")
+                        yield Static(id="policy-status", classes="footnote-tight")
+                        yield DataTable(
+                            id="policy-history-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
+                with Vertical(classes="section-card"):
+                    yield Static("Authentication", id="auth-title", classes="section-title")
+                    yield DataTable(
+                        id="auth-table", classes="status-table compact-table", cursor_type="row"
+                    )
+                with Vertical(id="detail-pair-exec", classes="detail-pair"):
+                    with Vertical(classes="section-card"):
+                        yield Static("Tasks", id="tasks-title", classes="section-title")
+                        yield DataTable(
+                            id="tasks-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
+                    with Vertical(classes="section-card"):
+                        yield Static("Executions", id="executions-title", classes="section-title")
+                        yield DataTable(
+                            id="executions-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
+                with Vertical(classes="section-card"):
+                    yield Static("Discovered routes", id="routes-title", classes="section-title")
+                    yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
+                with Vertical(classes="section-card"):
+                    yield Static("Parameters", id="parameters-title", classes="section-title")
+                    yield DataTable(
+                        id="parameters-table", classes="status-table", cursor_type="row"
+                    )
+                with Vertical(id="detail-pair-inv", classes="detail-pair"):
+                    with Vertical(classes="section-card"):
+                        yield Static("Forms", id="forms-title", classes="section-title")
+                        yield DataTable(
+                            id="forms-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
+                    with Vertical(classes="section-card"):
+                        yield Static(
+                            "Discovered objects", id="objects-title", classes="section-title"
+                        )
+                        yield DataTable(
+                            id="objects-table",
+                            classes="status-table compact-table",
+                            cursor_type="row",
+                        )
 
-            with TabPane("3 · Events", id="events"), VerticalScroll(id="events-scroll"):
+            with (
+                TabPane("3 Events", id="events"),
+                VerticalScroll(id="events-scroll", classes="tab-scroll"),
+            ):
                 yield Static(id="events-banner", classes="banner")
-                yield DataTable(id="events-table", classes="status-table", cursor_type="row")
+                with Horizontal(id="events-toolbar"):
+                    yield Input(
+                        id="events-filter",
+                        placeholder="Filter events by type or payload… (press /)",
+                    )
+                    yield Button("Clear", id="events-filter-clear")
+                yield DataTable(
+                    id="events-table", classes="status-table tall-table", cursor_type="row"
+                )
+                yield Static(id="events-note", classes="footnote")
 
-            with TabPane("4 · Evidence", id="evidence"), Horizontal(id="evidence-body"):
-                with VerticalScroll(id="evidence-list", classes="panel"):
-                    yield Static("Captured artifacts", classes="panel-title")
+            with (
+                TabPane("4 Evidence", id="evidence"),
+                Vertical(id="evidence-body"),
+            ):
+                with Vertical(id="evidence-list", classes="panel"):
+                    yield Static("Captured artifacts", id="evidence-title", classes="panel-title")
                     yield DataTable(id="evidence-table", cursor_type="row")
                 with VerticalScroll(id="evidence-detail", classes="panel"):
-                    yield Static(id="evidence-preview", classes="panel-body")
+                    yield Static("Artifact inspector", classes="panel-title")
+                    yield Static(
+                        f"[{TEXT_MUTED}]Select an evidence row to inspect its verified integrity "
+                        f"and redacted HTTP exchange.[/]",
+                        id="evidence-preview",
+                        classes="panel-body",
+                    )
 
-            with TabPane("5 · Audit", id="audit"), VerticalScroll(id="audit-scroll"):
+            with (
+                TabPane("5 Audit", id="audit"),
+                VerticalScroll(id="audit-scroll", classes="tab-scroll"),
+            ):
                 yield Static(id="audit-banner", classes="banner")
-                yield DataTable(id="audit-table", classes="status-table", cursor_type="row")
+                yield DataTable(
+                    id="audit-table", classes="status-table tall-table", cursor_type="row"
+                )
+                yield Static(
+                    f"[{TEXT_MUTED}]Press Enter on any row to inspect the full hash-chained "
+                    f"audit record.[/]",
+                    id="audit-note",
+                    classes="footnote",
+                )
 
-            with TabPane("6 · Create", id="create"), VerticalScroll(id="create-scroll"):
-                yield Static(id="create-banner", classes="banner")
-                yield Label("Name", classes="field-label")
-                yield Input(id="create-name", placeholder="Aegis Shop baseline")
-                yield Label("Target origin", classes="field-label")
-                yield Input(id="create-origin", placeholder="http://aegis-shop:8000")
-                yield Label("Allowed path", classes="field-label")
-                yield Input(id="create-path", value="/", placeholder="/")
-                yield Label("Approved by", classes="field-label")
-                yield Input(id="create-approver", placeholder="security-owner")
-                yield Checkbox("Allow private lab ranges", id="create-private", value=False)
-                yield Label("Allowed private CIDR", classes="field-label")
-                yield Input(id="create-cidr", value="172.16.0.0/12", placeholder="172.16.0.0/12")
-                yield Label("Authorization hours", classes="field-label")
-                yield Input(id="create-hours", value="24", placeholder="24")
-                yield Button("Create assessment", id="create-submit", variant="primary")
+            with (
+                TabPane("6 Create", id="create"),
+                VerticalScroll(id="create-scroll", classes="tab-scroll"),
+            ):
+                yield Static(
+                    f"[bold {ACCENT_CYAN}]NEW ASSESSMENT[/]  "
+                    f"[{TEXT_MUTED}]·  authorization-gated black-box engagement[/]\n"
+                    f"[{TEXT_SECONDARY}]Record explicit scope origins, approver identity, and "
+                    f"expiry before creation.[/]",
+                    id="create-banner",
+                    classes="banner",
+                )
+                with Vertical(id="create-grid"):
+                    with Vertical(classes="form-col"):
+                        yield Label("Name", classes="field-label")
+                        yield Input(id="create-name", placeholder="Aegis Shop baseline")
+                        yield Label("Target origin", classes="field-label")
+                        yield Input(id="create-origin", placeholder="https://target.example:443")
+                        yield Label("Allowed path", classes="field-label")
+                        yield Input(id="create-path", value="/", placeholder="/")
+                        yield Static(
+                            f"[{TEXT_MUTED}]Use explicit scheme://host:port origins. "
+                            f"Bare hosts default to https://host:443. "
+                            f"Wildcards require explicit policy opt-in.[/]",
+                            classes="form-hint",
+                        )
+                    with Vertical(classes="form-col"):
+                        yield Label("Approved by", classes="field-label")
+                        yield Input(id="create-approver", placeholder="security-owner")
+                        yield Label("Authorization hours", classes="field-label")
+                        yield Input(id="create-hours", value="24", placeholder="24")
+                        yield Checkbox("Allow private lab ranges", id="create-private", value=False)
+                        yield Label("Allowed private CIDR", classes="field-label", id="cidr-label")
+                        yield Input(
+                            id="create-cidr",
+                            value="172.16.0.0/12",
+                            placeholder="172.16.0.0/12",
+                            disabled=True,
+                        )
+                yield Static(id="create-preview", classes="preview-card")
+                with Horizontal(id="create-actions"):
+                    yield Button("Create assessment", id="create-submit", variant="primary")
+                    yield Button("Reset form", id="create-reset")
                 yield Static(id="create-note", classes="footnote")
 
-            with TabPane("7 · Help", id="help"):
+            with TabPane("7 Help", id="help"), VerticalScroll(id="help-scroll"):
                 yield Markdown(HELP_MARKDOWN, id="help-markdown")
         yield Footer()
 
     # ---------------------------------------------------------------- lifecycle
     async def on_mount(self) -> None:
+        self._apply_responsive_classes(self.size.width, self.size.height)
+        self._update_create_preview()
         if not self._skip_splash:
             self.run_worker(self._show_splash(), exclusive=True)
         else:
             self._refresh_all()
 
     async def _show_splash(self) -> None:
-        """Show splash animation, then refresh."""
+        """Show animated splash screen, then load live data and start subtle pulse."""
+
         await self.push_screen_wait(KairosSplash())
         self._refresh_all()
+        self._start_pulse()
+        self._animate_tab_entrance("assessments")
 
     def on_unmount(self) -> None:
+        if self._pulse_timer is not None:
+            self._pulse_timer.stop()
+            self._pulse_timer = None
+        if self._counter_timer is not None:
+            self._counter_timer.stop()
+            self._counter_timer = None
         if self._event_task is not None:
             self._event_task.cancel()
         if self._owns_client and isinstance(self._client, HttpKairosClient):
             self._client.close()
 
+    def on_resize(self, event: Resize) -> None:
+        self._apply_responsive_classes(event.size.width, event.size.height)
+
+    def _apply_responsive_classes(self, width: int, height: int) -> None:
+        """Switch layout density classes smoothly as the terminal resizes."""
+
+        screen = self.screen
+        if width < 100:
+            mode = "compact"
+        elif width >= 132:
+            mode = "wide"
+        else:
+            mode = "normal"
+        self._layout_mode = mode
+        screen.set_class(mode == "compact", "-compact")
+        screen.set_class(mode == "normal", "-normal")
+        screen.set_class(mode == "wide", "-wide")
+        screen.set_class(height < 30, "-short")
+
+    # --------------------------------------------------------------- animations
+    def _start_pulse(self) -> None:
+        if self._pulse_timer is None:
+            self._pulse_timer = self.set_interval(0.55, self._on_pulse_tick)
+
+    def _on_pulse_tick(self) -> None:
+        if not self.is_running:
+            return
+        self._pulse_index = (self._pulse_index + 1) % len(PULSE_FRAMES)
+        try:
+            if self._available and self._last_health is not None:
+                self._render_health_banner(self._last_health)
+            if self._selected_id is not None:
+                self._render_events_banner(self._selected_id, self._last_seq)
+        except NoMatches:
+            return
+
+    def _animate_tab_entrance(self, tab_id: str) -> None:
+        """Subtle fade + slide lift on tab transitions (skipped in headless mode)."""
+
+        if self._skip_splash:
+            return
+        target_map = {
+            "assessments": "#assessments-scroll",
+            "detail": "#detail-scroll",
+            "events": "#events-scroll",
+            "evidence": "#evidence-body",
+            "audit": "#audit-scroll",
+            "create": "#create-scroll",
+            "help": "#help-scroll",
+        }
+        selector = target_map.get(tab_id)
+        if selector is None:
+            return
+        try:
+            container = self.query_one(selector)
+        except Exception:
+            return
+        container.styles.opacity = 0.25
+        container.styles.offset = ScalarOffset.from_offset((0, 1))
+        container.styles.animate("opacity", value=1.0, duration=0.16, easing="out_cubic")
+
+        def _settle() -> None:
+            if container.is_mounted:
+                container.styles.offset = ScalarOffset.from_offset((0, 0))
+
+        self.set_timer(0.05, _settle)
+
+    def _animate_stat_count(self, widget_id: str, target: int, label: str, color: str) -> None:
+        """Animate numeric KPI counters quickly when values change in live mode."""
+
+        if self._skip_splash:
+            self._stat_targets[widget_id] = target
+            self._stat_display[widget_id] = target
+            self._set_stat(widget_id, str(target), label, color=color)
+            return
+
+        current = self._stat_display.get(widget_id, 0)
+        self._stat_targets[widget_id] = target
+        self._stat_labels[widget_id] = (label, color)
+        if current == target:
+            self._set_stat(widget_id, str(target), label, color=color)
+            return
+        if self._counter_timer is None:
+            self._counter_timer = self.set_interval(0.035, self._tick_counters)
+
+    def _tick_counters(self) -> None:
+        still_running = False
+        for widget_id, target in list(self._stat_targets.items()):
+            current = self._stat_display.get(widget_id, 0)
+            if current == target:
+                continue
+            delta = target - current
+            step = max(1, abs(delta) // 3)
+            nxt = current + step if delta > 0 else current - step
+            if (delta > 0 and nxt > target) or (delta < 0 and nxt < target):
+                nxt = target
+            self._stat_display[widget_id] = nxt
+            label, color = self._stat_labels.get(widget_id, ("", ACCENT_CYAN))
+            self._set_stat(widget_id, str(nxt), label, color=color)
+            if nxt != target:
+                still_running = True
+        if not still_running and self._counter_timer is not None:
+            self._counter_timer.stop()
+            self._counter_timer = None
+
+    @on(TabbedContent.TabActivated, "#tabs")
+    def _on_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        tab_id = event.pane.id or ""
+        if tab_id and tab_id != self._last_tab:
+            self._last_tab = tab_id
+            self._animate_tab_entrance(tab_id)
+
     # ------------------------------------------------------------------ actions
     def action_show_tab(self, tab_id: str) -> None:
         if tab_id in TAB_IDS:
             self.query_one("#tabs", TabbedContent).active = tab_id
+
+    def action_focus_filter(self) -> None:
+        tabs = self.query_one("#tabs", TabbedContent)
+        if tabs.active != "events":
+            tabs.active = "events"
+        self.query_one("#events-filter", Input).focus()
 
     def action_refresh(self) -> None:
         self._refresh_all()
@@ -443,7 +545,7 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
-        if not _expected_hostname(detail.rules.target.origins):
+        if not expected_hostname(detail.rules.target.origins):
             self.notify(
                 "An explicit authorized hostname is required before starting.",
                 severity="error",
@@ -492,20 +594,21 @@ class KairosApp(App[None]):
                 return
             decision = response.decision
             value = decision.decision.value
-            color = "#3fb950" if value == "ALLOW" else "#f85149"
+            color = COLOR_SUCCESS if value == "ALLOW" else COLOR_DANGER
             reasons = ", ".join(decision.reasons)
             self._policy_rows.setdefault(assessment_id, []).append(
                 (f"{request.origin}{request.path}", value, reasons, decision.policy_version)
             )
             self.query_one("#policy-status", Static).update(
-                f"[#8b949e]Last check:[/] [bold]{_markup(request.origin)}{_markup(request.path)}[/] "
-                f"→ [bold {color}]{_markup(value)}[/] · {_markup(reasons)}"
+                f"[{TEXT_SECONDARY}]Last check:[/] "
+                f"[bold]{markup(request.origin)}{markup(request.path)}[/] "
+                f"→ [bold {color}]{markup(value)}[/] · {markup(reasons)}"
             )
-            self._fill_table(
-                "#policy-history-table",
-                ("Proposed target", "Decision", "Reasons", "Policy version"),
-                self._policy_rows.get(assessment_id, []),
-                keys=[f"{target}" for target, _, _, _ in self._policy_rows.get(assessment_id, [])],
+            self._fill_policy_table(self._policy_rows.get(assessment_id, []))
+            self.query_one("#policy-title", Static).update(
+                self._section_heading(
+                    "Policy Checks", len(self._policy_rows.get(assessment_id, []))
+                )
             )
             self.notify(
                 f"Policy decision: {value}",
@@ -517,6 +620,7 @@ class KairosApp(App[None]):
 
         self.push_screen(PolicyCheckScreen(origin, path), _after_request)
 
+    # ------------------------------------------------------------ UI callbacks
     @on(DataTable.RowSelected, "#assessments-table")
     def _on_assessment_selected(self, event: DataTable.RowSelected) -> None:
         if event.row_key is None:
@@ -534,16 +638,34 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             return
-        parts: list[str] = []
-        parts.append(f"[bold #58a6ff]{escape(evidence_id)}[/]")
-        integrity = "verified" if view.integrity_verified else "NOT VERIFIED"
-        parts.append(f"[dim]{integrity}[/]")
-        parts.append(f"Type: {escape(view.evidence.type.value)}")
-        parts.append(f"Observed: {escape(view.evidence.observed_at.isoformat())}")
+        badge = (
+            f"[bold {COLOR_SUCCESS}]✓ SHA-256 VERIFIED[/]"
+            if view.integrity_verified
+            else f"[bold {COLOR_DANGER}]▲ INTEGRITY NOT VERIFIED[/]"
+        )
+        parts: list[str] = [
+            f"[bold {ACCENT_CYAN}]{escape(evidence_id)}[/]   {badge}",
+            (
+                f"[{TEXT_SECONDARY}]Type:[/] [bold]{escape(view.evidence.type.value)}[/]   "
+                f"[{TEXT_SECONDARY}]Observed:[/] "
+                f"{escape(short_timestamp(view.evidence.observed_at.isoformat()))}"
+            ),
+            (
+                f"[{TEXT_SECONDARY}]Target:[/] "
+                f"{escape(view.evidence.target.method)} {escape(view.evidence.target.url)}"
+            ),
+            (f"[{TEXT_SECONDARY}]Auth profile:[/] {escape(view.evidence.context.auth_profile)}"),
+        ]
         if view.redacted_request_preview:
-            parts.append("\n[bold]Request:[/]" + "\n" + escape(view.redacted_request_preview))
+            parts.append(
+                f"\n[bold {ACCENT_INDIGO}]── Request (redacted) ──[/]\n"
+                + format_http_preview(view.redacted_request_preview)
+            )
         if view.redacted_response_preview:
-            parts.append("\n[bold]Response:[/]" + "\n" + escape(view.redacted_response_preview))
+            parts.append(
+                f"\n[bold {ACCENT_TEAL}]── Response (redacted) ──[/]\n"
+                + format_http_preview(view.redacted_response_preview)
+            )
         self.query_one("#evidence-preview", Static).update("\n".join(parts))
 
     @on(DataTable.RowSelected, "#audit-table")
@@ -566,10 +688,47 @@ class KairosApp(App[None]):
             subtitle="append-only hash-chained audit record",
         )
 
+    @on(Input.Changed, "#events-filter")
+    def _on_events_filter_changed(self, event: Input.Changed) -> None:
+        self._event_filter = event.value.strip().lower()
+        self._render_events_table()
+
+    @on(Button.Pressed, "#events-filter-clear")
+    def _on_events_filter_clear(self) -> None:
+        filter_input = self.query_one("#events-filter", Input)
+        filter_input.value = ""
+        self._event_filter = ""
+        self._render_events_table()
+
+    @on(Checkbox.Changed, "#create-private")
+    def _on_private_changed(self, event: Checkbox.Changed) -> None:
+        cidr_input = self.query_one("#create-cidr", Input)
+        cidr_input.disabled = not event.value
+        self._update_create_preview()
+
+    @on(
+        Input.Changed,
+        "#create-name, #create-origin, #create-path, #create-approver, #create-hours, #create-cidr",
+    )
+    def _on_create_input_changed(self, _event: Input.Changed) -> None:
+        self._update_create_preview()
+
+    @on(Button.Pressed, "#create-reset")
+    def _reset_create_form(self) -> None:
+        self.query_one("#create-name", Input).value = ""
+        self.query_one("#create-origin", Input).value = ""
+        self.query_one("#create-path", Input).value = "/"
+        self.query_one("#create-approver", Input).value = ""
+        self.query_one("#create-hours", Input).value = "24"
+        self.query_one("#create-private", Checkbox).value = False
+        self.query_one("#create-cidr", Input).value = "172.16.0.0/12"
+        self.query_one("#create-cidr", Input).disabled = True
+        self._update_create_preview()
+
     @on(Button.Pressed, "#create-submit")
     def _create_from_form(self) -> None:
         name = self.query_one("#create-name", Input).value.strip()
-        origin = self.query_one("#create-origin", Input).value.strip()
+        origin = normalize_origin(self.query_one("#create-origin", Input).value)
         path = self.query_one("#create-path", Input).value.strip() or "/"
         approver = self.query_one("#create-approver", Input).value.strip()
         hours_raw = self.query_one("#create-hours", Input).value.strip() or "24"
@@ -579,7 +738,7 @@ class KairosApp(App[None]):
         try:
             hours = int(hours_raw)
             if hours <= 0:
-                raise ValueError
+                raise ValueError("authorization hours must be a positive integer")
             if allow_private:
                 if not cidr_raw:
                     raise ValueError("an allowed private CIDR is required")
@@ -603,7 +762,38 @@ class KairosApp(App[None]):
         self.action_show_tab("assessments")
         self.notify("Assessment created", severity="information")
 
+    def _update_create_preview(self) -> None:
+        if not self.is_running:
+            return
+        name = self.query_one("#create-name", Input).value.strip() or "(unnamed)"
+        origin = normalize_origin(self.query_one("#create-origin", Input).value) or (
+            "(origin required)"
+        )
+        path = self.query_one("#create-path", Input).value.strip() or "/"
+        approver = self.query_one("#create-approver", Input).value.strip() or "(approver required)"
+        hours = self.query_one("#create-hours", Input).value.strip() or "24"
+        allow_private = self.query_one("#create-private", Checkbox).value
+        cidr = self.query_one("#create-cidr", Input).value.strip()
+        scope_mode = (
+            f"[{COLOR_WARNING}]private range allowed ({markup(cidr or 'unset')})[/]"
+            if allow_private
+            else f"[{COLOR_SUCCESS}]public origins only[/]"
+        )
+        self.query_one("#create-preview", Static).update(
+            f"[bold {ACCENT_CYAN}]AUTHORIZATION PREVIEW[/]\n"
+            f"[{TEXT_SECONDARY}]Name:[/] [bold]{markup(name)}[/]   "
+            f"[{TEXT_SECONDARY}]Approver:[/] {markup(approver)}   "
+            f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h\n"
+            f"[{TEXT_SECONDARY}]Scope:[/] [{ACCENT_TEAL}]{markup(origin)}{markup(path)}[/]   "
+            f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}"
+        )
+
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _section_heading(title: str, count: int) -> str:
+        badge_color = ACCENT_CYAN if count > 0 else TEXT_MUTED
+        return f"[bold {ACCENT_CYAN}]{markup(title)}[/]  [{badge_color}]({count})[/]"
+
     def _mutate(self, operation: Callable[[str], AssessmentDetail], label: str) -> None:
         assessment_id = self._selected_id
         if assessment_id is None:
@@ -619,62 +809,126 @@ class KairosApp(App[None]):
         state = getattr(detail.assessment, "state", AssessmentState.CREATED).value
         self.notify(f"Assessment {label}; state {state}", severity="information")
 
+    def _render_health_banner(self, health: SystemHealth) -> None:
+        dot = PULSE_FRAMES[self._pulse_index % len(PULSE_FRAMES)]
+        status_upper = health.status.upper()
+        is_ok = status_upper in {"OK", "HEALTHY"}
+        title_color = COLOR_SUCCESS if is_ok else COLOR_WARNING
+        banner = self.query_one("#health-banner", Static)
+        banner.set_class(False, "-error")
+        banner.set_class(is_ok, "-ok")
+        pills = "   ".join(
+            (
+                pill_markup("DB", health.database_ok),
+                pill_markup("OBJ", health.object_store_ok),
+                pill_markup("PROXY", health.egress_proxy_ok),
+                pill_markup(
+                    "AUDIT",
+                    health.audit_chain_valid,
+                    ok_text=f"VALID ({health.audit_event_count})",
+                    bad_text="INVALID",
+                ),
+                f"[{ACCENT_INDIGO}]◆ ENGINE:{markup(health.workflow_engine)}[/]",
+            )
+        )
+        banner.update(
+            f"[bold {title_color}]{dot}[/] "
+            f"[bold {ACCENT_CYAN}]APPLICATION API · {escape(status_upper)}[/]   "
+            f"[{TEXT_MUTED}]v{escape(health.version)}[/]\n{pills}"
+        )
+
     def _refresh_all(self) -> None:
+        health_banner = self.query_one("#health-banner", Static)
         try:
             health = self._client.health()
             summary = self._client.list_assessments()
         except KairosClientError as exc:
             self._available = False
-            self.query_one("#health-banner", Static).update(
-                f"[bold #f85149]API UNAVAILABLE[/]\n[#8b949e]{escape(str(exc))}[/]"
+            self._last_health = None
+            self._stream_state = "error"
+            health_banner.set_class(True, "-error")
+            health_banner.set_class(False, "-ok")
+            health_banner.update(
+                f"[bold {COLOR_DANGER}]▲ API UNAVAILABLE[/]\n"
+                f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]"
             )
+            self._set_stat("stat-assessments", "—", "assessments", color=COLOR_DANGER)
+            self._set_stat("stat-active", "—", "active", color=COLOR_DANGER)
+            self._set_stat("stat-audit", "UNKNOWN", "audit chain", color=COLOR_DANGER)
+            self._set_stat("stat-engine", "offline", "engine", color=COLOR_DANGER)
             self.query_one("#assessments-note", Static).update(
-                "No live data. Incomplete or failed reads are never shown as clean."
+                f"[{COLOR_DANGER}]No live data. Incomplete or failed reads are never shown as clean.[/]"
             )
             return
-        self._available = True
-        self.query_one("#health-banner", Static).update(
-            f"[bold #58a6ff]APPLICATION API · {escape(health.status.upper())}[/]\n"
-            f"[#8b949e]database {'ok' if health.database_ok else 'DOWN'} · "
-            f"audit chain {'valid' if health.audit_chain_valid else 'INVALID'} · "
-            f"engine {escape(health.workflow_engine)}[/]"
-        )
-        self._set_stat("stat-assessments", str(summary.total), "assessments")
-        self._set_stat(
-            "stat-active",
-            str(
-                sum(
-                    1
-                    for item in summary.items
-                    if "COMPLETED" not in item.assessment.state.value
-                    and item.assessment.state.value not in {"BLOCKED", "FAILED", "CANCELLED"}
-                )
-            ),
-            "active",
-        )
-        self._set_stat(
-            "stat-audit", "valid" if health.audit_chain_valid else "INVALID", "audit chain"
-        )
-        self._set_stat("stat-engine", health.workflow_engine, "engine")
 
+        self._available = True
+        self._last_health = health
+        self._render_health_banner(health)
+
+        active_count = sum(
+            1
+            for item in summary.items
+            if "COMPLETED" not in item.assessment.state.value
+            and item.assessment.state.value not in {"BLOCKED", "FAILED", "CANCELLED"}
+        )
+        self._animate_stat_count("stat-assessments", summary.total, "assessments", ACCENT_CYAN)
+        self._animate_stat_count(
+            "stat-active",
+            active_count,
+            "active",
+            COLOR_SUCCESS if active_count > 0 else TEXT_SECONDARY,
+        )
+        audit_card = self.query_one("#stat-audit", Static)
+        audit_card.set_class(health.audit_chain_valid, "stat-ok")
+        audit_card.set_class(not health.audit_chain_valid, "stat-danger")
+        self._set_stat(
+            "stat-audit",
+            "✓ valid" if health.audit_chain_valid else "▲ INVALID",
+            f"audit · {health.audit_event_count} evt",
+            color=COLOR_SUCCESS if health.audit_chain_valid else COLOR_DANGER,
+        )
+        self._set_stat(
+            "stat-engine", health.workflow_engine, "workflow engine", color=ACCENT_INDIGO
+        )
+
+        self.query_one("#assessments-title", Static).update(
+            self._section_heading("Assessments", summary.total)
+        )
         table = self.query_one("#assessments-table", DataTable)
         table.clear(columns=True)
         table.add_columns(
-            "Assessment", "State", "Origins", "Tasks", "Evidence", "Requests", "Paused"
+            "Assessment", "State", "Origins", "Tasks", "Evidence", "Findings", "Requests", "Paused"
         )
         for item in summary.items:
+            paused_cell = (
+                Text("◆ paused", style=f"bold {COLOR_WARNING}")
+                if item.paused
+                else Text("no", style=TEXT_MUTED)
+            )
+            finding_cell = (
+                Text(str(item.finding_count), style=f"bold {COLOR_WARNING}")
+                if item.finding_count > 0
+                else Text("0", style=TEXT_MUTED)
+            )
             table.add_row(
-                Text(item.assessment.name, style="#e6edf3"),
-                _state_text(item.assessment.state.value),
-                ", ".join(item.origins),
-                str(item.task_count),
-                str(item.evidence_count),
-                f"{item.requests_used}/{item.max_total_requests}",
-                "yes" if item.paused else "no",
+                Text(item.assessment.name, style=f"bold {TEXT_PRIMARY}"),
+                state_text(item.assessment.state.value),
+                Text(", ".join(item.origins), style=ACCENT_CYAN),
+                Text(str(item.task_count), style=TEXT_SECONDARY),
+                Text(str(item.evidence_count), style=TEXT_SECONDARY),
+                finding_cell,
+                render_budget_bar(item.requests_used, item.max_total_requests),
+                paused_cell,
                 key=item.assessment.assessment_id,
             )
         self.query_one("#assessments-note", Static).update(
-            "Select a row for detail. Press s/p/u/c for lifecycle actions, k for a passive policy check."
+            f"[{TEXT_MUTED}]Select a row for detail · "
+            f"[bold {ACCENT_CYAN}]s[/] start · "
+            f"[bold {ACCENT_CYAN}]p[/] pause · "
+            f"[bold {ACCENT_CYAN}]u[/] resume · "
+            f"[bold {ACCENT_CYAN}]c[/] cancel · "
+            f"[bold {ACCENT_CYAN}]k[/] policy check · "
+            f"[bold {ACCENT_CYAN}]r[/] refresh[/]"
         )
         if self._selected_id is None and summary.items:
             self._select_assessment(summary.items[0].assessment.assessment_id)
@@ -683,9 +937,11 @@ class KairosApp(App[None]):
             self._refresh_events(self._selected_id)
         self._refresh_audit()
 
-    def _set_stat(self, widget_id: str, value: str, label: str) -> None:
+    def _set_stat(
+        self, widget_id: str, value: str, label: str, *, color: str = ACCENT_CYAN
+    ) -> None:
         self.query_one(f"#{widget_id}", Static).update(
-            f"[bold #58a6ff]{escape(value)}[/]\n[#8b949e]{label}[/]"
+            f"[bold {color}]{escape(value)}[/]\n[{TEXT_SECONDARY}]{escape(label)}[/]"
         )
 
     def _select_assessment(self, assessment_id: str) -> None:
@@ -694,10 +950,27 @@ class KairosApp(App[None]):
         if changed:
             self._last_seq = 0
             self._events_by_id.clear()
+            self._events_order.clear()
             events = self.query_one("#events-table", DataTable)
             events.clear(columns=True)
         self._load_detail(assessment_id)
         self._refresh_events(assessment_id)
+
+    def _fill_policy_table(self, policy_rows: Sequence[tuple[str, str, str, str]]) -> None:
+        self._fill_table(
+            "#policy-history-table",
+            ("Proposed target", "Decision", "Reasons", "Policy version"),
+            [
+                (
+                    Text(target, style=ACCENT_CYAN),
+                    decision_text(decision),
+                    Text(reasons, style=TEXT_SECONDARY),
+                    Text(version, style=TEXT_MUTED),
+                )
+                for target, decision, reasons, version in policy_rows
+            ],
+            keys=[f"{target}" for target, _, _, _ in policy_rows],
+        )
 
     def _load_detail(self, assessment_id: str) -> None:
         try:
@@ -708,32 +981,45 @@ class KairosApp(App[None]):
         self._detail = detail
         banner = self.query_one("#detail-banner", Static)
         reason = detail.assessment.terminal_reason
-        reason_line = f"\n[bold #f85149]Reason:[/] [#f85149]{escape(reason)}[/]" if reason else ""
+        reason_line = (
+            f"\n[bold {COLOR_DANGER}]▲ Reason:[/] [{COLOR_DANGER}]{escape(reason)}[/]"
+            if reason
+            else ""
+        )
         preflight_line = ""
         if detail.preflight is not None:
             preflight_passed = detail.preflight.passed
-            color = "#3fb950" if preflight_passed else "#f85149"
-            status = "passed" if preflight_passed else "FAILED"
+            color = COLOR_SUCCESS if preflight_passed else COLOR_DANGER
+            icon = "✓" if preflight_passed else "▲"
+            status = "PASSED" if preflight_passed else "FAILED"
             failing = [check.detail for check in detail.preflight.checks if not check.passed]
-            tail = f" - {escape('; '.join(failing))}" if failing else ""
-            preflight_line = f"\n[#8b949e]preflight:[/] [bold {color}]{status}[/]{tail}"
+            tail = f" · {escape('; '.join(failing))}" if failing else ""
+            preflight_line = (
+                f"\n[{TEXT_SECONDARY}]Preflight:[/] [bold {color}]{icon} {status}[/]{tail}"
+            )
+        pause_badge = f"   [bold {COLOR_WARNING}]◆ PAUSED[/]" if detail.paused else ""
+        max_reqs = detail.rules.constraints.max_total_requests
+        budget_text = render_budget_bar(detail.requests_used, max_reqs, width=10).markup
         banner.update(
-            f"[bold #58a6ff]{escape(detail.assessment.name)}[/]  "
-            f"{_state_text(detail.assessment.state.value)}\n"
-            f"[#8b949e]{escape(assessment_id)} · {escape(detail.assessment.engagement_id)} · "
-            f"paused={'yes' if detail.paused else 'no'} · "
-            f"requests={detail.requests_used}[/]"
+            f"[bold {ACCENT_CYAN}]{escape(detail.assessment.name)}[/]   "
+            f"{state_text(detail.assessment.state.value).markup}{pause_badge}\n"
+            f"[{TEXT_SECONDARY}]{escape(assessment_id)} · "
+            f"{escape(detail.assessment.engagement_id)} · requests [/]{budget_text}"
             f"{reason_line}{preflight_line}"
         )
+
+        # Scope
         self._fill_table(
             "#scope-table",
             ("Origin", "Path", "Methods", "Excluded"),
             [
                 (
-                    entry.origin,
-                    entry.path,
-                    ", ".join(entry.methods),
-                    "yes" if entry.excluded else "no",
+                    Text(entry.origin, style=ACCENT_CYAN),
+                    Text(entry.path, style=TEXT_PRIMARY),
+                    Text(", ".join(entry.methods), style=TEXT_SECONDARY),
+                    Text("▲ yes", style=f"bold {COLOR_DANGER}")
+                    if entry.excluded
+                    else Text("no", style=TEXT_MUTED),
                 )
                 for entry in detail.scope_entries
             ],
@@ -741,159 +1027,217 @@ class KairosApp(App[None]):
         )
         excluded_count = sum(1 for entry in detail.scope_entries if entry.excluded)
         explicit_origins = [origin for origin in detail.rules.target.origins if "*" not in origin]
-        self.query_one("#scope-status", Static).update(
-            f"[#8b949e]{len(detail.scope_entries)} scope entries · "
-            f"{excluded_count} exclusion(s) · "
-            f"{len(explicit_origins)} explicit origin(s) · "
-            f"authorization expires {escape(detail.rules.authorization.expires_at.isoformat())}[/]"
+        self.query_one("#scope-title", Static).update(
+            self._section_heading("Scope", len(detail.scope_entries))
         )
+        self.query_one("#scope-status", Static).update(
+            f"[{TEXT_SECONDARY}]{excluded_count} exclusion(s) · "
+            f"{len(explicit_origins)} explicit origin(s) · "
+            f"expires {escape(short_timestamp(detail.rules.authorization.expires_at.isoformat()))}[/]"
+        )
+
+        # Policy
         policy_rows = self._policy_rows.get(assessment_id, [])
+        self.query_one("#policy-title", Static).update(
+            self._section_heading("Policy Checks", len(policy_rows))
+        )
         if policy_rows:
             last_target, last_value, last_reasons, _ = policy_rows[-1]
-            color = "#3fb950" if last_value == "ALLOW" else "#f85149"
+            color = COLOR_SUCCESS if last_value == "ALLOW" else COLOR_DANGER
             self.query_one("#policy-status", Static).update(
-                f"[#8b949e]Last check:[/] [bold]{escape(last_target)}[/] "
+                f"[{TEXT_SECONDARY}]Last check:[/] [bold]{escape(last_target)}[/] "
                 f"→ [bold {color}]{escape(last_value)}[/] · {escape(last_reasons)}"
             )
         else:
             self.query_one("#policy-status", Static).update(
-                "[#8b949e]No policy check in this session. Press k to evaluate a proposed target.[/]"
+                f"[{TEXT_MUTED}]No policy checks in this session. Press "
+                f"[bold {ACCENT_CYAN}]k[/] to evaluate a target.[/]"
             )
-        self._fill_table(
-            "#policy-history-table",
-            ("Proposed target", "Decision", "Reasons", "Policy version"),
-            policy_rows,
-            keys=[f"{target}" for target, _, _, _ in policy_rows],
-        )
+        self._fill_policy_table(policy_rows)
+
+        # Auth
         sessions = {session.profile_id: session for session in detail.auth_sessions}
-        auth_rows = []
+        auth_rows: list[tuple[object, ...]] = []
+        auth_keys: list[str] = []
         for profile in detail.auth_profiles:
             session = sessions.get(profile.profile_id)
+            auth_keys.append(profile.profile_id)
+            sess_status = session.status.value if session is not None else "PENDING"
+            err_val = session.error_code.value if session and session.error_code else "—"
             auth_rows.append(
                 (
-                    profile.profile_id,
-                    profile.role,
-                    profile.login_type.value,
-                    session.status.value if session is not None else "PENDING",
-                    str(session.probe_status) if session and session.probe_status else "—",
-                    str(len(session.evidence_ids)) if session is not None else "0",
-                    session.error_code.value if session and session.error_code else "—",
+                    Text(profile.profile_id, style=ACCENT_CYAN),
+                    Text(profile.role, style=TEXT_PRIMARY),
+                    Text(profile.login_type.value, style=TEXT_SECONDARY),
+                    state_text(sess_status),
+                    Text(str(session.probe_status) if session and session.probe_status else "—"),
+                    Text(str(len(session.evidence_ids)) if session is not None else "0"),
+                    Text(err_val, style=COLOR_DANGER if err_val != "—" else TEXT_MUTED),
                 )
             )
+        self.query_one("#auth-title", Static).update(
+            self._section_heading("Authentication", len(auth_rows))
+        )
         self._fill_table(
             "#auth-table",
             ("Profile", "Role", "Login", "Session", "Probe", "Evidence", "Error"),
             auth_rows,
-            keys=[profile[0] for profile in auth_rows],
+            keys=auth_keys,
+        )
+
+        # Tasks
+        self.query_one("#tasks-title", Static).update(
+            self._section_heading("Tasks", len(detail.tasks))
         )
         self._fill_table(
             "#tasks-table",
             ("Task", "Status", "Objective", "Risk"),
             [
-                (task.task_id, task.status.value, task.objective, task.risk_level.value)
+                (
+                    Text(task.task_id, style=ACCENT_CYAN),
+                    state_text(task.status.value),
+                    Text(task.objective, style=TEXT_PRIMARY),
+                    risk_text(task.risk_level.value),
+                )
                 for task in detail.tasks
             ],
             keys=[task.task_id for task in detail.tasks],
+        )
+
+        # Executions
+        self.query_one("#executions-title", Static).update(
+            self._section_heading("Executions", len(detail.executions))
         )
         self._fill_table(
             "#executions-table",
             ("Execution", "Status", "HTTP", "Evidence"),
             [
                 (
-                    execution.execution_id,
-                    execution.status.value,
-                    str(execution.http_status or "—"),
-                    str(len(execution.evidence_refs)),
+                    Text(execution.execution_id, style=ACCENT_CYAN),
+                    state_text(execution.status.value),
+                    Text(str(execution.http_status or "—"), style=TEXT_SECONDARY),
+                    Text(str(len(execution.evidence_refs)), style=TEXT_SECONDARY),
                 )
                 for execution in detail.executions
             ],
             keys=[execution.execution_id for execution in detail.executions],
         )
+
+        # Inventory
         try:
             inventory = self._client.get_inventory(assessment_id)
         except KairosClientError as exc:
             self.notify(str(exc), severity="error", markup=False)
             inventory = None
         self._inventory = inventory
+
+        routes = inventory.routes if inventory is not None else []
+        parameters = inventory.parameters if inventory is not None else []
+        forms = inventory.forms if inventory is not None else []
+        objects = inventory.objects if inventory is not None else []
+
+        self.query_one("#routes-title", Static).update(
+            self._section_heading("Discovered routes", len(routes))
+        )
         self._fill_table(
             "#routes-table",
             ("Method", "Template", "Observed URL", "Evidence"),
             [
                 (
-                    route.method,
-                    route.path_template,
-                    route.observed_url,
-                    route.evidence_ref or "—",
+                    method_text(route.method),
+                    Text(route.path_template, style=TEXT_PRIMARY),
+                    Text(route.observed_url, style=ACCENT_CYAN),
+                    Text(route.evidence_ref or "—", style=TEXT_MUTED),
                 )
-                for route in inventory.routes
-            ]
-            if inventory is not None
-            else [],
-            keys=[route.observed_url for route in inventory.routes]
-            if inventory is not None
-            else [],
+                for route in routes
+            ],
+            keys=[route.observed_url for route in routes],
+        )
+
+        self.query_one("#parameters-title", Static).update(
+            self._section_heading("Parameters", len(parameters))
         )
         self._fill_table(
             "#parameters-table",
             ("Route", "Name", "Location", "Type", "Source", "Profile"),
             [
                 (
-                    f"{parameter.route_method} {parameter.route_path_template}",
-                    parameter.name,
-                    parameter.location.value,
-                    parameter.observed_type.value,
-                    parameter.source,
-                    parameter.owning_profile,
+                    Text(f"{p.route_method} {p.route_path_template}", style=TEXT_SECONDARY),
+                    Text(p.name, style=f"bold {ACCENT_CYAN}"),
+                    Text(p.location.value, style=ACCENT_INDIGO),
+                    Text(p.observed_type.value, style=TEXT_PRIMARY),
+                    Text(p.source, style=TEXT_SECONDARY),
+                    Text(p.owning_profile, style=TEXT_MUTED),
                 )
-                for parameter in inventory.parameters
-            ]
-            if inventory is not None
-            else [],
-            keys=[parameter.name for parameter in inventory.parameters]
-            if inventory is not None
-            else [],
+                for p in parameters
+            ],
+            keys=[p.name for p in parameters],
         )
+
+        self.query_one("#forms-title", Static).update(self._section_heading("Forms", len(forms)))
         self._fill_table(
             "#forms-table",
             ("Method", "Action", "Fields", "Profile", "Evidence"),
             [
                 (
-                    form.method,
-                    form.action_url,
-                    ", ".join(form.field_names) or "—",
-                    form.owning_profile,
-                    form.evidence_ref or "—",
+                    method_text(form.method),
+                    Text(form.action_url, style=ACCENT_CYAN),
+                    Text(", ".join(form.field_names) or "—", style=TEXT_PRIMARY),
+                    Text(form.owning_profile, style=TEXT_SECONDARY),
+                    Text(form.evidence_ref or "—", style=TEXT_MUTED),
                 )
-                for form in inventory.forms
-            ]
-            if inventory is not None
-            else [],
-            keys=[form.action_url for form in inventory.forms] if inventory is not None else [],
+                for form in forms
+            ],
+            keys=[form.action_url for form in forms],
+        )
+
+        self.query_one("#objects-title", Static).update(
+            self._section_heading("Discovered objects", len(objects))
         )
         self._fill_table(
             "#objects-table",
             ("Type", "Value", "Profile", "Evidence"),
             [
                 (
-                    item.object_type,
-                    item.object_value,
-                    item.owning_profile,
-                    item.evidence_ref or "—",
+                    Text(item.object_type, style=ACCENT_INDIGO),
+                    Text(item.object_value, style=f"bold {ACCENT_CYAN}"),
+                    Text(item.owning_profile, style=TEXT_SECONDARY),
+                    Text(item.evidence_ref or "—", style=TEXT_MUTED),
                 )
-                for item in inventory.objects
-            ]
-            if inventory is not None
-            else [],
-            keys=[item.object_value for item in inventory.objects] if inventory is not None else [],
+                for item in objects
+            ],
+            keys=[item.object_value for item in objects],
+        )
+
+        # Quick summary metrics strip
+        self.query_one("#detail-metrics", Static).update(
+            "   ".join(
+                (
+                    f"[{TEXT_SECONDARY}]Scope:[/] [bold {ACCENT_CYAN}]{len(detail.scope_entries)}[/]",
+                    f"[{TEXT_SECONDARY}]Auth:[/] [bold {ACCENT_CYAN}]{len(auth_rows)}[/]",
+                    f"[{TEXT_SECONDARY}]Tasks:[/] [bold {ACCENT_CYAN}]{len(detail.tasks)}[/]",
+                    f"[{TEXT_SECONDARY}]Exec:[/] [bold {ACCENT_CYAN}]{len(detail.executions)}[/]",
+                    f"[{TEXT_SECONDARY}]Routes:[/] [bold {ACCENT_TEAL}]{len(routes)}[/]",
+                    f"[{TEXT_SECONDARY}]Params:[/] [bold {ACCENT_TEAL}]{len(parameters)}[/]",
+                    f"[{TEXT_SECONDARY}]Forms:[/] [bold {ACCENT_TEAL}]{len(forms)}[/]",
+                    f"[{TEXT_SECONDARY}]Objects:[/] [bold {ACCENT_TEAL}]{len(objects)}[/]",
+                    f"[{TEXT_SECONDARY}]Evidence:[/] [bold {ACCENT_INDIGO}]{len(detail.evidence)}[/]",
+                )
+            )
+        )
+
+        # Evidence list
+        self.query_one("#evidence-title", Static).update(
+            self._section_heading("Captured artifacts", len(detail.evidence))
         )
         evidence = self.query_one("#evidence-table", DataTable)
         evidence.clear(columns=True)
         evidence.add_columns("Evidence", "Type", "Observed")
         for item in detail.evidence:
             evidence.add_row(
-                item.evidence_id,
-                item.type.value,
-                item.observed_at.isoformat(),
+                Text(item.evidence_id, style=ACCENT_CYAN),
+                Text(item.type.value, style=ACCENT_INDIGO),
+                Text(short_timestamp(item.observed_at.isoformat()), style=TEXT_SECONDARY),
                 key=item.evidence_id,
             )
 
@@ -918,37 +1262,79 @@ class KairosApp(App[None]):
                         suffix += 1
                     key = f"{raw_key}#{suffix}"
                 seen_keys.add(key)
-            table.add_row(*(str(value) for value in row), key=key)
+            cells = [cell if isinstance(cell, Text) else str(cell) for cell in row]
+            table.add_row(*cells, key=key)
+
+    def _render_events_banner(self, assessment_id: str, cursor_seq: int) -> None:
+        dot = PULSE_FRAMES[self._pulse_index % len(PULSE_FRAMES)]
+        if self._stream_state == "live":
+            stream_badge = f"[bold {COLOR_SUCCESS}]{dot} LIVE[/]"
+        elif self._stream_state == "error":
+            stream_badge = f"[bold {COLOR_DANGER}]▲ STREAM INTERRUPTED[/]"
+        else:
+            stream_badge = f"[{TEXT_MUTED}]○ IDLE[/]"
+        total = len(self._events_order)
+        self.query_one("#events-banner", Static).update(
+            f"[bold {ACCENT_CYAN}]ORDERED EVENTS[/]   {stream_badge}\n"
+            f"[{TEXT_SECONDARY}]{escape(assessment_id)} · "
+            f"loaded {total} event(s) · cursor seq {cursor_seq}[/]"
+        )
+
+    def _render_events_table(self) -> None:
+        table = self.query_one("#events-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns("Seq", "Type", "Payload", "Created")
+        needle = self._event_filter
+        shown = 0
+        for message in self._events_order:
+            payload_str = json.dumps(message.payload, sort_keys=True)
+            if (
+                needle
+                and needle not in message.event_type.lower()
+                and needle not in payload_str.lower()
+            ):
+                continue
+            table.add_row(
+                Text(str(message.seq), style=ACCENT_CYAN),
+                event_type_text(message.event_type),
+                Text(payload_str[:120], style=TEXT_SECONDARY),
+                Text(short_timestamp(message.created_at.isoformat()), style=TEXT_MUTED),
+                key=message.event_id,
+            )
+            shown += 1
+        note = self.query_one("#events-note", Static)
+        if needle:
+            note.update(
+                f"[{TEXT_SECONDARY}]Showing {shown} of {len(self._events_order)} event(s) matching "
+                f"[bold {ACCENT_CYAN}]{escape(needle)}[/] · press Enter to inspect.[/]"
+            )
+        else:
+            note.update(
+                f"[{TEXT_MUTED}]Press Enter on any event row to inspect the full outbox payload · "
+                f"press [bold {ACCENT_CYAN}]/[/] to filter.[/]"
+            )
 
     def _refresh_events(self, assessment_id: str) -> None:
         try:
             page = self._client.list_events(assessment_id, since_seq=self._last_seq)
         except KairosClientError as exc:
+            self._stream_state = "error"
             self.notify(str(exc), severity="error", markup=False)
+            self._render_events_banner(assessment_id, self._last_seq)
             return
-        self.query_one("#events-banner", Static).update(
-            f"[bold #58a6ff]ORDERED EVENTS[/]  [#8b949e]{escape(assessment_id)} · "
-            f"since seq {self._last_seq} · cursor {page.next_seq}[/]"
-        )
-        table = self.query_one("#events-table", DataTable)
-        if self._last_seq == 0:
-            table.clear(columns=True)
-            table.add_columns("Seq", "Type", "Payload", "Created")
         for message in page.items:
-            self._events_by_id[message.event_id] = message
-            table.add_row(
-                str(message.seq),
-                message.event_type,
-                json.dumps(message.payload, sort_keys=True)[:120],
-                message.created_at.isoformat(),
-                key=message.event_id,
-            )
+            if message.event_id not in self._events_by_id:
+                self._events_by_id[message.event_id] = message
+                self._events_order.append(message)
             self._last_seq = max(self._last_seq, message.seq)
+        self._render_events_banner(assessment_id, max(page.next_seq, self._last_seq))
+        self._render_events_table()
         self._start_event_stream(assessment_id)
 
     def _start_event_stream(self, assessment_id: str) -> None:
         if self._event_task is not None:
             self._event_task.cancel()
+        self._stream_state = "live"
         self._event_task = asyncio.create_task(
             self._consume_events(assessment_id), name="kairos-tui-events"
         )
@@ -962,6 +1348,7 @@ class KairosApp(App[None]):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # pragma: no cover - live transport is best-effort
+            self._stream_state = "error"
             error_message = f"Event stream interrupted: {exc}"
             self.call_from_thread(
                 lambda: self.notify(error_message, severity="warning", markup=False)
@@ -970,25 +1357,35 @@ class KairosApp(App[None]):
     def _append_stream_event(self, message: OutboxMessage) -> None:
         if message.seq <= self._last_seq:
             return
-        table = self.query_one("#events-table", DataTable)
-        import json
-
-        table.add_row(
-            str(message.seq),
-            message.event_type,
-            json.dumps(message.payload, sort_keys=True)[:120],
-            message.created_at.isoformat(),
-            key=message.event_id,
-        )
+        if message.event_id not in self._events_by_id:
+            self._events_by_id[message.event_id] = message
+            self._events_order.append(message)
         self._last_seq = message.seq
+        payload_str = json.dumps(message.payload, sort_keys=True)
+        needle = self._event_filter
+        if not needle or needle in message.event_type.lower() or needle in payload_str.lower():
+            table = self.query_one("#events-table", DataTable)
+            table.add_row(
+                Text(str(message.seq), style=ACCENT_CYAN),
+                event_type_text(message.event_type),
+                Text(payload_str[:120], style=TEXT_SECONDARY),
+                Text(short_timestamp(message.created_at.isoformat()), style=TEXT_MUTED),
+                key=message.event_id,
+            )
+        if self._selected_id is not None:
+            self._render_events_banner(self._selected_id, self._last_seq)
 
     def _refresh_audit(self) -> None:
+        banner = self.query_one("#audit-banner", Static)
         try:
             result = self._client.verify_audit()
             events = self._client.list_audit()
         except KairosClientError as exc:
-            self.query_one("#audit-banner", Static).update(
-                f"[bold #f85149]AUDIT UNAVAILABLE[/]\n[#8b949e]{escape(str(exc))}[/]"
+            banner.set_class(True, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(
+                f"[bold {COLOR_DANGER}]▲ AUDIT UNAVAILABLE[/]\n"
+                f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]"
             )
             self._fill_table(
                 "#audit-table",
@@ -996,19 +1393,28 @@ class KairosApp(App[None]):
                 [],
             )
             return
-        self.query_one("#audit-banner", Static).update(
-            f"[bold #58a6ff]AUDIT HASH CHAIN[/]\n[#8b949e]"
-            f"{'valid' if result.valid else 'INVALID'} · "
-            f"{result.verified_events}/{result.total_events} events[/]"
+
+        banner.set_class(not result.valid, "-error")
+        banner.set_class(result.valid, "-ok")
+        if result.valid:
+            status_badge = f"[bold {COLOR_SUCCESS}]✓ CHAIN VERIFIED[/]"
+        else:
+            broken = (
+                f" · broken at {escape(result.broken_event_id)}" if result.broken_event_id else ""
+            )
+            status_badge = f"[bold {COLOR_DANGER}]▲ CHAIN BROKEN{broken}[/]"
+        banner.update(
+            f"[bold {ACCENT_CYAN}]AUDIT HASH CHAIN[/]   {status_badge}\n"
+            f"[{TEXT_SECONDARY}]{result.verified_events}/{result.total_events} events verified[/]"
         )
         rows = [
             (
-                event.event_type,
-                event.action,
-                event.decision or "—",
-                event.actor,
-                event.assessment_id or "—",
-                event.timestamp.isoformat(),
+                event_type_text(event.event_type),
+                Text(event.action, style=TEXT_PRIMARY),
+                decision_text(event.decision or "—"),
+                Text(event.actor, style=TEXT_SECONDARY),
+                Text(event.assessment_id or "—", style=ACCENT_CYAN),
+                Text(short_timestamp(event.timestamp.isoformat()), style=TEXT_MUTED),
             )
             for event in events.items
         ]

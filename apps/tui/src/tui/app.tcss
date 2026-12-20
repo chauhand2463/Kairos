@@ -1,137 +1,396 @@
+/* ============================================================================
+ * Kairos Obsidian — Responsive, animated Textual stylesheet
+ * Breakpoints applied via Screen classes:
+ *   -compact : width < 100 cols
+ *   -normal  : 100 <= width < 132 cols
+ *   -wide    : width >= 132 cols
+ *   -short   : height < 30 rows
+ * ============================================================================ */
+
 Screen {
-    background: #0d1117;
-    color: #e6edf3;
+    background: #0a0e14;
+    color: #eef2f6;
 }
 
+/* ---------------------------------------------------------------- chrome */
 Header {
-    background: #161b22;
-    color: #58a6ff;
+    background: #111722;
+    color: #38bdf8;
     height: 1;
 }
 
-Footer {
-    background: #161b22;
-    color: #8b949e;
+Header .-tall {
+    height: 3;
 }
 
+Header .header--title {
+    color: #eef2f6;
+    text-style: bold;
+}
+
+Header .header--clock {
+    color: #38bdf8;
+    background: #161e2e;
+}
+
+Footer {
+    background: #111722;
+    color: #94a3b8;
+    height: 1;
+}
+
+/* ------------------------------------------------------------------ tabs */
 TabbedContent {
     height: 1fr;
 }
 
+ContentSwitcher {
+    height: 1fr;
+}
+
+Tabs {
+    background: #0e141f;
+    dock: top;
+    height: 3;
+}
+
 TabPane {
     padding: 0 1;
+    height: 1fr;
 }
 
 Tab {
-    color: #8b949e;
-    padding: 0 1;
+    color: #94a3b8;
+    background: #0e141f;
+    padding: 0 2;
     text-style: none;
+    transition: color 150ms out_cubic, background 150ms out_cubic;
 }
 
 Tab.-active {
-    color: #58a6ff;
+    color: #38bdf8;
+    background: #161e2e;
     text-style: bold;
-    background: #161b22;
 }
 
 Tab:hover {
-    color: #58a6ff;
-    background: #161b22;
+    color: #eef2f6;
+    background: #161e2e;
 }
 
+Underline > .underline--bar {
+    color: #38bdf8;
+    background: #253046;
+}
+
+Screen.-compact Tab {
+    padding: 0 1;
+}
+
+/* ------------------------------------------------------------- scrolling */
+.tab-scroll {
+    height: 1fr;
+    padding: 0 0 1 0;
+}
+
+VerticalScroll {
+    scrollbar-gutter: stable;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: #253046 #0a0e14;
+    scrollbar-color-hover: #38bdf8 #0a0e14;
+    scrollbar-color-active: #60a5fa #0a0e14;
+    scrollbar-corner-color: #0a0e14;
+}
+
+/* --------------------------------------------------------------- banners */
 .banner {
-    background: #161b22;
-    border: round #30363d;
+    background: #111722;
+    border: solid #253046;
+    border-left: heavy #38bdf8;
     height: auto;
+    margin-top: 1;
     margin-bottom: 1;
-    padding: 1 2;
+    padding: 0 2;
     width: 1fr;
+    transition: border 200ms out_cubic, background 200ms out_cubic;
+}
+
+.banner.-ok {
+    border: solid #1f3b35;
+    border-left: heavy #34d399;
+}
+
+.banner.-error {
+    background: #1c1218;
+    border: solid #5f2331;
+    border-left: heavy #fb7185;
+}
+
+Screen.-short .banner {
+    margin-top: 0;
+    margin-bottom: 0;
+    padding: 0 1;
+}
+
+/* ------------------------------------------------------------ stat cards */
+#stat-row {
+    grid-size: 4 1;
+    grid-gutter: 0 1;
+    height: 4;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+Screen.-compact #stat-row {
+    grid-size: 2 2;
+    grid-gutter: 0 1;
+    height: 8;
+}
+
+Screen.-short #stat-row {
+    height: 4;
+    margin-bottom: 0;
+}
+
+Screen.-compact.-short #stat-row {
+    height: 8;
 }
 
 .stat {
-    background: #161b22;
-    border: round #30363d;
+    background: #111722;
+    border: round #253046;
     content-align: center middle;
-    height: 4;
-    margin-right: 1;
+    text-align: center;
+    height: 1fr;
     padding: 0 1;
     width: 1fr;
-    transition: border 200ms linear, background 200ms linear;
+    transition: border 180ms out_cubic, background 180ms out_cubic;
 }
 
 .stat:hover {
-    border: round #58a6ff;
-    background: #1f2a3a;
+    background: #1a2438;
+    border: round #38bdf8;
+}
+
+.stat-info {
+    border: round #1e4260;
+}
+
+.stat-teal {
+    border: round #1a4745;
+}
+
+.stat-ok {
+    border: round #1c4a3c;
+}
+
+.stat-danger {
+    background: #1a1117;
+    border: round #fb7185;
+}
+
+.stat-indigo {
+    border: round #333769;
+}
+
+/* --------------------------------------------------------- metrics strip */
+.metrics-strip {
+    background: #0e141f;
+    border: solid #253046;
+    color: #94a3b8;
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 2;
+    width: 1fr;
+}
+
+/* --------------------------------------------------------- section cards */
+.detail-pair {
+    layout: vertical;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-wide .detail-pair {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-wide .detail-pair > .section-card {
+    width: 1fr;
+}
+
+Screen.-wide .detail-pair > .section-card:first-child {
+    margin-right: 1;
+}
+
+.section-card {
+    background: #0f1520;
+    border: round #1f2a3d;
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 1 1 1;
+    width: 1fr;
+    transition: border 180ms out_cubic;
+}
+
+.section-card:focus-within {
+    border: round #38bdf8;
 }
 
 .section-title,
 .field-label {
-    color: #58a6ff;
+    color: #38bdf8;
     height: 1;
     margin: 1 0 0 0;
     text-style: bold;
 }
 
-.status-table {
-    background: #0d1117;
-    height: auto;
-    margin-bottom: 1;
-    max-height: 14;
-}
-
-.status-table > .datatable--header {
-    background: #161b22;
-    color: #58a6ff;
-    text-style: bold;
-}
-
-.status-table > .datatable--cursor {
-    background: #1f6feb44;
-}
-
-.status-table > .datatable--even-row {
-    background: #0d1117;
-}
-
-.status-table > .datatable--odd-row {
-    background: #131820;
-}
-
 .footnote {
-    color: #8b949e;
+    color: #64748b;
     height: auto;
     margin: 1 0;
 }
 
+.footnote-tight {
+    color: #94a3b8;
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+/* ------------------------------------------------------------ datatables */
+.status-table {
+    background: #0a0e14;
+    border: round #253046;
+    height: auto;
+    max-height: 16;
+    margin-top: 0;
+    margin-bottom: 0;
+    width: 1fr;
+    transition: border 160ms out_cubic;
+}
+
+.compact-table {
+    max-height: 10;
+}
+
+.tall-table {
+    max-height: 28;
+}
+
+Screen.-short .status-table {
+    max-height: 10;
+}
+
+Screen.-short .tall-table {
+    max-height: 14;
+}
+
+DataTable {
+    background: #0a0e14;
+    transition: border 160ms out_cubic;
+}
+
+DataTable:focus {
+    border: round #38bdf8;
+}
+
+DataTable > .datatable--header {
+    background: #161e2e;
+    color: #38bdf8;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: #1d3557;
+    color: #eef2f6;
+    text-style: bold;
+}
+
+DataTable > .datatable--hover {
+    background: #142238;
+}
+
+DataTable > .datatable--even-row {
+    background: #0a0e14;
+}
+
+DataTable > .datatable--odd-row {
+    background: #0f1520;
+}
+
+/* ------------------------------------------------------- events toolbar */
+#events-toolbar {
+    height: 3;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+#events-filter {
+    width: 1fr;
+    margin-bottom: 0;
+    margin-right: 1;
+}
+
+#events-filter-clear {
+    width: 10;
+    min-width: 8;
+    margin-right: 0;
+}
+
+/* --------------------------------------------------------- evidence tab */
 #evidence-body {
+    layout: horizontal;
     height: 1fr;
+    padding-top: 1;
+}
+
+Screen.-compact #evidence-body {
+    layout: vertical;
+}
+
+.panel {
+    background: #0f1520;
+    border: round #253046;
+    transition: border 180ms out_cubic;
+}
+
+.panel:focus-within {
+    border: round #38bdf8;
 }
 
 #evidence-list {
-    border: round #30363d;
     margin-right: 1;
-    width: 42%;
-    transition: border 200ms linear;
-}
-
-#evidence-list:focus-within {
-    border: round #58a6ff;
+    width: 40%;
+    height: 1fr;
 }
 
 #evidence-detail {
-    border: round #30363d;
-    padding: 1;
-    width: 58%;
-    transition: border 200ms linear;
+    width: 60%;
+    height: 1fr;
 }
 
-#evidence-detail:focus-within {
-    border: round #58a6ff;
+Screen.-compact #evidence-list {
+    margin-right: 0;
+    margin-bottom: 1;
+    width: 1fr;
+    height: 44%;
+}
+
+Screen.-compact #evidence-detail {
+    width: 1fr;
+    height: 56%;
+}
+
+#evidence-table {
+    height: 1fr;
+    border: none;
 }
 
 .panel-title {
-    background: #161b22;
-    color: #58a6ff;
+    background: #161e2e;
+    color: #38bdf8;
     height: 1;
     padding: 0 1;
     text-style: bold;
@@ -139,164 +398,354 @@ Tab:hover {
 
 .panel-body {
     height: auto;
-    padding: 1;
+    padding: 1 2;
 }
 
-Input {
+/* ----------------------------------------------------------- create tab */
+#create-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact #create-grid {
+    layout: vertical;
+}
+
+.form-col {
+    background: #0f1520;
+    border: round #1f2a3d;
+    height: auto;
+    min-height: 18;
+    padding: 0 2 1 2;
+    width: 1fr;
     margin-bottom: 1;
-    border: round #30363d;
-    transition: border 150ms linear;
 }
 
-Input:focus {
-    border: round #58a6ff;
+.form-col .field-label {
+    margin: 0;
 }
 
-Button {
+.form-col Input {
+    margin-bottom: 0;
+}
+
+.form-hint {
+    color: #64748b;
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 0;
+}
+
+.form-col:first-child {
     margin-right: 1;
 }
 
+Screen.-compact .form-col {
+    height: auto;
+    min-height: 0;
+    padding: 0 1 1 1;
+}
+
+Screen.-compact .form-col:first-child {
+    margin-right: 0;
+}
+
+.preview-card {
+    background: #111722;
+    border: solid #253046;
+    border-left: heavy #2dd4bf;
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 2;
+    width: 1fr;
+}
+
+#create-actions {
+    height: 3;
+    width: 1fr;
+}
+
+/* ------------------------------------------------------- inputs/buttons */
+Input {
+    background: #0d131d;
+    border: round #253046;
+    color: #eef2f6;
+    margin-bottom: 1;
+    transition: border 150ms out_cubic, background 150ms out_cubic;
+}
+
+Input:focus {
+    background: #111a29;
+    border: round #38bdf8;
+}
+
+Input:disabled {
+    opacity: 0.45;
+    border: round #1e293b;
+}
+
+Button {
+    background: #161e2e;
+    color: #eef2f6;
+    border: none;
+    margin-right: 1;
+    min-width: 12;
+    transition: background 150ms out_cubic, color 150ms out_cubic;
+}
+
+Button:hover {
+    background: #22304a;
+}
+
 Button.-primary {
-    background: #1f6feb;
+    background: #0284c7;
     color: #ffffff;
     border: none;
+    text-style: bold;
 }
 
 Button.-primary:hover {
-    background: #388bfd;
+    background: #38bdf8;
+    color: #0a0e14;
 }
 
 Button.-error {
-    background: #f85149;
+    background: #e11d48;
     color: #ffffff;
     border: none;
+    text-style: bold;
 }
 
 Button.-error:hover {
-    background: #ff6b64;
+    background: #fb7185;
+    color: #0a0e14;
+}
+
+Checkbox {
+    background: transparent;
+    border: none;
+    margin-top: 1;
+    margin-bottom: 0;
+    padding: 0;
+}
+
+Checkbox > .checkbox--label {
+    color: #eef2f6;
+}
+
+/* ----------------------------------------------------------------- help */
+#help-scroll {
+    height: 1fr;
 }
 
 #help-markdown {
-    height: 1fr;
+    background: #0f1520;
+    border: round #253046;
+    height: auto;
+    margin: 1 0;
     padding: 1 2;
+}
+
+/* --------------------------------------------------------------- modals */
+ModalScreen {
+    background: #05080d 78%;
+    align: center middle;
 }
 
 .modal-dialog {
-    background: #161b22;
-    border: round #f85149;
+    background: #111722;
+    border: round #fb7185;
+    height: auto;
+    max-height: 96%;
+    max-width: 84;
     padding: 1 2;
-    width: 90;
+    transition: offset 160ms out_cubic;
+    width: 92%;
+}
+
+Screen.-short .modal-dialog {
+    padding: 0 2;
+}
+
+#policy-check-dialog {
+    border: round #38bdf8;
+}
+
+#detail-dialog {
+    border: round #38bdf8;
+    height: auto;
+    max-height: 94%;
+    max-width: 104;
+    width: 94%;
 }
 
 .modal-title {
-    color: #f85149;
+    color: #fb7185;
+    height: auto;
     margin-bottom: 1;
     text-style: bold;
 }
 
+Screen.-short .modal-title {
+    margin-bottom: 0;
+}
+
+#policy-check-dialog .modal-title,
+#detail-dialog .modal-title {
+    color: #38bdf8;
+}
+
 .modal-copy {
+    color: #94a3b8;
+    height: auto;
     margin-bottom: 1;
+}
+
+Screen.-short .modal-copy {
+    margin-bottom: 0;
+}
+
+.modal-meta {
+    background: #0a0e14;
+    border: round #253046;
+    height: auto;
+    margin-bottom: 1;
+    padding: 1 2;
+}
+
+Screen.-short .modal-meta {
+    margin-bottom: 0;
+    padding: 0 1;
+}
+
+Screen.-short .modal-dialog .field-label {
+    margin: 0;
+}
+
+Screen.-short .modal-dialog Input {
+    margin-bottom: 0;
+}
+
+Screen.-short .modal-dialog .footnote {
+    margin: 0;
 }
 
 .modal-actions {
-    height: auto;
+    align: center middle;
+    height: 3;
     margin-top: 1;
+    width: 1fr;
 }
 
-#detail-dialog {
-    border: round #58a6ff;
-    height: auto;
-    max-height: 90%;
-    width: 100;
+Screen.-short .modal-actions {
+    margin-top: 0;
 }
 
-#detail-dialog .modal-title {
-    color: #58a6ff;
+#confirm-match-indicator {
+    height: 1;
+    margin-bottom: 0;
 }
 
 #detail-body {
+    background: #0a0e14;
+    border: round #1f2a3d;
     height: auto;
-    max-height: 24;
+    max-height: 26;
     margin-bottom: 1;
+    padding: 0 2 1 2;
+}
+
+Screen.-short #detail-body {
+    max-height: 12;
 }
 
 .detail-label {
-    color: #58a6ff;
+    color: #38bdf8;
     height: auto;
     margin-top: 1;
     text-style: bold;
 }
 
 .detail-value {
+    color: #eef2f6;
     height: auto;
 }
 
-/* Splash screen styles */
-#splash-container {
-    width: auto;
-    height: auto;
+/* --------------------------------------------------------------- splash */
+KairosSplash {
+    background: #06090f 96%;
     align: center middle;
-    content-align: center middle;
+}
+
+#splash-container {
+    background: #0e141f;
+    border: round #253046;
+    border-top: heavy #38bdf8;
+    border-bottom: heavy #2dd4bf;
+    height: auto;
+    max-width: 68;
+    padding: 2 4;
+    transition: offset 200ms out_cubic;
+    width: auto;
 }
 
 #splash-title {
-    color: #58a6ff;
-    text-style: bold;
+    height: auto;
     text-align: center;
     width: auto;
-    height: 1;
-
 }
 
 #splash-subtitle {
-    color: #8b949e;
+    height: auto;
+    margin-top: 1;
     text-align: center;
     width: auto;
-    height: 1;
-    margin-top: 1;
-
 }
 
 #splash-bar {
-    color: #58a6ff;
-    text-align: center;
-    width: auto;
     height: 1;
     margin-top: 2;
+    text-align: center;
+    width: auto;
+}
 
+#splash-status {
+    height: 1;
+    margin-top: 1;
+    text-align: center;
+    width: auto;
 }
 
 #splash-hint {
-    color: #484f58;
-    text-align: center;
-    width: auto;
     height: 1;
     margin-top: 2;
-
+    text-align: center;
+    width: auto;
 }
 
-/* Smooth transitions for DataTable */
-DataTable {
-    transition: border 150ms linear;
+/* --------------------------------------------------------------- toasts */
+ToastRack {
+    margin: 1 2;
 }
 
-DataTable:focus {
-    border: round #58a6ff;
+Toast {
+    background: #161e2e;
+    border: round #253046;
+    color: #eef2f6;
+    padding: 0 2;
 }
 
-/* Checkbox styling */
-Checkbox {
-    margin-bottom: 1;
+Toast.-information {
+    border-left: heavy #38bdf8;
 }
 
-Checkbox > .checkbox--label {
-    color: #e6edf3;
+Toast.-warning {
+    border-left: heavy #fbbf24;
 }
 
-/* Scrollbar styling */
-VerticalScroll {
-    scrollbar-gutter: stable;
-    scrollbar-color: #30363d #0d1117;
-    scrollbar-color-hover: #58a6ff #0d1117;
-    scrollbar-corner-color: #0d1117;
+Toast.-error {
+    background: #1c1218;
+    border: round #5f2331;
+    border-left: heavy #fb7185;
 }
