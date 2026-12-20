@@ -330,6 +330,65 @@ STEP_OP_RISK: Final[dict[StepOp, RiskLevel]] = {
     StepOp.WAIT: RiskLevel.PASSIVE,
 }
 
+
+class AssetKind(StrEnum):
+    """Attack-surface asset types. Endpoints stay in the route inventory."""
+
+    HOSTNAME = "HOSTNAME"
+    IP_ADDRESS = "IP_ADDRESS"
+    WEB_ORIGIN = "WEB_ORIGIN"
+    TECHNOLOGY = "TECHNOLOGY"
+
+
+class AssetState(StrEnum):
+    """What is known about an asset. Scope is a separate axis (``ScopeStatus``)."""
+
+    CANDIDATE = "CANDIDATE"
+    RESOLVED = "RESOLVED"
+    UNRESOLVED = "UNRESOLVED"
+    WILDCARD_AMBIGUOUS = "WILDCARD_AMBIGUOUS"
+    HTTP_LIVE = "HTTP_LIVE"
+    NO_HTTP = "NO_HTTP"
+    STALE = "STALE"
+    RETIRED = "RETIRED"
+
+
+class ScopeStatus(StrEnum):
+    """Whether the engagement covers an asset. Discovery alone never proves it."""
+
+    IN_SCOPE = "IN_SCOPE"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
+    UNKNOWN = "UNKNOWN"
+
+
+class RelationshipType(StrEnum):
+    SUBDOMAIN_OF = "SUBDOMAIN_OF"
+    ALIAS_OF = "ALIAS_OF"
+    RESOLVES_TO = "RESOLVES_TO"
+    SERVES = "SERVES"
+    USES = "USES"
+
+
+class RelationshipBasis(StrEnum):
+    """How a relationship is known; only OBSERVED and DERIVED are facts."""
+
+    OBSERVED = "OBSERVED"
+    DERIVED = "DERIVED"
+    INFERRED = "INFERRED"
+    HYPOTHESIS = "HYPOTHESIS"
+
+
+class ToolRunStatus(StrEnum):
+    """Terminal outcome of one tool run. PARTIAL is never a success."""
+
+    SUCCEEDED = "SUCCEEDED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+    TIMED_OUT = "TIMED_OUT"
+    CANCELLED = "CANCELLED"
+    BLOCKED = "BLOCKED"
+
+
 ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ActionType": ActionType,
     "RiskLevel": RiskLevel,
@@ -356,4 +415,10 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ParameterType": ParameterType,
     "SourceType": SourceType,
     "StepOp": StepOp,
+    "AssetKind": AssetKind,
+    "AssetState": AssetState,
+    "ScopeStatus": ScopeStatus,
+    "RelationshipType": RelationshipType,
+    "RelationshipBasis": RelationshipBasis,
+    "ToolRunStatus": ToolRunStatus,
 }

@@ -1,0 +1,15 @@
+{
+  "basis": "OBSERVED",
+  "confidence": 0.95,
+  "engagement_id": "eng_001",
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "from_asset_id": "ast_926f5d4e30f77541df54f3eac4d51459",
+  "last_seen_at": "2026-11-28T12:00:00Z",
+  "observation_refs": [
+    "obs_001"
+  ],
+  "relationship_id": "rel_d847bd163f27c08a85f8b4c24df9b1c0",
+  "schema_version": "1.0",
+  "to_asset_id": "ast_6985776ab212c817f3840d82bee80da4",
+  "type": "RESOLVES_TO"
+}

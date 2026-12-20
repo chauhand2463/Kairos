@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "What one tool run reported about one asset at one moment.",
+  "properties": {
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "attributes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Attributes",
+      "type": "object"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "observation_id": {
+      "title": "Observation Id",
+      "type": "string"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "raw_value": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Raw Value",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "tool_run_id": {
+      "title": "Tool Run Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "observation_id",
+    "engagement_id",
+    "asset_id",
+    "tool_run_id",
+    "source",
+    "observed_at",
+    "raw_value",
+    "confidence"
+  ],
+  "title": "AssetObservation",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

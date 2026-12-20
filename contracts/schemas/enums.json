@@ -38,6 +38,22 @@
       "FAILED",
       "CANCELLED"
     ],
+    "AssetKind": [
+      "HOSTNAME",
+      "IP_ADDRESS",
+      "WEB_ORIGIN",
+      "TECHNOLOGY"
+    ],
+    "AssetState": [
+      "CANDIDATE",
+      "RESOLVED",
+      "UNRESOLVED",
+      "WILDCARD_AMBIGUOUS",
+      "HTTP_LIVE",
+      "NO_HTTP",
+      "STALE",
+      "RETIRED"
+    ],
     "AuthenticationStatus": [
       "ESTABLISHED",
       "FAILED",
@@ -118,6 +134,19 @@
       "OBJECT",
       "UNKNOWN"
     ],
+    "RelationshipBasis": [
+      "OBSERVED",
+      "DERIVED",
+      "INFERRED",
+      "HYPOTHESIS"
+    ],
+    "RelationshipType": [
+      "SUBDOMAIN_OF",
+      "ALIAS_OF",
+      "RESOLVES_TO",
+      "SERVES",
+      "USES"
+    ],
     "ReportFormat": [
       "MARKDOWN",
       "HTML",
@@ -136,6 +165,11 @@
       "ACTIVE",
       "DEEP",
       "WEAPONIZED"
+    ],
+    "ScopeStatus": [
+      "IN_SCOPE",
+      "OUT_OF_SCOPE",
+      "UNKNOWN"
     ],
     "SessionTokenSource": [
       "NONE",
@@ -201,6 +235,14 @@
       "FAILED",
       "BLOCKED",
       "CANCELLED"
+    ],
+    "ToolRunStatus": [
+      "SUCCEEDED",
+      "PARTIAL",
+      "FAILED",
+      "TIMED_OUT",
+      "CANCELLED",
+      "BLOCKED"
     ],
     "VerificationLevel": [
       "documentation_only",
