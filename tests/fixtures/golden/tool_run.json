@@ -1,0 +1,26 @@
+{
+  "assessment_id": "asmt_001",
+  "engagement_id": "eng_001",
+  "error_code": null,
+  "exit_code": 0,
+  "finished_at": "2026-11-28T12:00:00Z",
+  "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "limitation": null,
+  "options": {
+    "rate_limit": 10,
+    "record_type": "a"
+  },
+  "output_ref": "object://tool-runs/trun_001/output.jsonl",
+  "output_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "output_truncated": false,
+  "policy_decision_id": "dec_001",
+  "records_parsed": 1,
+  "records_rejected": 0,
+  "schema_version": "1.0",
+  "started_at": "2026-11-28T12:00:00Z",
+  "status": "SUCCEEDED",
+  "task_id": "task_001",
+  "tool_id": "dnsx",
+  "tool_run_id": "trun_001",
+  "tool_version": "1.2.2"
+}

@@ -229,6 +229,7 @@
       "schema_version": "1.0",
       "state_modification": false
     },
+    "discovery": null,
     "engagement_id": "eng_001",
     "notes": "Lab engagement only.",
     "permitted_profiles": [
