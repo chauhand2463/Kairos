@@ -22,6 +22,16 @@ HTML = (
 )
 
 
+# WeasyPrint raises import-time ``DeprecationWarning``s for optional native
+# libraries it does not yet strictly require — currently HarfBuzz-Subset, used
+# only for font subsetting. Those are forward-compatibility notices, not
+# rendering failures: the PDF is still produced and asserted to be valid below.
+# The repo-wide ``filterwarnings = ["error"]`` would otherwise turn such an
+# environment notice into a failure on any host that lacks the optional
+# library. Ignoring DeprecationWarnings for this one test keeps a valid render
+# passing everywhere while genuine rendering problems still raise
+# (``PdfRendererUnavailable`` -> skip, ``PdfRenderError``/bad bytes -> fail).
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_real_weasyprint_engine_renders_a_pdf_document() -> None:
     engine = WeasyPrintEngine()
     try:
