@@ -31,8 +31,11 @@ PROXY_URL = "http://proxy.invalid:8118/"
 
 def _settings() -> WorkerSettings:
     return WorkerSettings(
-        database_url="unused://phase1-unit-tests",
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
         worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
         proxy_url=PROXY_URL,
         object_root=Path("unused-objects"),
         worker_id="worker-unit",
@@ -123,7 +126,7 @@ def test_proxy_client_sends_auth_and_typed_payloads() -> None:
     sent = transport.requests[0]
     assert sent.method == "POST"
     assert str(sent.url) == "http://proxy.invalid:8118/forward"
-    assert sent.headers["X-Kairos-Worker-Token"] == "unit-token"
+    assert sent.headers["Proxy-Authorization"] == "Bearer unit-token"
     assert json.loads(sent.content)["assessment_id"] == ASSESSMENT_ID
 
     report = PreflightReport(
@@ -260,13 +263,13 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
         invalid = client.post(
             "/execute",
             json={"intent": {"action_id": 42}},
-            headers={"X-Kairos-Worker-Token": "unit-token"},
+            headers={"Proxy-Authorization": "Bearer unit-token"},
         )
         assert invalid.status_code == 422
         accepted = client.post(
             "/execute",
             json=payload,
-            headers={"X-Kairos-Worker-Token": "unit-token"},
+            headers={"Proxy-Authorization": "Bearer unit-token"},
         )
         assert accepted.status_code == 200
         assert accepted.json()["execution"]["status"] == "SUCCEEDED"
@@ -311,7 +314,7 @@ def test_worker_preflight_exposes_exactly_one_report_wrapper() -> None:
         response = client.post(
             "/preflight",
             json={"assessment_id": ASSESSMENT_ID, "origin": ORIGIN},
-            headers={"X-Kairos-Worker-Token": "unit-token"},
+            headers={"Proxy-Authorization": "Bearer unit-token"},
         )
 
     assert response.status_code == 200

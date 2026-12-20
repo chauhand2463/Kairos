@@ -11,8 +11,8 @@ from workers.settings import WorkerSettings
 
 
 def _clear_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("KAIROS_WORKER_TOKEN", raising=False)
-    monkeypatch.delenv("KAIROS_WORKER_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("KAIROS_TOKEN_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("KAIROS_TOKEN_SIGNING_KEY_FILE", raising=False)
 
 
 def test_worker_settings_read_control_token_from_file(
@@ -21,11 +21,11 @@ def test_worker_settings_read_control_token_from_file(
     _clear_token_env(monkeypatch)
     token_file = tmp_path / "worker-token"
     token_file.write_text("  file-token  \n", encoding="utf-8")
-    monkeypatch.setenv("KAIROS_WORKER_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("KAIROS_TOKEN_SIGNING_KEY_FILE", str(token_file))
 
     settings = WorkerSettings.from_env()
 
-    assert settings.worker_token == "file-token"
+    assert settings.token_signing_key == "file-token"
     assert "file-token" not in repr(settings)
 
 
@@ -35,10 +35,10 @@ def test_worker_settings_prefer_an_explicit_env_token(
     _clear_token_env(monkeypatch)
     token_file = tmp_path / "worker-token"
     token_file.write_text("file-token", encoding="utf-8")
-    monkeypatch.setenv("KAIROS_WORKER_TOKEN_FILE", str(token_file))
-    monkeypatch.setenv("KAIROS_WORKER_TOKEN", "direct-token")
+    monkeypatch.setenv("KAIROS_TOKEN_SIGNING_KEY_FILE", str(token_file))
+    monkeypatch.setenv("KAIROS_TOKEN_SIGNING_KEY", "direct-token")
 
-    assert WorkerSettings.from_env().worker_token == "direct-token"
+    assert WorkerSettings.from_env().token_signing_key == "direct-token"
 
 
 def test_runner_settings_read_control_token_and_object_root_from_env(

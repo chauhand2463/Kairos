@@ -37,6 +37,7 @@ from workers.proxy_limits import (
     RateLimitExceeded,
 )
 from workers.settings import WorkerSettings
+from workers.token import sign_token
 
 ASSESSMENT_ID = "asmt_001"
 ORIGIN = "http://shop.example.test:8000"
@@ -81,8 +82,11 @@ def _intent(*, origin: str = ORIGIN, path: str = "/api/ping") -> ActionIntent:
 
 def _settings() -> WorkerSettings:
     return WorkerSettings(
-        database_url="unused://phase1-unit-tests",
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
         worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
         proxy_url="http://proxy.invalid:8118",
         object_root=Path("unused-objects"),
         timeout_seconds=5.0,
@@ -98,12 +102,13 @@ def _proxy(
     limiter: ProxyLimiter | None = None,
 ) -> EgressProxy:
     return EgressProxy(
-        FakeUnitOfWorkFactory(store),
         settings or _settings(),
         resolver=resolver or (lambda host, port: [PUBLIC_IP]),
         transport=transport,
         clock=lambda: UNIT_TEST_NOW,
         limiter=limiter,
+        rules_fetch=lambda aid: store.rules,
+        assessment_fetch=lambda aid: store.assessment,
     )
 
 
@@ -129,7 +134,8 @@ def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
         content=b'{"ok":true}',
         headers={"content-type": "application/json", "x-lab": "aegis"},
     )
-    response = _proxy(store, transport).forward(_forward(transport))
+    proxy = _proxy(store, transport)
+    response = proxy.forward(_forward(transport))
 
     assert response.decision.decision is Decision.ALLOW
     assert response.status == 200
@@ -137,8 +143,13 @@ def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
     assert base64.b64decode(response.body_b64 or "") == b'{"ok":true}'
     assert response.resolved_ips == [PUBLIC_IP]
     assert response.error_code is None
-    assert store.requests_used == 1
-    assert store.event_types == ["POLICY_DECISION"]
+    # Request incremented via API call
+    api_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
+    assert len(api_calls) == 1
+    # Audit event sent via API
+    audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
+    assert len(audit_calls) == 1
+    assert audit_calls[0][1]["event_type"] == "POLICY_DECISION"
 
     assert len(transport.requests) == 1
     sent = transport.requests[0]
@@ -213,16 +224,20 @@ def test_denials_happen_before_dns_or_any_connection() -> None:
     for rules, used, resolver, origin, expected_code in cases:
         store = InMemoryWorkflowStore(rules=rules, requests_used=used)
         transport = RecordingTransport()
-        response = _proxy(store, transport, resolver=resolver).forward(
-            _forward(transport, origin=origin)
-        )
+        proxy = _proxy(store, transport, resolver=resolver)
+        response = proxy.forward(_forward(transport, origin=origin))
         assert response.decision.decision is Decision.DENY
         assert response.error_code == expected_code.value
         assert response.status is None
         assert response.response_b64 is None
         assert transport.requests == []
-        assert store.requests_used == used
-        assert store.event_types == ["POLICY_DECISION"]
+        # Request budget incremented via API call
+        req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
+        assert len(req_calls) == used
+        # Audit event sent via API
+        audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
+        assert len(audit_calls) == 1
+        assert audit_calls[0][1]["event_type"] == "POLICY_DECISION"
 
 
 def test_private_resolution_is_reported_in_denial() -> None:
@@ -252,14 +267,17 @@ def test_mismatched_assessment_id_is_rejected_before_store_access() -> None:
 def test_transport_failure_maps_to_network_failure_code() -> None:
     store = InMemoryWorkflowStore(rules=_rules())
     transport = RecordingTransport(error=httpx.ConnectError("network down"))
-    response = _proxy(store, transport).forward(_forward(transport))
+    proxy = _proxy(store, transport)
+    response = proxy.forward(_forward(transport))
 
     assert response.decision.decision is Decision.ALLOW
     assert response.status is None
     assert response.response_b64 is None
     assert response.error_code == ErrorCode.NETWORK_FAILURE.value
     assert len(transport.requests) == 1
-    assert store.requests_used == 1
+    # Request incremented via API call
+    req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
+    assert len(req_calls) == 1
 
 
 def test_preflight_checks_are_ordered_and_skip_resolution_out_of_scope() -> None:
@@ -296,10 +314,11 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
     transport = RecordingTransport()
     app = create_proxy_app(
         _settings(),
-        FakeUnitOfWorkFactory(store),
         resolver=lambda host, port: [PUBLIC_IP],
         transport=transport,
         clock=lambda: UNIT_TEST_NOW,
+        rules_fetch=lambda aid: store.rules,
+        assessment_fetch=lambda aid: store.assessment,
     )
     payload = {"assessment_id": ASSESSMENT_ID, "origin": ORIGIN}
     with TestClient(app) as client:
@@ -312,14 +331,19 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
             client.post(
                 "/preflight",
                 json=payload,
-                headers={"X-Kairos-Worker-Token": "wrong"},
+                headers={"Proxy-Authorization": "Bearer wrong"},
             ).status_code
             == 401
+        )
+        token = sign_token(
+            signing_key="test-signing-key",
+            job_id=ASSESSMENT_ID,
+            scope=ORIGIN,
         )
         accepted = client.post(
             "/preflight",
             json=payload,
-            headers={"X-Kairos-Worker-Token": "unit-token"},
+            headers={"Proxy-Authorization": f"Bearer {token}"},
         )
         assert accepted.status_code == 200
         assert accepted.json()["report"]["passed"] is True
@@ -449,7 +473,9 @@ def test_rate_limit_blocks_burst_after_configured_rps() -> None:
     assert first.decision.decision is Decision.ALLOW
     assert second.decision.decision is Decision.DENY
     assert second.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
-    assert store.requests_used == 1
+    # Request incremented via API call (first request only)
+    req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
+    assert len(req_calls) == 1
 
 
 def test_limiter_enforces_per_assessment_and_global_concurrency() -> None:

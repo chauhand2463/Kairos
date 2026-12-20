@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.object_store import LocalContentObjectStore
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from policy_engine.secrets import EncryptedLocalSecretStore
 
 from contracts.action import ActionIntent
@@ -37,7 +37,7 @@ from workers.authentication import (
 from workers.models import AuthenticateRequest, ExecuteRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
 
-PROXY_AUTH_HEADER = "X-Kairos-Worker-Token"
+PROXY_AUTH_HEADER = "Proxy-Authorization"
 
 
 class ProxyClient:
@@ -70,7 +70,7 @@ class ProxyClient:
         return ForwardResponse.model_validate(self._post("/forward", payload))
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        headers = {PROXY_AUTH_HEADER: self._token or ""}
+        headers = {PROXY_AUTH_HEADER: f"Bearer {self._token}" if self._token else ""}
         try:
             if self._transport is None:
                 response = httpx.post(
@@ -280,12 +280,16 @@ def create_worker_app(
     app.state.settings = resolved
 
     def authorized(
-        x_kairos_worker_token: str | None = Header(default=None, alias=PROXY_AUTH_HEADER),
+        request: Request,
     ) -> None:
         expected = resolved.worker_token
-        if not expected or x_kairos_worker_token is None:
+        auth_header = request.headers.get(PROXY_AUTH_HEADER)
+        if not expected or auth_header is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-        if not hmac.compare_digest(expected, x_kairos_worker_token):
+        token = auth_header
+        if token.lower().startswith("bearer "):
+            token = token[7:].strip()
+        if not hmac.compare_digest(expected, token):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
     router = APIRouter()
