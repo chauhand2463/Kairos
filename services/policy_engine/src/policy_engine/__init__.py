@@ -3,6 +3,7 @@
 from policy_engine.validators import (
     Violation,
     address_allowed,
+    discovery_host_violations,
     engagement_violations,
     intent_violations,
     is_non_public_address,
@@ -13,6 +14,7 @@ from policy_engine.validators import (
 __all__ = [
     "Violation",
     "address_allowed",
+    "discovery_host_violations",
     "engagement_violations",
     "intent_violations",
     "is_non_public_address",

@@ -1,0 +1,9 @@
+{
+  "excluded_hosts": [
+    "payments.example.test"
+  ],
+  "root_domains": [
+    "example.test"
+  ],
+  "schema_version": "1.0"
+}

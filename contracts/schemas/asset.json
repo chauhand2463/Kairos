@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "AssetKind": {
+      "description": "Attack-surface asset types. Endpoints stay in the route inventory.",
+      "enum": [
+        "HOSTNAME",
+        "IP_ADDRESS",
+        "WEB_ORIGIN",
+        "TECHNOLOGY"
+      ],
+      "title": "AssetKind",
+      "type": "string"
+    },
+    "AssetState": {
+      "description": "What is known about an asset. Scope is a separate axis (``ScopeStatus``).",
+      "enum": [
+        "CANDIDATE",
+        "RESOLVED",
+        "UNRESOLVED",
+        "WILDCARD_AMBIGUOUS",
+        "HTTP_LIVE",
+        "NO_HTTP",
+        "STALE",
+        "RETIRED"
+      ],
+      "title": "AssetState",
+      "type": "string"
+    },
+    "ScopeStatus": {
+      "description": "Whether the engagement covers an asset. Discovery alone never proves it.",
+      "enum": [
+        "IN_SCOPE",
+        "OUT_OF_SCOPE",
+        "UNKNOWN"
+      ],
+      "title": "ScopeStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One canonical thing on the attack surface of one engagement.",
+  "properties": {
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "canonical_key": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Canonical Key",
+      "type": "string"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "first_seen_at": {
+      "format": "date-time",
+      "title": "First Seen At",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/AssetKind"
+    },
+    "last_seen_at": {
+      "format": "date-time",
+      "title": "Last Seen At",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope_status": {
+      "$ref": "#/$defs/ScopeStatus",
+      "default": "UNKNOWN"
+    },
+    "state": {
+      "$ref": "#/$defs/AssetState",
+      "default": "CANDIDATE"
+    }
+  },
+  "required": [
+    "asset_id",
+    "engagement_id",
+    "kind",
+    "canonical_key",
+    "first_seen_at",
+    "last_seen_at"
+  ],
+  "title": "Asset",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

@@ -1,0 +1,11 @@
+{
+  "asset_id": "ast_926f5d4e30f77541df54f3eac4d51459",
+  "canonical_key": "app.example.test",
+  "engagement_id": "eng_001",
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "kind": "HOSTNAME",
+  "last_seen_at": "2026-11-28T12:00:00Z",
+  "schema_version": "1.0",
+  "scope_status": "IN_SCOPE",
+  "state": "RESOLVED"
+}

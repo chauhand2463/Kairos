@@ -62,6 +62,7 @@ follow-up (ADR 002).
 | 6 — Tool registry + offline ZAP adapter | **Implemented (registry/parser); live ZAP execution deferred** | `contracts/tool.py`, `services/skill_registry/src/skill_registry/`, ADR 012 |
 | 6 — Reporting, artifacts and replay | **Implemented slice (JSON/SARIF/Markdown/HTML/PDF seam; replay; append-only artifacts)** | `services/reporting/src/reporting/`, `services/api/src/api/routers/reports.py`, `contracts/reporting.py` |
 | 6 — Confidence engine, CVSS, correlation, classification table | **Stub** (reports show recorded status/checks only) | `services/correlation/`, future confidence/CVSS modules |
+| ASM step 1 — discovery scope and asset contracts | **Contracts only; no discovery runs** (no tables, gateway, adapters or API field) | `contracts/asm.py`, `services/policy_engine/`, ADR 014 |
 | 9 — Public API hardening + deployment docs | **Implemented (readiness, rate limit, body cap, headers, runbooks)** | `services/api/src/api/middleware.py`, `docs/public-api.md`, `docs/deployment-cloudflare.md` |
 | 9 — Production compose + deploy workflow | **Artifacts validated; not deployed** | `docker-compose.prod.yml`, `.github/workflows/deploy.yml`, `deploy/README.md` |
 
@@ -71,11 +72,11 @@ follow-up (ADR 002).
 |---|---|
 | Python files (excl. `.venv`, caches, `labs/`) | 175 |
 | Pydantic contract models | 51 core + shared API/report DTOs (inventory, auth, health, tool, reporting DTOs included) |
-| Exported JSON Schemas | 32 (+ compatibility baseline) |
-| Golden round-trip fixtures | 31 |
+| Exported JSON Schemas | 37 (+ compatibility baseline) |
+| Golden round-trip fixtures | 36 |
 | Database tables | 25 |
-| ADRs | 12 |
-| Unit tests | 340 passing |
+| ADRs | 13 (001–012, 014; 013 is cited by compose but unwritten) |
+| Unit tests | 426 passing (2026-12-20) |
 | Integration tests | 22 passing against migrated local PostgreSQL |
 | TUI screens | 7 |
 | Valid sample skills | 3 |

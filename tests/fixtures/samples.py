@@ -5,10 +5,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from contracts.action import ActionIntent, Target
+from contracts.asm import (
+    Asset,
+    AssetObservation,
+    AssetRelationship,
+    ToolRun,
+    asset_id_for,
+    relationship_id_for,
+)
 from contracts.assessment import (
     Assessment,
     AuthorizationGrant,
     AuthProfile,
+    DiscoveryScope,
     EngagementConstraints,
     EngagementRules,
     EngagementTarget,
@@ -22,6 +31,8 @@ from contracts.enums import (
     AgentRole,
     ApplicationType,
     AssessmentState,
+    AssetKind,
+    AssetState,
     AuthenticationStatus,
     ConfidenceStatus,
     Decision,
@@ -31,8 +42,11 @@ from contracts.enums import (
     ModelOutcome,
     ParameterLocation,
     ParameterType,
+    RelationshipBasis,
+    RelationshipType,
     ReportFormat,
     RiskLevel,
+    ScopeStatus,
     SessionTokenSource,
     SeverityRating,
     SkillCategory,
@@ -40,6 +54,7 @@ from contracts.enums import (
     SourceType,
     StepOp,
     TaskStatus,
+    ToolRunStatus,
     VerificationLevel,
 )
 from contracts.evidence import Evidence
@@ -619,6 +634,80 @@ def sample_finding_replay() -> FindingReplay:
     )
 
 
+def sample_discovery_scope() -> DiscoveryScope:
+    return DiscoveryScope(
+        root_domains=["example.test"],
+        excluded_hosts=["payments.example.test"],
+    )
+
+
+def sample_asset() -> Asset:
+    return Asset(
+        asset_id=asset_id_for("eng_001", AssetKind.HOSTNAME, "app.example.test"),
+        engagement_id="eng_001",
+        kind=AssetKind.HOSTNAME,
+        canonical_key="app.example.test",
+        state=AssetState.RESOLVED,
+        scope_status=ScopeStatus.IN_SCOPE,
+        first_seen_at=NOW,
+        last_seen_at=NOW,
+    )
+
+
+def sample_tool_run() -> ToolRun:
+    return ToolRun(
+        tool_run_id="trun_001",
+        engagement_id="eng_001",
+        assessment_id="asmt_001",
+        task_id="task_001",
+        policy_decision_id="dec_001",
+        tool_id="dnsx",
+        tool_version="1.2.2",
+        image_digest=f"sha256:{HASH_A}",
+        options={"record_type": "a", "rate_limit": 10},
+        status=ToolRunStatus.SUCCEEDED,
+        started_at=NOW,
+        finished_at=NOW,
+        exit_code=0,
+        output_ref="object://tool-runs/trun_001/output.jsonl",
+        output_sha256=HASH_B,
+        records_parsed=1,
+    )
+
+
+def sample_asset_observation() -> AssetObservation:
+    return AssetObservation(
+        observation_id="obs_001",
+        engagement_id="eng_001",
+        asset_id=sample_asset().asset_id,
+        tool_run_id="trun_001",
+        source="dnsx",
+        observed_at=NOW,
+        raw_value="App.Example.Test.",
+        attributes={"a": ["203.0.113.10"], "ttl": 300},
+        confidence=0.95,
+    )
+
+
+def sample_asset_relationship() -> AssetRelationship:
+    source = sample_asset().asset_id
+    target = asset_id_for("eng_001", AssetKind.IP_ADDRESS, "203.0.113.10")
+    return AssetRelationship(
+        relationship_id=relationship_id_for(
+            "eng_001", RelationshipType.RESOLVES_TO, source, target
+        ),
+        engagement_id="eng_001",
+        type=RelationshipType.RESOLVES_TO,
+        from_asset_id=source,
+        to_asset_id=target,
+        basis=RelationshipBasis.OBSERVED,
+        confidence=0.95,
+        observation_refs=["obs_001"],
+        first_seen_at=NOW,
+        last_seen_at=NOW,
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -652,4 +741,9 @@ def sample_contracts() -> dict[str, ContractModel]:
         "replay_evidence": sample_replay_evidence(),
         "replay_supporting_file": sample_replay_supporting_file(),
         "finding_replay": sample_finding_replay(),
+        "discovery_scope": sample_discovery_scope(),
+        "asset": sample_asset(),
+        "asset_observation": sample_asset_observation(),
+        "asset_relationship": sample_asset_relationship(),
+        "tool_run": sample_tool_run(),
     }

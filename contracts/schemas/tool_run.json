@@ -1,0 +1,209 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "SCOPE_VIOLATION",
+        "UNAUTHORIZED_ACTION",
+        "AUTHENTICATION_FAILURE",
+        "SESSION_EXPIRED",
+        "MODEL_TIMEOUT",
+        "MODEL_INVALID_OUTPUT",
+        "MODEL_PROVIDER_FAILURE",
+        "SKILL_SCHEMA_FAILURE",
+        "SKILL_DEPENDENCY_FAILURE",
+        "WORKER_FAILURE",
+        "NETWORK_FAILURE",
+        "TARGET_UNAVAILABLE",
+        "EVIDENCE_CAPTURE_FAILURE",
+        "VALIDATION_INCONCLUSIVE",
+        "RESOURCE_LIMIT_EXCEEDED",
+        "ASSESSMENT_INTERRUPTED"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ToolRunStatus": {
+      "description": "Terminal outcome of one tool run. PARTIAL is never a success.",
+      "enum": [
+        "SUCCEEDED",
+        "PARTIAL",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED",
+        "BLOCKED"
+      ],
+      "title": "ToolRunStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One policy-checked run of a pinned tool, and the output it stored.\n\n``options`` are typed adapter inputs, never a command line.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exit Code"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "image_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Image Digest",
+      "type": "string"
+    },
+    "limitation": {
+      "anyOf": [
+        {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Limitation"
+    },
+    "options": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "title": "Options",
+      "type": "object"
+    },
+    "output_ref": {
+      "anyOf": [
+        {
+          "pattern": "^object://[A-Za-z0-9][A-Za-z0-9._/-]*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Ref"
+    },
+    "output_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Sha256"
+    },
+    "output_truncated": {
+      "default": false,
+      "title": "Output Truncated",
+      "type": "boolean"
+    },
+    "policy_decision_id": {
+      "title": "Policy Decision Id",
+      "type": "string"
+    },
+    "records_parsed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Records Parsed",
+      "type": "integer"
+    },
+    "records_rejected": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Records Rejected",
+      "type": "integer"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ToolRunStatus"
+    },
+    "task_id": {
+      "title": "Task Id",
+      "type": "string"
+    },
+    "tool_id": {
+      "title": "Tool Id",
+      "type": "string"
+    },
+    "tool_run_id": {
+      "title": "Tool Run Id",
+      "type": "string"
+    },
+    "tool_version": {
+      "title": "Tool Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_run_id",
+    "engagement_id",
+    "assessment_id",
+    "task_id",
+    "policy_decision_id",
+    "tool_id",
+    "tool_version",
+    "image_digest",
+    "status",
+    "started_at",
+    "finished_at"
+  ],
+  "title": "ToolRun",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

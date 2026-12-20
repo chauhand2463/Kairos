@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from contracts.action import ActionIntent
 from contracts.assessment import EngagementRules
 from contracts.enums import RISK_RANK, ErrorCode, RiskLevel, ScanProfile
-from contracts.validation import origin_matches
+from contracts.validation import host_in_domain, normalize_hostname, origin_matches
 
 SCAN_PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
     ScanProfile.PASSIVE: RiskLevel.PASSIVE,
@@ -145,6 +145,31 @@ def engagement_violations(rules: EngagementRules, *, now: datetime) -> tuple[Vio
     )
     for category in sorted(overlap):
         violations.append(_scope(f"category {category!r} is both allowed and prohibited"))
+    return tuple(violations)
+
+
+def discovery_host_violations(
+    rules: EngagementRules, hostname: str, *, now: datetime
+) -> tuple[Violation, ...]:
+    """Validate one hostname against the engagement's discovery scope.
+
+    An empty result means the host may be mapped. It does not authorize a
+    connection: every request still needs ``intent_violations`` to pass.
+    """
+
+    violations = list(engagement_violations(rules, now=now))
+    if rules.discovery is None:
+        violations.append(_scope("engagement does not authorize hostname discovery"))
+        return tuple(violations)
+    try:
+        host = normalize_hostname(hostname)
+    except ValueError as exc:
+        violations.append(_scope(f"hostname {hostname!r} is invalid: {exc}"))
+        return tuple(violations)
+    if any(host_in_domain(host, excluded) for excluded in rules.discovery.excluded_hosts):
+        violations.append(_scope(f"host {host!r} is excluded by the engagement"))
+    elif not any(host_in_domain(host, root) for root in rules.discovery.root_domains):
+        violations.append(_scope(f"host {host!r} is not inside an authorized root domain"))
     return tuple(violations)
 
 

@@ -27,6 +27,9 @@ SEMVER_PATTERN = re.compile(
     r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
 )
 
+HOSTNAME_LABEL_PATTERN = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
+NUMERIC_LABEL_PATTERN = re.compile(r"^(?:\d+|0x[0-9a-f]*)$")
+
 ALLOWED_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 
@@ -149,6 +152,48 @@ def validate_origin_pattern(value: str) -> str:
     """Validate an engagement origin, permitting a wildcard host."""
 
     return _parse_origin(value, allow_wildcard=True)
+
+
+def normalize_hostname(value: str) -> str:
+    """Return the canonical lowercase hostname, or raise.
+
+    Unicode is rejected instead of converted: IDNA variants map some characters
+    to different domains, so a silent conversion could change the scope. Names
+    ending in a numeric label are rejected because resolvers read forms such as
+    ``127.1`` as IP addresses. Wildcards are not hostnames.
+    """
+
+    if not value.isascii():
+        raise ValueError("hostname must be ASCII; supply the punycode (xn--) form")
+    hostname = value.lower().removesuffix(".")
+    if not 1 <= len(hostname) <= 253:
+        raise ValueError("hostname must be between 1 and 253 characters")
+    labels = hostname.split(".")
+    if any(not HOSTNAME_LABEL_PATTERN.fullmatch(label) for label in labels):
+        raise ValueError("hostname contains an invalid label")
+    if NUMERIC_LABEL_PATTERN.fullmatch(labels[-1]):
+        raise ValueError("hostname must not be an IP address or end in a numeric label")
+    return hostname
+
+
+def validate_root_domain(value: str) -> str:
+    """Normalize a root domain; a single label such as ``com`` is too broad."""
+
+    domain = normalize_hostname(value)
+    if "." not in domain:
+        raise ValueError("root domain must contain at least two labels")
+    if "_" in domain:
+        raise ValueError("root domain must not contain underscores")
+    return domain
+
+
+def host_in_domain(hostname: str, domain: str) -> bool:
+    """Label-boundary match: ``notexample.com`` is not inside ``example.com``.
+
+    Both arguments must already be normalized.
+    """
+
+    return hostname == domain or hostname.endswith(f".{domain}")
 
 
 def validate_path(value: str) -> str:

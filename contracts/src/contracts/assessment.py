@@ -17,6 +17,8 @@ from contracts.enums import (
     SessionTokenSource,
 )
 from contracts.validation import (
+    host_in_domain,
+    normalize_hostname,
     require_aware_datetime,
     validate_absolute_http_url,
     validate_explicit_origin,
@@ -27,6 +29,7 @@ from contracts.validation import (
     validate_origin_pattern,
     validate_parameter_name,
     validate_path,
+    validate_root_domain,
     validate_secret_ref,
     validate_token,
 )
@@ -105,6 +108,38 @@ class EngagementConstraints(ContractModel):
         return [validate_token(value) for value in values]
 
 
+class DiscoveryScope(ContractModel):
+    """Domains an engagement may map. It never authorizes a connection.
+
+    An excluded host also excludes everything below it and always wins.
+    """
+
+    root_domains: list[str] = Field(min_length=1, max_length=100)
+    excluded_hosts: list[str] = Field(default_factory=list, max_length=1000)
+
+    @field_validator("root_domains")
+    @classmethod
+    def _validate_roots(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(validate_root_domain(value) for value in values))
+
+    @field_validator("excluded_hosts")
+    @classmethod
+    def _validate_excluded(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(normalize_hostname(value) for value in values))
+
+    @model_validator(mode="after")
+    def _check_exclusions(self) -> Self:
+        for host in self.excluded_hosts:
+            # An exclusion that matches nothing is almost always a typo, and a
+            # typo here would silently leave a forbidden host in scope.
+            if not any(host_in_domain(host, root) for root in self.root_domains):
+                raise ValueError(f"excluded host {host!r} is not inside any root domain")
+        for root in self.root_domains:
+            if any(host_in_domain(root, host) for host in self.excluded_hosts):
+                raise ValueError(f"root domain {root!r} is completely excluded")
+        return self
+
+
 class EngagementRules(ContractModel):
     """Recorded authorization and limits for one engagement."""
 
@@ -119,6 +154,7 @@ class EngagementRules(ContractModel):
     allowed_private_cidrs: list[str] = Field(default_factory=list)
     scan_profile: ScanProfile = ScanProfile.PASSIVE
     allow_weaponized: bool = False
+    discovery: DiscoveryScope | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("engagement_id")
