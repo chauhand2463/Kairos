@@ -42,6 +42,7 @@ EXPECTED_TABLES = {
     "outbox",
     "objects",
     "validation_results",
+    "proxy_exchanges",
 }
 
 

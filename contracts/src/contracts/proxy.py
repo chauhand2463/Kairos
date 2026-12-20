@@ -25,6 +25,7 @@ class ProxyExchange(ContractModel):
     method: str
     url: str
     status_code: int | None = None
+    response_time_ms: int | None = None
     request_headers: dict[str, str] = Field(default_factory=dict)
     request_body_b64: str | None = None
     response_headers: dict[str, str] = Field(default_factory=dict)

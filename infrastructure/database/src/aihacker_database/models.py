@@ -602,3 +602,40 @@ class DiscoveredObject(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class ProxyExchangeRecord(Base):
+    """One captured HTTP request/response exchange through the egress proxy.
+
+    Stored persistently so operators can inspect traffic history (Burp Suite-style)
+    across worker restarts. Bodies are stored base64-encoded to safely carry
+    arbitrary binary content.
+    """
+
+    __tablename__ = "proxy_exchanges"
+    __table_args__ = (
+        Index("ix_proxy_exchanges_assessment_created", "assessment_id", "created_at"),
+        Index("ix_proxy_exchanges_method", "method"),
+        Index("ix_proxy_exchanges_status", "status_code"),
+        Index("ix_proxy_exchanges_decision", "decision"),
+    )
+
+    exchange_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action_id: Mapped[str | None] = mapped_column(String(128), index=True)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    url: Mapped[str] = mapped_column(String(2000), nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    response_time_ms: Mapped[int | None] = mapped_column(Integer)
+    request_headers: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    request_body_b64: Mapped[str | None] = mapped_column(Text)
+    response_headers: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    response_body_b64: Mapped[str | None] = mapped_column(Text)
+    resolved_ips: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )

@@ -207,6 +207,13 @@
           "title": "Max Requests Per Second",
           "type": "number"
         },
+        "max_total_duration_seconds": {
+          "default": 3600,
+          "exclusiveMinimum": 0,
+          "maximum": 86400,
+          "title": "Max Total Duration Seconds",
+          "type": "integer"
+        },
         "max_total_requests": {
           "default": 10000,
           "maximum": 1000000,

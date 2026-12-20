@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
-from rich.markup import escape
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -22,7 +21,6 @@ from textual.widgets import Button, DataTable, Input, Label, Static
 from contracts.api_models import ProbeActionRequest
 from contracts.enums import Decision
 from contracts.proxy import ProxyExchange
-from tui.client import KairosClientError
 from tui.theme import (
     ACCENT_CYAN,
     ACCENT_TEAL,
@@ -524,9 +522,14 @@ class ProxyTrafficScreen(ModalScreen[None]):
     def _load_traffic(self) -> None:
         try:
             result = self.app._client.list_proxy_traffic()  # type: ignore[attr-defined]
-        except KairosClientError as exc:
+        except Exception:
             self.query_one("#proxy-traffic-note", Static).update(
-                f"[{COLOR_DANGER}]▲ {escape(str(exc))}[/]"
+                f"[{COLOR_DANGER}]▲ Proxy traffic unavailable[/]"
+            )
+            self.query_one("#proxy-table", DataTable).clear(columns=True)
+            self.notify(
+                "Proxy traffic is unavailable. Check that the API and egress proxy are running.",
+                severity="warning",
             )
             return
         self._traffic = list(reversed(result.items))

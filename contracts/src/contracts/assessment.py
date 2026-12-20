@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime
 from typing import Self
 
@@ -97,6 +98,7 @@ class EngagementConstraints(ContractModel):
     max_requests_per_second: float = Field(default=3.0, gt=0, le=1000)
     max_concurrent_requests: int = Field(default=5, ge=1, le=100)
     max_total_requests: int = Field(default=10_000, ge=1, le=1_000_000)
+    max_total_duration_seconds: int = Field(default=3600, gt=0, le=86_400)
     destructive_testing: bool = False
     state_modification: bool = False
     allowed_categories: list[str] = Field(min_length=1)
@@ -171,6 +173,26 @@ class EngagementRules(ContractModel):
     def _check_scan_profile(self) -> Self:
         if self.scan_profile is ScanProfile.WEAPONIZED and not self.allow_weaponized:
             raise ValueError("WEAPONIZED scan profile requires allow_weaponized=true")
+        if self.allow_private_ranges and not self.allowed_private_cidrs:
+            raise ValueError(
+                "allow_private_ranges=true requires a non-empty allowed_private_cidrs list"
+            )
+        for cidr in self.allowed_private_cidrs:
+            try:
+                network = ipaddress.ip_network(cidr, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"invalid CIDR {cidr!r}") from exc
+            if (
+                network.is_loopback
+                or network.is_link_local
+                or network.is_multicast
+                or network.is_unspecified
+                or network.is_reserved
+            ):
+                raise ValueError(
+                    f"CIDR {cidr!r} is not allowed; loopback/link-local/multicast/"
+                    "unspecified/reserved ranges are always blocked"
+                )
         return self
 
 

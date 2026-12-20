@@ -21,7 +21,7 @@ from aihacker_database import (
     RouteRecord,
     ValidationRecord,
 )
-from aihacker_database.repositories import ParameterRecord
+from aihacker_database.repositories import ParameterRecord, ProxyExchangeRow
 from contracts.assessment import Assessment, AuthProfile, EngagementRules
 from contracts.auth import AuthenticationResult
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
@@ -100,6 +100,7 @@ class InMemoryWorkflowStore:
         paused: bool = False,
         requests_used: int = 0,
         terminal_reason: str | None = None,
+        started_at: datetime | None = None,
     ) -> None:
         self.assessment = Assessment(
             assessment_id=assessment_id,
@@ -113,6 +114,7 @@ class InMemoryWorkflowStore:
         self.rules = rules
         self.paused = paused
         self.requests_used = requests_used
+        self.started_at = started_at
         self.preflight: dict[str, Any] | None = None
         self.tasks: dict[str, Task] = {}
         self.executions: dict[str, ExecutionResult] = {}
@@ -129,6 +131,7 @@ class InMemoryWorkflowStore:
         self.validations: dict[str, ValidationRecord] = {}
         self.agent_runs: dict[str, AgentRunRecord] = {}
         self.model_calls: dict[str, ModelCallRecord] = {}
+        self.proxy_exchanges: dict[str, ProxyExchangeRow] = {}
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.intent_rows: list[Any] = []
@@ -145,6 +148,7 @@ class InMemoryWorkflowStore:
             paused=self.paused,
             requests_used=self.requests_used,
             preflight=self.preflight,
+            started_at=self.started_at,
         )
 
     @property
@@ -199,6 +203,12 @@ class FakeAssessmentRepository:
 
     def get(self, assessment_id: str) -> AssessmentRow | None:
         return self._store.row if assessment_id == self._store.assessment_id else None
+
+    def get_for_update(self, assessment_id: str) -> AssessmentRow:
+        row = self.get(assessment_id)
+        if row is None:
+            raise InvalidTransition(f"unknown assessment {assessment_id!r}")
+        return row
 
     def get_rules(self, assessment_id: str) -> EngagementRules | None:
         return self._store.rules if assessment_id == self._store.assessment_id else None
@@ -628,6 +638,60 @@ class FakeModelCallRepository:
         ]
 
 
+class FakeProxyExchangeRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def create(
+        self,
+        *,
+        exchange_id: str,
+        assessment_id: str,
+        action_id: str | None,
+        method: str,
+        url: str,
+        status_code: int | None,
+        response_time_ms: int | None,
+        request_headers: dict[str, str],
+        request_body_b64: str | None,
+        response_headers: dict[str, str],
+        response_body_b64: str | None,
+        resolved_ips: list[str],
+        decision: str,
+        error_code: str | None,
+        created_at: datetime,
+    ) -> ProxyExchangeRow:
+        row = ProxyExchangeRow(
+            exchange_id=exchange_id,
+            assessment_id=assessment_id,
+            action_id=action_id,
+            method=method,
+            url=url,
+            status_code=status_code,
+            response_time_ms=response_time_ms,
+            request_headers=request_headers,
+            request_body_b64=request_body_b64,
+            response_headers=response_headers,
+            response_body_b64=response_body_b64,
+            resolved_ips=resolved_ips,
+            decision=decision,
+            error_code=error_code,
+            created_at=created_at,
+        )
+        self._store.proxy_exchanges[exchange_id] = row
+        return row
+
+    def list(self, assessment_id: str) -> list[ProxyExchangeRow]:
+        return [
+            row
+            for row in self._store.proxy_exchanges.values()
+            if row.assessment_id == assessment_id
+        ]
+
+    def get(self, exchange_id: str) -> ProxyExchangeRow | None:
+        return self._store.proxy_exchanges.get(exchange_id)
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -650,6 +714,7 @@ class FakeUnitOfWork:
         self.validations = FakeValidationRepository(store)
         self.agent_runs = FakeAgentRunRepository(store)
         self.model_calls = FakeModelCallRepository(store)
+        self.proxy_exchanges = FakeProxyExchangeRepository(store)
         self.audit = FakeAuditRepository(store)
         self.outbox = FakeOutboxRepository(store)
 

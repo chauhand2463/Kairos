@@ -272,13 +272,15 @@ class AssessmentService:
             violations = engagement_violations(rules, now=now)
             if violations:
                 raise ValueError("; ".join(item.message for item in violations))
-            updated = rules.model_copy(
-                update={
-                    "target": request.target,
-                    "allow_wildcard_origins": request.allow_wildcard_origins,
-                    "allow_private_ranges": request.allow_private_ranges,
-                    "allowed_private_cidrs": list(request.allowed_private_cidrs),
-                }
+            updated = EngagementRules.model_validate(
+                rules.model_copy(
+                    update={
+                        "target": request.target,
+                        "allow_wildcard_origins": request.allow_wildcard_origins,
+                        "allow_private_ranges": request.allow_private_ranges,
+                        "allowed_private_cidrs": list(request.allowed_private_cidrs),
+                    }
+                ).model_dump()
             )
             unit.assessments.set_rules(assessment_id, updated)
             self._replace_scope(unit, assessment_id, request.target, now)

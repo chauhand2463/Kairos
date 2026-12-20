@@ -57,12 +57,12 @@ async def test_modal_receives_responsive_classes_on_small_terminal() -> None:
         # Live match feedback reacts safely to typing and wrong hostname stays open.
         host_input = app.screen.query_one("#confirm-hostname", Input)
         host_input.value = "aegis"
-        await pilot.pause()
+        await pilot.pause(0.1)
         indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
         assert "Keep typing" in indicator
 
         host_input.value = "wrong"
-        await pilot.pause()
+        await pilot.pause(0.1)
         indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
         assert "does not match" in indicator
 
@@ -71,7 +71,7 @@ async def test_modal_receives_responsive_classes_on_small_terminal() -> None:
         assert isinstance(app.screen, ConfirmStartScreen)
 
         host_input.value = "aegis-shop"
-        await pilot.pause()
+        await pilot.pause(0.1)
         indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
         assert "matches" in indicator
 
@@ -104,15 +104,15 @@ async def test_events_live_filter_and_clear() -> None:
 
         filter_input = app.query_one("#events-filter", Input)
         filter_input.value = "PREFLIGHT"
-        await pilot.pause()
+        await pilot.pause(0.1)
         assert table.row_count == 1
 
         filter_input.value = "no-such-event-xyz"
-        await pilot.pause()
+        await pilot.pause(0.1)
         assert table.row_count == 0
 
         app.query_one("#events-filter-clear", Button).press()
-        await pilot.pause()
+        await pilot.pause(0.1)
         assert table.row_count == initial_count
 
 
@@ -134,7 +134,7 @@ async def test_create_tab_cidr_toggle_and_live_preview() -> None:
 
         app.query_one("#create-name", Input).value = "Preview Lab"
         app.query_one("#create-origin", Input).value = "http://lab.local:8080"
-        await pilot.pause()
+        await pilot.pause(0.1)
         preview = str(app.query_one("#create-preview", Static).content)
         assert "Preview Lab" in preview
         assert "lab.local:8080" in preview

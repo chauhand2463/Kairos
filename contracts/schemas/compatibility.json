@@ -67,10 +67,10 @@
     },
     "engagement_rules": {
       "notes": {
-        "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile. Additive discovery scope (default null), which denies hostname discovery and leaves connection rules unchanged."
+        "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile. Additive discovery scope (default null), which denies hostname discovery and leaves connection rules unchanged. Additive max_total_duration_seconds (default 3600) caps total assessment time at the egress proxy; existing rules keep their previous limits."
       },
       "schema_version": "1.0",
-      "sha256": "5568d69a78b82dba979e90fd9884df74bb49e03f2ecd5f72421ac8f4c34834dd"
+      "sha256": "90c561f69e1c2a92f8e35e28162b47eacf6fe7d2371b7105413673a32b191414"
     },
     "enums": {
       "notes": {
@@ -161,10 +161,10 @@
     },
     "report_bundle": {
       "notes": {
-        "1.0": "Embedded EngagementRules gained the additive, nullable discovery scope."
+        "1.0": "Embedded EngagementRules gained the additive, nullable discovery scope. Embedded engagement constraints gain max_total_duration_seconds (default 3600); prior bundles remain valid."
       },
       "schema_version": "1.0",
-      "sha256": "82516a324860ce8cffd3f415eec8b00f1b25eb5974c827ae1e0724e2f663bc90"
+      "sha256": "77f875ebb0ac235be3e5626535adae4b9c8dde1525b8e6c023a31e29c5b28e98"
     },
     "report_limitation": {
       "notes": {},

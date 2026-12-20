@@ -884,8 +884,8 @@ class KairosApp(App[None]):
         exchange_id = str(event.row_key.value)
         try:
             exchange = self._client.get_proxy_traffic(exchange_id)
-        except KairosClientError as exc:
-            self.notify(str(exc), severity="error", markup=False)
+        except Exception:
+            self.notify("Proxy exchange unavailable. Refresh and try again.", severity="warning")
             return
         fields: list[tuple[str, object]] = [
             ("Exchange ID", exchange.exchange_id),

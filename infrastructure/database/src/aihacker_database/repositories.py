@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import sqlalchemy as sa
 from evidence.audit import build_audit_event, verify_audit_chain
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -1744,6 +1745,7 @@ class UnitOfWork:
         self.validations = ValidationRepository(session)
         self.agent_runs = AgentRunRepository(session)
         self.model_calls = ModelCallRepository(session)
+        self.proxy_exchanges = ProxyExchangeRepository(session)
 
     def commit(self) -> None:
         self.session.commit()
@@ -1807,3 +1809,174 @@ def record_intent(unit: UnitOfWork, intent: ActionIntent, *, now: datetime) -> N
         )
     )
     unit.session.flush()
+
+
+@dataclass(frozen=True, slots=True)
+class ProxyExchangeRow:
+    """One persisted proxy exchange row."""
+
+    exchange_id: str
+    assessment_id: str
+    action_id: str | None
+    method: str
+    url: str
+    status_code: int | None
+    response_time_ms: int | None
+    request_headers: dict[str, str]
+    request_body_b64: str | None
+    response_headers: dict[str, str]
+    response_body_b64: str | None
+    resolved_ips: list[str]
+    decision: str
+    error_code: str | None
+    created_at: datetime
+
+
+class ProxyExchangeRepository:
+    """Persistent proxy exchange log with filtering support."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(
+        self,
+        *,
+        exchange_id: str,
+        assessment_id: str,
+        action_id: str | None,
+        method: str,
+        url: str,
+        status_code: int | None,
+        response_time_ms: int | None,
+        request_headers: dict[str, str],
+        request_body_b64: str | None,
+        response_headers: dict[str, str],
+        response_body_b64: str | None,
+        resolved_ips: list[str],
+        decision: str,
+        error_code: str | None,
+        created_at: datetime,
+    ) -> ProxyExchangeRow:
+        row = models.ProxyExchangeRecord(
+            exchange_id=exchange_id,
+            assessment_id=assessment_id,
+            action_id=action_id,
+            method=method,
+            url=url,
+            status_code=status_code,
+            response_time_ms=response_time_ms,
+            request_headers=request_headers,
+            request_body_b64=request_body_b64,
+            response_headers=response_headers,
+            response_body_b64=response_body_b64,
+            resolved_ips=resolved_ips,
+            decision=decision,
+            error_code=error_code,
+            created_at=created_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return ProxyExchangeRow(
+            exchange_id=row.exchange_id,
+            assessment_id=row.assessment_id,
+            action_id=row.action_id,
+            method=row.method,
+            url=row.url,
+            status_code=row.status_code,
+            response_time_ms=row.response_time_ms,
+            request_headers=dict(row.request_headers),
+            request_body_b64=row.request_body_b64,
+            response_headers=dict(row.response_headers),
+            response_body_b64=row.response_body_b64,
+            resolved_ips=list(row.resolved_ips),
+            decision=row.decision,
+            error_code=row.error_code,
+            created_at=row.created_at,
+        )
+
+    def list(
+        self,
+        *,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[builtins.list[ProxyExchangeRow], int]:
+        statement = select(models.ProxyExchangeRecord)
+        if assessment_id is not None:
+            statement = statement.where(models.ProxyExchangeRecord.assessment_id == assessment_id)
+        if method is not None:
+            statement = statement.where(models.ProxyExchangeRecord.method == method.upper())
+        if status_code is not None:
+            statement = statement.where(models.ProxyExchangeRecord.status_code == status_code)
+        if decision is not None:
+            statement = statement.where(models.ProxyExchangeRecord.decision == decision)
+        if search is not None:
+            like = f"%{search}%"
+            statement = statement.where(
+                sa.or_(
+                    models.ProxyExchangeRecord.url.ilike(like),
+                    models.ProxyExchangeRecord.method.ilike(like),
+                )
+            )
+        count_stmt = select(func.count()).select_from(statement.subquery())
+        total = int(self._session.scalar(count_stmt) or 0)
+        statement = statement.order_by(
+            models.ProxyExchangeRecord.created_at.desc(),
+            models.ProxyExchangeRecord.exchange_id,
+        )
+        rows = self._session.execute(statement.limit(limit).offset(offset)).scalars().all()
+        return (
+            [
+                ProxyExchangeRow(
+                    exchange_id=row.exchange_id,
+                    assessment_id=row.assessment_id,
+                    action_id=row.action_id,
+                    method=row.method,
+                    url=row.url,
+                    status_code=row.status_code,
+                    response_time_ms=row.response_time_ms,
+                    request_headers=dict(row.request_headers),
+                    request_body_b64=row.request_body_b64,
+                    response_headers=dict(row.response_headers),
+                    response_body_b64=row.response_body_b64,
+                    resolved_ips=list(row.resolved_ips),
+                    decision=row.decision,
+                    error_code=row.error_code,
+                    created_at=row.created_at,
+                )
+                for row in rows
+            ],
+            total,
+        )
+
+    def get(self, exchange_id: str) -> ProxyExchangeRow | None:
+        row = self._session.get(models.ProxyExchangeRecord, exchange_id)
+        if row is None:
+            return None
+        return ProxyExchangeRow(
+            exchange_id=row.exchange_id,
+            assessment_id=row.assessment_id,
+            action_id=row.action_id,
+            method=row.method,
+            url=row.url,
+            status_code=row.status_code,
+            response_time_ms=row.response_time_ms,
+            request_headers=dict(row.request_headers),
+            request_body_b64=row.request_body_b64,
+            response_headers=dict(row.response_headers),
+            response_body_b64=row.response_body_b64,
+            resolved_ips=list(row.resolved_ips),
+            decision=row.decision,
+            error_code=row.error_code,
+            created_at=row.created_at,
+        )
+
+    def count(self, *, assessment_id: str | None = None) -> int:
+        statement = select(func.count()).select_from(models.ProxyExchangeRecord)
+        if assessment_id is not None:
+            statement = statement.where(models.ProxyExchangeRecord.assessment_id == assessment_id)
+        return int(self._session.scalar(statement) or 0)

@@ -38,6 +38,10 @@ EXPECTED_TABLES = {
     "outbox",
     "objects",
     "validation_results",
+    "proxy_exchanges",
+    "proxy_rate_tokens",
+    "proxy_concurrency",
+    "proxy_global_concurrency",
 }
 
 
@@ -47,6 +51,58 @@ def _table_names(engine: Engine) -> set[str]:
             text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
         )
         return {row[0] for row in rows}
+
+
+def test_postgres_proxy_limiter_enforces_limits_across_calls(migrated_engine: Engine) -> None:
+    from workers.proxy_limits import PostgresProxyLimiter, RateLimitExceeded
+
+    limiter = PostgresProxyLimiter(migrated_engine)
+    release = limiter.acquire(
+        assessment_id="asmt_limiter",
+        target_host="target.example.test",
+        rps=10.0,
+        concurrency=1,
+        global_concurrency=1,
+    )
+    with pytest.raises(RateLimitExceeded, match="concurrency"):
+        limiter.acquire(
+            assessment_id="asmt_limiter",
+            target_host="target.example.test",
+            rps=10.0,
+            concurrency=1,
+            global_concurrency=1,
+        )
+    release()
+    second = limiter.acquire(
+        assessment_id="asmt_limiter",
+        target_host="other.example.test",
+        rps=10.0,
+        concurrency=1,
+        global_concurrency=1,
+    )
+    second()
+
+
+def test_postgres_proxy_limiter_enforces_global_concurrency(migrated_engine: Engine) -> None:
+    from workers.proxy_limits import PostgresProxyLimiter, RateLimitExceeded
+
+    limiter = PostgresProxyLimiter(migrated_engine)
+    first = limiter.acquire(
+        assessment_id="asmt_global_a",
+        target_host="a.example.test",
+        rps=2.0,
+        concurrency=5,
+        global_concurrency=1,
+    )
+    with pytest.raises(RateLimitExceeded):
+        limiter.acquire(
+            assessment_id="asmt_global_b",
+            target_host="b.example.test",
+            rps=2.0,
+            concurrency=5,
+            global_concurrency=1,
+        )
+    first()
 
 
 def test_schema_contains_all_blueprint_tables(migrated_engine: Engine) -> None:

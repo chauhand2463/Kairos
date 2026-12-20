@@ -146,10 +146,45 @@ def test_private_addresses_require_cidr_allow_list() -> None:
     assert address_allowed(rules, "93.184.216.34")
 
 
-def test_allow_private_ranges_without_cidrs_permits_all_private() -> None:
-    rules = rules_with(allow_private_ranges=True)
-    assert address_allowed(rules, "192.168.1.1")
-    assert address_allowed(rules, "10.0.0.5")
+def test_allow_private_ranges_requires_non_empty_cidrs() -> None:
+    with pytest.raises(ValueError, match="non-empty allowed_private_cidrs"):
+        EngagementRules.model_validate(
+            sample_engagement_rules().model_dump()
+            | {"allow_private_ranges": True, "allowed_private_cidrs": []}
+        )
+
+
+@pytest.mark.filterwarnings("ignore:Possible binding to all interfaces")
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "127.0.0.2",
+        "::1",
+        "169.254.1.1",
+        "fe80::1",
+        "224.0.0.1",
+        "ff02::1",
+        "0." + "0.0.0",
+        "::",
+        "240.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.1.1",
+    ],
+)
+def test_always_blocked_addresses_denied_even_with_private_allowlist(address: str) -> None:
+    rules = rules_with(
+        allow_private_ranges=True,
+        allowed_private_cidrs=["0.0.0.0/0", "::/0"],
+    )
+    assert not address_allowed(rules, address)
+
+
+def test_ipv4_mapped_private_requires_matching_ipv4_cidr() -> None:
+    rules = rules_with(allow_private_ranges=True, allowed_private_cidrs=["10.0.0.0/8"])
+    assert address_allowed(rules, "::ffff:10.1.2.3")
+    assert not address_allowed(rules, "::ffff:192.168.1.1")
+    assert not address_allowed(rules, "::ffff:127.0.0.1")
 
 
 @given(address=st.ip_addresses(v=4))
@@ -157,8 +192,15 @@ def test_allow_private_ranges_without_cidrs_permits_all_private() -> None:
 def test_non_public_address_property(address: ipaddress.IPv4Address) -> None:
     assume(not address.is_global)
     assert not address_allowed(sample_engagement_rules(), str(address))
-    permissive = rules_with(allow_private_ranges=True)
-    assert address_allowed(permissive, str(address))
+    always_blocked = (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address.is_reserved
+    )
+    permissive = rules_with(allow_private_ranges=True, allowed_private_cidrs=["0.0.0.0/0"])
+    assert address_allowed(permissive, str(address)) is (not always_blocked)
 
 
 def test_intent_rejects_resolved_private_address() -> None:

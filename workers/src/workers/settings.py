@@ -36,6 +36,8 @@ class WorkerSettings:
     worker_port: int = 8120
     worker_id: str = "worker-local-1"
     timeout_seconds: float = 15.0
+    max_response_bytes: int = 10_000_000
+    max_global_concurrent_requests: int = 20
     vault_path: Path = Path(".kairos/secrets.bin")
     vault_key_path: Path | None = None
 
@@ -57,6 +59,10 @@ class WorkerSettings:
             worker_port=int(os.environ.get("KAIROS_WORKER_PORT", "8120")),
             worker_id=os.environ.get("KAIROS_WORKER_ID", "worker-local-1"),
             timeout_seconds=float(os.environ.get("KAIROS_PROXY_TIMEOUT", "15")),
+            max_response_bytes=int(os.environ.get("KAIROS_PROXY_MAX_RESPONSE_BYTES", "10000000")),
+            max_global_concurrent_requests=int(
+                os.environ.get("KAIROS_PROXY_MAX_GLOBAL_CONCURRENT_REQUESTS", "20")
+            ),
             vault_path=Path(os.environ.get("KAIROS_VAULT_PATH", ".kairos/secrets.bin")),
             vault_key_path=(
                 Path(env) if (env := os.environ.get("KAIROS_VAULT_KEY_PATH")) else None

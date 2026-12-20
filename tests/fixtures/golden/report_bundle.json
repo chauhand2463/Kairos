@@ -221,6 +221,7 @@
       "destructive_testing": false,
       "max_concurrent_requests": 5,
       "max_requests_per_second": 3.0,
+      "max_total_duration_seconds": 3600,
       "max_total_requests": 10000,
       "prohibited_categories": [
         "denial_of_service",

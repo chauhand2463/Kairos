@@ -67,24 +67,51 @@ def is_non_public_address(
     return not parsed.is_global
 
 
+def _is_always_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # Always deny loopback/link-local/multicast/unspecified/reserved.
+    # Also inspect IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) by its mapped v4.
+    candidates = [address]
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        candidates.append(address.ipv4_mapped)
+    return any(
+        candidate.is_loopback
+        or candidate.is_link_local
+        or candidate.is_multicast
+        or candidate.is_unspecified
+        or candidate.is_reserved
+        for candidate in candidates
+    )
+
+
 def address_allowed(rules: EngagementRules, address: str) -> bool:
-    """Check a literal or resolved address against the engagement allow-list."""
+    """Check a literal or resolved address against the engagement allow-list.
+
+    Public/global addresses are allowed when in scope. Non-public addresses are
+    denied unless they are explicitly approved private-range addresses in a
+    configured CIDR. Loopback/link-local/multicast/unspecified/reserved are
+    always denied.
+    """
 
     parsed = _literal_ip(address)
     if parsed is None:
         return False
+    if _is_always_blocked_address(parsed):
+        return False
     if not is_non_public_address(parsed):
         return True
-    if not rules.allow_private_ranges:
+    # Non-public but not "always blocked" (e.g. RFC1918/ULA): require explicit CIDR.
+    if not rules.allow_private_ranges or not rules.allowed_private_cidrs:
         return False
-    if not rules.allowed_private_cidrs:
-        return True
     for cidr in rules.allowed_private_cidrs:
         try:
             network = ipaddress.ip_network(cidr, strict=False)
         except ValueError:
             continue
-        if parsed.version == network.version and parsed in network:
+        candidate = parsed
+        # Allow an IPv4-mapped IPv6 address only when it matches an IPv4 CIDR.
+        if parsed.version == 6 and parsed.ipv4_mapped is not None and network.version == 4:
+            candidate = parsed.ipv4_mapped
+        if candidate.version == network.version and candidate in network:
             return True
     return False
 

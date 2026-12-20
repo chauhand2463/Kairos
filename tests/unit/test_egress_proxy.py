@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpcore
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -18,7 +21,7 @@ from contracts.assessment import (
     EngagementRules,
     EngagementTarget,
 )
-from contracts.enums import ActionType, Decision, ErrorCode, RiskLevel
+from contracts.enums import ActionType, AssessmentState, Decision, ErrorCode, RiskLevel
 from tests.fixtures.samples import LATER
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
@@ -26,8 +29,13 @@ from tests.unit.phase1_fakes import (
     InMemoryWorkflowStore,
     RecordingTransport,
 )
-from workers.egress_proxy import EgressProxy, _header_map, create_proxy_app
+from workers.egress_proxy import EgressProxy, _header_map, _PinnedNetworkBackend, create_proxy_app
 from workers.models import ForwardRequest, PreflightRequest
+from workers.proxy_limits import (
+    InMemoryProxyLimiter,
+    ProxyLimiter,
+    RateLimitExceeded,
+)
 from workers.settings import WorkerSettings
 
 ASSESSMENT_ID = "asmt_001"
@@ -83,16 +91,19 @@ def _settings() -> WorkerSettings:
 
 def _proxy(
     store: InMemoryWorkflowStore,
-    transport: RecordingTransport,
+    transport: RecordingTransport | None,
     *,
     resolver: Any = None,
+    settings: WorkerSettings | None = None,
+    limiter: ProxyLimiter | None = None,
 ) -> EgressProxy:
     return EgressProxy(
         FakeUnitOfWorkFactory(store),
-        _settings(),
+        settings or _settings(),
         resolver=resolver or (lambda host, port: [PUBLIC_IP]),
         transport=transport,
         clock=lambda: UNIT_TEST_NOW,
+        limiter=limiter,
     )
 
 
@@ -154,9 +165,19 @@ def test_default_https_port_is_omitted_from_host_header() -> None:
         content=b"<html></html>",
         headers={"content-type": "text/html", "location": "https://www.example.test/"},
     )
-    response = _proxy(store, transport).forward(_forward(transport, origin=origin))
+    resolver_calls: list[int] = []
+
+    def rebinding_resolver(host: str, port: int) -> list[str]:
+        resolver_calls.append(port)
+        return [PRIVATE_IP] if len(resolver_calls) > 1 else [PUBLIC_IP]
+
+    response = _proxy(store, transport, resolver=rebinding_resolver).forward(
+        _forward(transport, origin=origin)
+    )
 
     assert response.decision.decision is Decision.ALLOW
+    assert resolver_calls == [443]
+    assert response.resolved_ips == [PUBLIC_IP]
     sent = transport.requests[0]
     assert str(sent.url) == "https://shop.example.test/api/ping"
     assert sent.headers["host"] == "shop.example.test"
@@ -303,6 +324,223 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
         assert accepted.status_code == 200
         assert accepted.json()["report"]["passed"] is True
     assert transport.requests == []
+
+
+def test_https_connection_uses_pinned_ip_after_dns_rebind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    origin = "https://shop.example.test:443"
+    connected: list[tuple[str, int]] = []
+    seen: dict[str, Any] = {}
+
+    class FakeStream:
+        def close(self) -> None:
+            return None
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            return b""
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            return None
+
+        def get_extra_info(self, name: str) -> Any:
+            return None
+
+        def is_connection_dropped(self) -> bool:
+            return False
+
+    class FakeBackend:
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> FakeStream:
+            connected.append((host, port))
+            return FakeStream()
+
+    fake_backend = FakeBackend()
+    monkeypatch.setattr(httpcore, "SyncBackend", lambda: fake_backend)
+
+    class FakeHTTPTransport(httpx.MockTransport):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            def handler(request: httpx.Request) -> httpx.Response:
+                seen["url"] = str(request.url)
+                seen["host"] = request.headers["host"]
+                pool = self._pool
+                assert isinstance(pool, httpcore.ConnectionPool)
+                pool._network_backend.connect_tcp("rebound.example.test", 443)
+                return httpx.Response(200, content=b"ok")
+
+            super().__init__(handler)
+            self._pool: Any = None
+
+    monkeypatch.setattr(httpx, "HTTPTransport", FakeHTTPTransport)
+    resolver_calls: list[int] = []
+
+    def rebinding_resolver(host: str, port: int) -> list[str]:
+        resolver_calls.append(port)
+        return [PRIVATE_IP] if len(resolver_calls) > 1 else [PUBLIC_IP]
+
+    store = InMemoryWorkflowStore(rules=_rules(origin=origin))
+    response = _proxy(store, None, resolver=rebinding_resolver).forward(
+        _forward(RecordingTransport(), origin=origin)
+    )
+
+    assert response.decision.decision is Decision.ALLOW
+    assert resolver_calls == [443]
+    assert connected == [(PUBLIC_IP, 443)]
+    assert seen["url"] == "https://shop.example.test/api/ping"
+    assert seen["host"] == "shop.example.test"
+
+
+def test_pinned_backend_ignores_dns_rebind_after_policy_check() -> None:
+    class FakeStream:
+        def close(self) -> None:
+            return None
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            return b""
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            return None
+
+        def get_extra_info(self, name: str) -> Any:
+            return None
+
+        def is_connection_dropped(self) -> bool:
+            return False
+
+    class FakeBackend:
+        def __init__(self) -> None:
+            self.connected: list[tuple[str, int]] = []
+
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> FakeStream:
+            self.connected.append((host, port))
+            return FakeStream()
+
+    backend = FakeBackend()
+    pinned = _PinnedNetworkBackend("93.184.216.34", backend=backend)
+    pinned.connect_tcp("shop.example.test", 8000)
+    pinned.connect_tcp("93.184.216.35", 8000)
+    assert backend.connected == [("93.184.216.34", 8000), ("93.184.216.34", 8000)]
+
+
+def test_rate_limit_blocks_burst_after_configured_rps() -> None:
+    constraints = EngagementConstraints(
+        allowed_categories=["reconnaissance"],
+        max_requests_per_second=1.0,
+        max_concurrent_requests=1,
+        max_total_requests=10,
+    )
+    store = InMemoryWorkflowStore(rules=_rules().model_copy(update={"constraints": constraints}))
+    proxy = _proxy(store, RecordingTransport())
+    first = proxy.forward(_forward(RecordingTransport()))
+    second = proxy.forward(_forward(RecordingTransport()))
+    assert first.decision.decision is Decision.ALLOW
+    assert second.decision.decision is Decision.DENY
+    assert second.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    assert store.requests_used == 1
+
+
+def test_limiter_enforces_per_assessment_and_global_concurrency() -> None:
+    limiter = InMemoryProxyLimiter()
+    first = limiter.acquire(
+        assessment_id="asmt_a",
+        target_host="a.example.test",
+        rps=100.0,
+        concurrency=1,
+        global_concurrency=1,
+    )
+    with pytest.raises(RateLimitExceeded, match="global concurrency"):
+        limiter.acquire(
+            assessment_id="asmt_b",
+            target_host="b.example.test",
+            rps=100.0,
+            concurrency=5,
+            global_concurrency=1,
+        )
+    with pytest.raises(RateLimitExceeded, match="concurrency limit"):
+        limiter.acquire(
+            assessment_id="asmt_a",
+            target_host="other.example.test",
+            rps=100.0,
+            concurrency=1,
+            global_concurrency=5,
+        )
+    first()
+    second = limiter.acquire(
+        assessment_id="asmt_b",
+        target_host="b.example.test",
+        rps=100.0,
+        concurrency=5,
+        global_concurrency=1,
+    )
+    second()
+
+
+def test_cancelled_assessment_is_denied_before_dns() -> None:
+    def forbidden_resolver(host: str, port: int) -> list[str]:
+        raise AssertionError("cancelled assessments must not resolve DNS")
+
+    store = InMemoryWorkflowStore(
+        rules=_rules(),
+        state=AssessmentState.CANCELLED,
+        terminal_reason="operator cancelled",
+    )
+    transport = RecordingTransport()
+    response = _proxy(store, transport, resolver=forbidden_resolver).forward(_forward(transport))
+
+    assert response.decision.decision is Decision.DENY
+    assert response.error_code == ErrorCode.ASSESSMENT_INTERRUPTED.value
+    assert transport.requests == []
+    assert store.requests_used == 0
+
+
+def test_total_duration_limit_is_enforced_before_dns() -> None:
+    def forbidden_resolver(host: str, port: int) -> list[str]:
+        raise AssertionError("expired assessments must not resolve DNS")
+
+    rules = _rules().model_copy(
+        update={
+            "constraints": _rules().constraints.model_copy(update={"max_total_duration_seconds": 1})
+        }
+    )
+    store = InMemoryWorkflowStore(
+        rules=rules,
+        started_at=UNIT_TEST_NOW - timedelta(seconds=2),
+    )
+    transport = RecordingTransport()
+    response = _proxy(store, transport, resolver=forbidden_resolver).forward(_forward(transport))
+
+    assert response.decision.decision is Decision.DENY
+    assert response.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    assert transport.requests == []
+    assert store.requests_used == 0
+
+
+def test_response_size_cap_denies_oversized_body() -> None:
+    settings = replace(_settings(), max_response_bytes=3)
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport(status_code=200, content=b"abcd")
+    response = _proxy(store, transport, settings=settings).forward(_forward(transport))
+
+    assert response.decision.decision is Decision.DENY
+    assert response.status == 200
+    assert response.body_b64 is None
+    assert response.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    exchange = next(iter(store.proxy_exchanges.values()))
+    assert exchange.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    assert exchange.response_body_b64 is None
 
 
 def test_header_map_preserves_repeated_set_cookie_values() -> None:
