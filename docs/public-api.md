@@ -211,11 +211,19 @@ curl -sS "$KAIROS_API/assessments/<assessment_id>/findings/<finding_id>/replay" 
   -H "Authorization: Bearer $KAIROS_TOKEN"
 ```
 
-Supported formats are `JSON`, `SARIF`, `MARKDOWN`, `HTML` and `PDF`. PDF
-requires the optional `weasyprint` extra; when it is unavailable the API
-returns an explicit error instead of silently downgrading the format. An
-incomplete assessment always produces `complete: false` with explicit
-limitations, and no report renders an incomplete run as clean.
+Supported formats are `JSON`, `SARIF`, `MARKDOWN`, `HTML` and `PDF`. The
+platform image ships PDF support (the `pdf` extra plus the native Pango/Cairo
+libraries); self-hosted deployments without them get an explicit unavailability
+error instead of a silent format downgrade. An incomplete assessment always
+produces `complete: false` with explicit limitations, and no report renders an
+incomplete run as clean.
+
+Finding replay reads persisted records: validation results (`validation_results`,
+append-only), agent runs (`agent_runs`) and model calls (`model_calls`) are
+attributed when stored. For legacy rows that predate this persistence, the replay
+says so through explicit limitation codes
+(`VALIDATION_RECORD_RECONSTRUCTED`, `AGENT_PROVENANCE_NOT_RECORDED`,
+`MODEL_PROVENANCE_NOT_RECORDED`) instead of inventing provenance.
 
 ## 6. Abuse controls
 

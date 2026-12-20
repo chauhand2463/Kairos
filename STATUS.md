@@ -62,13 +62,13 @@ follow-up (ADR 002).
 | 1 — Temporal deployment | **Implemented** | `services/orchestrator/src/orchestrator/` |
 | 2 — Form/parameter inventory | **Implemented (passive, evidence-backed)** | `services/orchestrator/src/orchestrator/discovery.py`, `infrastructure/database/src/aihacker_database/models.py` |
 | 3 — Authenticated workflows | **Implemented (declarative recipes, secret refs only)** | `contracts/auth.py`, `workers/src/workers/authentication.py`, `services/orchestrator/src/orchestrator/runner.py`, `auth_sessions` migration |
-| 4 — Scan profiles and active analysis | **Implemented (deterministic, query-parameter probes)** | `contracts/enums.py`, `services/policy_engine/src/policy_engine/validators.py`, `services/orchestrator/src/orchestrator/scan_profiles.py`, `analysis.py` |
-| 4 — Model gateway | **Implemented** | `services/model_gateway/src/model_gateway/` |
-| 4 — Agent hypothesis loop | **Implemented (SUSPECTED only)** | `agents/src/agents/hypothesis.py`, `loop.py` |
-| 4 — Differential confirmation | **Implemented (paired evidence only)** | `services/verification/src/verification/differential.py`, `services/orchestrator/src/orchestrator/runner.py` |
+| 4 — Scan profiles and active analysis | **Implemented (deterministic, query + path probes, session replay)** | `contracts/enums.py`, `services/policy_engine/src/policy_engine/validators.py`, `services/orchestrator/src/orchestrator/scan_profiles.py`, `analysis.py`, `discovery.py` |
+| 4 — Model gateway | **Implemented (env-wired provider + Langfuse; deterministic without a key)** | `services/model_gateway/src/model_gateway/`, `services/orchestrator/src/orchestrator/model_provider.py` |
+| 4 — Agent hypothesis loop | **Implemented (SUSPECTED only; run/model provenance persisted)** | `agents/src/agents/hypothesis.py`, `loop.py`, `services/orchestrator/src/orchestrator/runner.py` |
+| 4 — Differential confirmation | **Implemented (paired evidence; query + path slots)** | `services/verification/src/verification/differential.py`, `services/orchestrator/src/orchestrator/runner.py` |
 | 6 — Tool registry + offline ZAP adapter | **Implemented (registry/parser); live ZAP execution deferred** | `contracts/tool.py`, `services/skill_registry/src/skill_registry/`, ADR 012 |
-| 6 — Reporting, artifacts and replay | **Implemented slice (JSON/SARIF/Markdown/HTML/PDF seam; replay; append-only artifacts)** | `services/reporting/src/reporting/`, `services/api/src/api/routers/reports.py`, `contracts/reporting.py` |
-| 6 — Confidence engine, CVSS, correlation, classification table | **Stub** (reports show recorded status/checks only) | `services/correlation/`, future confidence/CVSS modules |
+| 6 — Reporting, artifacts and replay | **Implemented (JSON/SARIF/Markdown/HTML/PDF; replay reads persisted provenance; append-only artifacts)** | `services/reporting/src/reporting/`, `services/api/src/api/routers/reports.py`, `contracts/reporting.py` |
+| 6 — Confidence engine, CVSS, correlation, classification table | **Implemented (blueprint formula + hard gates; library-computed CVSS 4.0; root-cause signatures; drift-tested table)** | `services/correlation/src/correlation/` |
 | 9 — Public API hardening + deployment docs | **Implemented (readiness, rate limit, body cap, headers, runbooks)** | `services/api/src/api/middleware.py`, `docs/public-api.md`, `docs/deployment-cloudflare.md` |
 | 9 — Production compose + deploy workflow | **Artifacts validated; not deployed** | `docker-compose.prod.yml`, `.github/workflows/deploy.yml`, `deploy/README.md` |
 
@@ -76,15 +76,15 @@ follow-up (ADR 002).
 
 | Metric | Count |
 |---|---|
-| Python files (excl. `.venv`, caches, `labs/`) | 175 |
-| Pydantic contract models | 51 core + shared API/report DTOs (inventory, auth, health, tool, reporting DTOs included) |
+| Python files (excl. `.venv`, caches, `labs/`) | 191 |
+| Pydantic contract models | 53 core + shared API/report DTOs (inventory, auth, health, tool, reporting DTOs included; the in-progress proxy DTOs are not registered for schema export yet) |
 | Exported JSON Schemas | 32 (+ compatibility baseline) |
 | Golden round-trip fixtures | 31 |
-| Database tables | 25 |
+| Database tables | 26 |
 | ADRs | 12 |
-| Unit tests | 340 passing |
-| Integration tests | 22 passing against migrated local PostgreSQL |
-| TUI screens | 7 |
+| Unit tests | 391 passing + 1 real-PDF skip on hosts without native libraries |
+| Integration tests | 23 passing against migrated local PostgreSQL |
+| TUI screens | 9 |
 | Valid sample skills | 3 |
 | Invalid skill fixtures (must fail for the expected reason) | 5 |
 | Lab targets | Juice Shop, crAPI, Aegis Shop + fixed twin |
@@ -177,6 +177,42 @@ The TUI splash was repaired for Textual 8 (the removed `textual.animation`
 module and unsupported CSS properties), preserving the uncommitted splash work
 and making `uv run kairos --check` pass again.
 
+### 2.4 Phase 6 engine, provenance persistence and PDF — verified 2026-12-20
+
+- **Confidence/CVSS/classification/correlation** (`services/correlation/`): the
+  blueprint formula with hard gates, library-computed CVSS 4.0 scores from
+  maintained per-check vectors, a drift-tested CWE/OWASP table, and
+  root-cause-signature grouping. `issues_to_findings` now fills
+  `severity.score/cvss_version` and `confidence.score`; the confirmation path
+  scores confirmed findings and persists the validator verdict.
+- **Provenance persistence**: new append-only `validation_results` table
+  (migration `h8b9c0d1e2f3`, trigger-tested); repositories for
+  `agent_runs`/`model_calls`; the runner writes all three. Replay and reports
+  read them and emit missing-provenance/reconstruction limitations only when
+  records are genuinely absent.
+- **Active probing**: PATH parameters are recorded from route templates and
+  probed on their concrete segment; established sessions replay their own
+  observations under secret-reference headers; the differential validator
+  attributes `path[i]` slots. DEEP/WEAPONIZED budgets now bind over both
+  locations.
+- **Model/Langfuse wiring**: `model_provider_from_env` builds the gateway only
+  when an API key is present; the dev compose passes `KAIROS_MODEL_*` /
+  `KAIROS_LANGFUSE_*` through; no key means a fully deterministic runner.
+- **PDF**: the platform image installs Pango/Cairo libs and syncs the `pdf`
+  extra; a real render was confirmed inside the built image and through the
+  live dev API (`%PDF-1.7`, 28,798 bytes, integrity verified). CI installs the
+  libs + extra and runs the real-render test; hosts without the native
+  libraries skip it explicitly.
+- **TUI**: new Reports/Replay screen (screen 6) with findings, replay modal,
+  artifact preview and per-format generation; `uv run kairos --check` mounts
+  all 9 screens (the proxy-traffic screen belongs to a separate in-progress
+  session).
+
+Measured this round: 391 unit tests passing (+1 real-PDF skip on Windows),
+23 integration tests passing against migrated local PostgreSQL, mypy strict
+clean on 120 source files, 5/5 import contracts kept, schema export and
+compatibility gate passing, `ruff check`/`format` clean on all tracked code.
+
 ---
 
 ## 3. Contract / capability snapshot
@@ -220,25 +256,49 @@ no live production URL is claimed.
 
 ## 5. Known gaps / stubs
 
-1. Live ZAP execution is deferred (ADR 012); the offline parser is real.
-2. No live GLM or Langfuse account was called; all tests use mock transports.
-3. DEEP/WEAPONIZED profiles are policy-defined but not exercised in this demo;
-   state changes still require `constraints.state_modification=true`, and
-   weaponized never permits persistence, DoS, exfiltration or uncontrolled
-   exploitation.
-4. The implemented active path covers observed query parameters only; bodies,
-   path parameters and authenticated state transitions are not yet probed by it.
+1. Live ZAP execution is still deferred (ADR 012); the offline parser is real.
+    Before `enabled_by_default` can change, a live run must satisfy every ADR 012
+    obligation: a reviewed bounded automation plan, worker-side routing that
+    reaches the target only through the egress proxy, the report stored as hashed
+    evidence and parsed via `parse_zap_report`, and a lab-verified differential
+    run. No worker-side ZAP runner exists yet.
+2. GLM and Langfuse are now env-wired (`KAIROS_MODEL_*`, `KAIROS_LANGFUSE_*`
+    passthrough in the dev compose; `model_provider_from_env` builds the gateway
+    only when an API key is present), but no live GLM or Langfuse account was
+    called; all tests use fake/mock transports. Without a key the runner stays
+    fully deterministic.
+3. DEEP/WEAPONIZED profiles now plan real work (larger budgets over query and
+    path probes, including established-session replays), but they have not been
+    exercised in a live lab demo yet; state changes still require
+    `constraints.state_modification=true`, and weaponized never permits
+    persistence, DoS, exfiltration or uncontrolled exploitation.
+4. The active path now covers observed query and path parameters (anonymous and
+    established-session identities). FORM/BODY/HEADER/COOKIE probing remains
+    structurally blocked: `ActionIntent` carries no plaintext body, so those
+    locations can only carry secret references, and the deterministic planner
+    never invents values for them.
 5. `pip-audit` audits dependencies, not application logic; third-party findings
-   were filtered to exclude expected workspace-package warnings.
-6. Reporting: real PDF rendering is unverified locally and the `weasyprint`
-   extra is not installed in CI or the platform image yet; the API returns an
-   explicit unavailability error instead of a silent fallback.
-7. Reporting: `agent_runs` and `model_calls` are not persisted, so replay always
-   states missing agent/model provenance; validation results are reconstructed
-   from `FINDING_CONFIRMED` audit events and say so.
-8. Phase 6 remains incomplete: the confidence engine, CVSS 4.0 computation,
-   correlation and maintained CWE/OWASP classification table are still stubs.
-   Reports show recorded confidence status/score/checks and never invent a score.
-9. The TUI has no dedicated Reports/Replay screen yet; report and replay
-   functionality is available through the token-authenticated API only.
+    were filtered to exclude expected workspace-package warnings.
+6. Reporting: real PDF rendering is verified in the platform image (Pango/Cairo
+    libs installed, `pdf` extra synced, a real `%PDF` render confirmed inside the
+    container) and CI installs the libs + extra and runs the real-render test.
+    The test skips explicitly on hosts without the native libraries (Windows dev
+    box); an unavailable engine still raises an explicit error instead of a
+    silent fallback.
+7. Reporting: `validation_results` (append-only, migration `h8b9c0d1e2f3`),
+    `agent_runs` and `model_calls` are now persisted by the runner; replay and
+    reports read those rows and attribute agent role, model profile/id and full
+    marker/reason detail. Missing-provenance and reconstruction limitations are
+    emitted only when records are genuinely absent (legacy rows); audit-event
+    reconstruction remains as the legacy fallback.
+8. Phase 6 is implemented: confidence engine (blueprint formula + hard gates),
+    CVSS 4.0 computed by the maintained `cvss` library from maintained per-check
+    vectors, maintained CWE/OWASP classification table (drift-tested against the
+    platform's checks), and root-cause-signature correlation. Reports show
+    status, score and passed/failed checks; scores are never model-invented.
+9. The TUI has a dedicated Reports/Replay screen (screen 6): findings with
+    severity/CVSS/confidence, replay modal (validations, provenance,
+    limitations), artifact list with byte preview, and JSON/Markdown/HTML/PDF/
+    SARIF generation. (A separate in-progress session is adding a proxy-traffic
+    viewer screen; its contract models are not yet registered for schema export.)
 10. New work is additive; no earlier history was rewritten.
