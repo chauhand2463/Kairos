@@ -1,0 +1,17 @@
+{
+  "asset_id": "ast_926f5d4e30f77541df54f3eac4d51459",
+  "attributes": {
+    "a": [
+      "203.0.113.10"
+    ],
+    "ttl": 300
+  },
+  "confidence": 0.95,
+  "engagement_id": "eng_001",
+  "observation_id": "obs_001",
+  "observed_at": "2026-11-28T12:00:00Z",
+  "raw_value": "App.Example.Test.",
+  "schema_version": "1.0",
+  "source": "dnsx",
+  "tool_run_id": "trun_001"
+}

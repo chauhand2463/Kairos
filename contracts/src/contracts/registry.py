@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from contracts.action import ActionIntent, Target
-from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
+from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun
+from contracts.assessment import (
+    Assessment,
+    AuthProfile,
+    DiscoveryScope,
+    EngagementRules,
+    ScopeEntry,
+)
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
@@ -63,4 +70,9 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "ReplayEvidence": ReplayEvidence,
     "ReplaySupportingFile": ReplaySupportingFile,
     "FindingReplay": FindingReplay,
+    "DiscoveryScope": DiscoveryScope,
+    "Asset": Asset,
+    "AssetObservation": AssetObservation,
+    "AssetRelationship": AssetRelationship,
+    "ToolRun": ToolRun,
 }

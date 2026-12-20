@@ -13,6 +13,27 @@
       "schema_version": "1.0",
       "sha256": "376c9ef9b10ba1670e9a23f77a3ee3ec14c32e798b18d760ccd999cbdc05a41e"
     },
+    "asset": {
+      "notes": {
+        "1.0": "New contract: one canonical attack-surface asset with a derived id (ADR 014)."
+      },
+      "schema_version": "1.0",
+      "sha256": "37e0c3b2940f1dddd3c7ac5030ccc47df19b7be93480525caea91fd989784fd3"
+    },
+    "asset_observation": {
+      "notes": {
+        "1.0": "New contract: what one tool run reported about one asset (ADR 014)."
+      },
+      "schema_version": "1.0",
+      "sha256": "95129412409275048c618cce9c5073b6b1ee9e601ed10e47ce803216bd4d7a61"
+    },
+    "asset_relationship": {
+      "notes": {
+        "1.0": "New contract: a directed asset link labelled by its basis (ADR 014)."
+      },
+      "schema_version": "1.0",
+      "sha256": "dffd24f45328e199dcda5341cae4e48cde805a6f07be83cd44287568caae8334"
+    },
     "audit_event": {
       "notes": {},
       "schema_version": "1.0",
@@ -37,19 +58,26 @@
       "schema_version": "1.0",
       "sha256": "ddcab2eb9f0e03d7e8d1718bd96c1667e2bee1c5f7b0cbed8a0acf4a4a9d433d"
     },
-    "engagement_rules": {
+    "discovery_scope": {
       "notes": {
-        "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile."
+        "1.0": "New contract: root domains and excluded hosts an engagement may map (ADR 014)."
       },
       "schema_version": "1.0",
-      "sha256": "964e130f949b59bbd1f2709bac023ad7fe5b710114eb026844c7776e65a4f8ae"
+      "sha256": "0648a3e0b4314f4d786bc7be32b1e4e6f157e1c785ccc6264580ad41ad05c256"
+    },
+    "engagement_rules": {
+      "notes": {
+        "1.0": "Additive scan_profile (default PASSIVE) and allow_weaponized (default false). Existing rules remain passive-only and cannot escalate without an explicit profile. Additive discovery scope (default null), which denies hostname discovery and leaves connection rules unchanged."
+      },
+      "schema_version": "1.0",
+      "sha256": "5568d69a78b82dba979e90fd9884df74bb49e03f2ecd5f72421ac8f4c34834dd"
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping."
       },
       "schema_version": "1.0",
-      "sha256": "3f96894c71ba19e0afb216cae8dadf10aabc37b8c26ee28dbe7fd1d72ae9ba66"
+      "sha256": "e8e11d3644605c9613d5a30a429eaa570c845374c3fae00119244c3d310ea88f"
     },
     "evidence": {
       "notes": {},
@@ -132,9 +160,11 @@
       "sha256": "53fbfe7b24c5e1d12bc9cbd8d5e660416a2e3a790c2e6a8372dfe0cc81edb097"
     },
     "report_bundle": {
-      "notes": {},
+      "notes": {
+        "1.0": "Embedded EngagementRules gained the additive, nullable discovery scope."
+      },
       "schema_version": "1.0",
-      "sha256": "f62b931add69c0f5e578281c3da6a7f27f8e27d64eeea54ee35a6606b44f21c5"
+      "sha256": "82516a324860ce8cffd3f415eec8b00f1b25eb5974c827ae1e0724e2f663bc90"
     },
     "report_limitation": {
       "notes": {},
@@ -165,6 +195,13 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "53fe6453526cb5256a7e409757df18ac7396e544d346e68133dcb0c9f9ba67d1"
+    },
+    "tool_run": {
+      "notes": {
+        "1.0": "New contract: one policy-checked tool run and its stored output (ADR 014)."
+      },
+      "schema_version": "1.0",
+      "sha256": "a670c6a327d19cd0352893f792bedfd7242f79a06d16434eee1a9a2be876f1c3"
     },
     "validation_result": {
       "notes": {},
