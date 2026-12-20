@@ -212,6 +212,18 @@ services:
       KAIROS_TEMPORAL_NAMESPACE: default
       KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
       KAIROS_RUNNER_RECONCILE_SECONDS: "2"
+      # Optional live model provider and Langfuse tracing. Empty values keep
+      # the runner fully deterministic: no API key means no provider is built
+      # and hypothesis generation stays on the deterministic path.
+      KAIROS_MODEL_PROVIDERS: ${KAIROS_MODEL_PROVIDERS:-}
+      KAIROS_MODEL_PRIMARY: ${KAIROS_MODEL_PRIMARY:-}
+      KAIROS_MODEL_FALLBACKS: ${KAIROS_MODEL_FALLBACKS:-}
+      KAIROS_GLM_BASE_URL: ${KAIROS_GLM_BASE_URL:-}
+      KAIROS_GLM_MODEL: ${KAIROS_GLM_MODEL:-}
+      KAIROS_GLM_API_KEY: ${KAIROS_GLM_API_KEY:-}
+      KAIROS_LANGFUSE_HOST: ${KAIROS_LANGFUSE_HOST:-}
+      KAIROS_LANGFUSE_PUBLIC_KEY: ${KAIROS_LANGFUSE_PUBLIC_KEY:-}
+      KAIROS_LANGFUSE_SECRET_KEY: ${KAIROS_LANGFUSE_SECRET_KEY:-}
     volumes:
       - .:/app
       - kairos_objects:/app/.kairos/objects

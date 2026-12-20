@@ -82,6 +82,10 @@ class LoopResult:
     model_used: bool
     rejected: int = 0
     notes: tuple[str, ...] = field(default_factory=tuple)
+    # Provenance for persistence: the exact request sent and response received
+    # when a provider was contacted. Both are None on the deterministic path.
+    model_request: ModelRequest | None = None
+    model_response: ModelResponse | None = None
 
 
 class SurfaceHypothesisAgent:
@@ -156,12 +160,15 @@ class SurfaceHypothesisAgent:
                 hypotheses=self._to_contracts(context, deterministic),
                 model_used=False,
             )
-        response = await provider.complete(self.build_request(context))
+        request = self.build_request(context)
+        response = await provider.complete(request)
         if response.outcome is not ModelOutcome.SUCCESS:
             return LoopResult(
                 hypotheses=self._to_contracts(context, deterministic),
                 model_used=False,
                 notes=(f"model outcome {response.outcome.value}; deterministic fallback used",),
+                model_request=request,
+                model_response=response,
             )
         proposals, rejected = self._parse_model_output(response, context)
         if not proposals:
@@ -170,11 +177,15 @@ class SurfaceHypothesisAgent:
                 model_used=False,
                 rejected=rejected,
                 notes=("model returned no admissible proposal; deterministic fallback used",),
+                model_request=request,
+                model_response=response,
             )
         return LoopResult(
             hypotheses=self._to_contracts(context, proposals),
             model_used=True,
             rejected=rejected,
+            model_request=request,
+            model_response=response,
         )
 
     def propose_sync(

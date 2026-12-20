@@ -1,11 +1,12 @@
 # AI Hacker / Kairos — Build Status
 
 > **The one status file. Update this, don't create more.**
-> Last verified: **2026-12-17** — Windows dev box — Phase **0 complete**, Phase **1 walking
-> skeleton implemented**, with additive scan profiles, deterministic active analysis,
-> model gateway, agent hypothesis loop, differential confirmation, tool registry,
-> deterministic reporting/replay slice, authenticated public API on `api.<domain>`
-> (deployment artifacts/runbook only), scrollable TUI record inspection, and CI/CD
+> Last verified: **2026-12-20** — Windows dev box + platform container — Phase **0 complete**,
+> Phase **1 walking skeleton implemented**, with additive scan profiles (query **and path**
+> parameters, anonymous **and established-session** identities), deterministic active
+> analysis with the Phase 6 confidence/CVSS/classification/correlation engine, persisted
+> agent/model/validation provenance, model-gateway and Langfuse env wiring, real WeasyPrint
+> PDF rendering verified in the platform image, a TUI Reports/Replay screen, and CI/CD
 > validated locally.
 > Source of truth for intent: `CLAUDE.md`,
 > `docs/AI_Hacker_Architecture_Blueprint.md`,
@@ -22,16 +23,22 @@ route/parameter/form/object inventory, declarative authenticated login with secr
 sessions and evidence-backed replay, ordered outbox events and an API-backed Textual shell.
 
 Active coverage is additive: `PASSIVE → ACTIVE → DEEP → WEAPONIZED`. The implemented
-active path uses observed query parameters and deterministic canaries only. An
-evidence-backed differential validator can now upgrade a deterministic finding to
-`CONFIRMED`; agents only emit `SUSPECTED` hypotheses and never confirm anything.
+active path uses observed query **and path** parameters with deterministic canaries,
+anonymously or under an established session identity (secret references only). An
+evidence-backed differential validator — now also able to attribute path-segment
+probes — can upgrade a deterministic finding to `CONFIRMED`; agents only emit
+`SUSPECTED` hypotheses and never confirm anything.
 
-The Phase 6 reporting slice is implemented as deterministic stored-record exports:
-canonical JSON, SARIF 2.1.0, Jinja2 Markdown, autoescaped HTML, optional WeasyPrint
-PDF, immutable report artifacts, and a finding replay view. Incomplete assessments
-always carry explicit limitations and can never render as clean. The confidence
-engine, CVSS computation, correlation and CWE/OWASP classification table remain
-stubs; reports surface recorded status/checks rather than invented scores.
+The Phase 6 engine is implemented: the blueprint confidence formula
+`C = 100 × (0.35E + 0.30R + 0.20D + 0.15S)` with hard gates, CVSS 4.0 scores
+computed by the maintained `cvss` library from maintained per-check vectors, a
+maintained CWE/OWASP classification table (drift-tested against the platform's
+checks), and root-cause-signature correlation that merges only on a full tuple
+match. Reporting remains deterministic stored-record exports: canonical JSON,
+SARIF 2.1.0, Jinja2 Markdown, autoescaped HTML, WeasyPrint PDF (verified rendering
+real bytes in the platform image), immutable report artifacts, and a finding replay
+view that reads persisted validation/agent/model provenance. Incomplete assessments
+always carry explicit limitations and can never render as clean.
 
 **Temporal is implemented.** ADR 002 is the target architecture; the local-durable-runner
 is the fallback; API `/health` reports `workflow_engine: "local-durable-runner"` when

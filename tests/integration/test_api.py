@@ -600,3 +600,129 @@ def test_finding_replay_endpoint_reconstructs_stored_records(
         headers=auth,
     )
     assert missing.status_code == 404
+
+
+def test_finding_replay_reads_persisted_validations_and_provenance(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    migrated_engine: Engine,
+) -> None:
+    """Persisted rows replace reconstruction; nothing is stated as missing."""
+
+    from aihacker_database import AgentRunRecord, ModelCallRecord, ValidationRecord
+    from contracts.enums import AgentRole
+    from contracts.finding import ValidationResult
+
+    client, settings, _ = api_client
+    assessment_id = _create(client, auth)
+    objects = LocalContentObjectStore(settings.object_root)
+    request_bytes = b"GET /api/orders/ord_001 HTTP/1.1\r\n\r\n"
+    response_bytes = b"HTTP/1.1 200 OK\r\n\r\n{}"
+    request_key = f"raw/report-p/{assessment_id}/request"
+    response_key = f"raw/report-p/{assessment_id}/response"
+    asyncio.run(objects.put(request_key, request_bytes, "application/http"))
+    asyncio.run(objects.put(response_key, response_bytes, "application/http"))
+
+    factory = UnitOfWorkFactory(make_session_factory(migrated_engine))
+    task = sample_task().model_copy(
+        update={"assessment_id": assessment_id, "status": TaskStatus.SUCCEEDED}
+    )
+    evidence = sample_evidence().model_copy(
+        update={
+            "assessment_id": assessment_id,
+            "task_id": task.task_id,
+            "artifacts": EvidenceArtifacts(
+                request_ref=f"object://{request_key}",
+                response_ref=f"object://{response_key}",
+            ),
+            "integrity": build_integrity(request_bytes, response_bytes),
+        }
+    )
+    finding = Finding(
+        finding_id="fnd_report_persisted",
+        assessment_id=assessment_id,
+        title="Persisted-provenance replay target",
+        classification=FindingClassification(cwe="CWE-79", owasp_category="A03:2021 - Injection"),
+        severity=FindingSeverity(
+            rating=SeverityRating.MEDIUM,
+            score=5.3,
+            cvss_version="4.0",
+            rationale="A controlled value was reflected verbatim.",
+        ),
+        confidence=FindingConfidence(status=ConfidenceStatus.CONFIRMED, score=100.0),
+        affected=FindingAffected(url=evidence.target.url, method="GET", parameter="q"),
+        proof=FindingProof(
+            evidence_refs=[evidence.evidence_id],
+            reproduction_steps=["Replay the stored request through the scope-aware proxy."],
+            verified=True,
+        ),
+        remediation=FindingRemediation(summary="Encode reflected values."),
+    )
+    validation = ValidationResult(
+        candidate_id=finding.finding_id,
+        validator="differential-control@0.1.0",
+        checks={"marker_in_test": True, "marker_absent_from_control": True},
+        markers_matched=["marker:<kx0123456789abcdef>"],
+        evidence_refs=[evidence.evidence_id],
+        verdict=ConfidenceStatus.CONFIRMED,
+        reasons=["the signal appears only in the test exchange"],
+    )
+    now = datetime.now(UTC)
+    with factory() as unit:
+        unit.tasks.create(task)
+        unit.evidence.create(evidence)
+        unit.findings.upsert(finding)
+        unit.validations.create(
+            ValidationRecord(
+                validation_id="val_report_persisted",
+                assessment_id=assessment_id,
+                result=validation,
+                created_at=now,
+            )
+        )
+        unit.agent_runs.create(
+            AgentRunRecord(
+                run_id="run_report_persisted",
+                task_id=task.task_id,
+                agent_role=AgentRole.PLANNER.value,
+                model_profile="glm",
+                status="SUCCEEDED",
+                started_at=now,
+                finished_at=now,
+                error_code=None,
+                metadata={"model_used": True},
+            )
+        )
+        unit.model_calls.create(
+            ModelCallRecord(
+                call_id="call_report_persisted",
+                assessment_id=assessment_id,
+                task_id=task.task_id,
+                request_id="req_report_persisted",
+                response_id="rsp_report_persisted",
+                agent_role=AgentRole.PLANNER.value,
+                model_profile="glm",
+                model_id="glm-4-plus",
+                input_tokens=100,
+                output_tokens=20,
+                latency_ms=15,
+                outcome="SUCCESS",
+                created_at=now,
+            )
+        )
+
+    response = client.get(
+        f"/assessments/{assessment_id}/findings/{finding.finding_id}/replay",
+        headers=auth,
+    )
+    assert response.status_code == 200, response.text
+    replay = response.json()
+    codes = {item["code"] for item in replay["limitations"]}
+    assert "AGENT_PROVENANCE_NOT_RECORDED" not in codes
+    assert "MODEL_PROVENANCE_NOT_RECORDED" not in codes
+    assert "VALIDATION_RECORD_RECONSTRUCTED" not in codes
+    assert replay["agent_role"] == "PLANNER"
+    assert replay["model_profile"] == "glm"
+    assert replay["model_id"] == "glm-4-plus"
+    assert replay["validations"][0]["markers_matched"] == ["marker:<kx0123456789abcdef>"]
+    assert replay["validations"][0]["reasons"] == ["the signal appears only in the test exchange"]

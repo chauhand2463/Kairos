@@ -6,6 +6,19 @@
 # source code; the virtualenv lives outside /app in the image.
 FROM ghcr.io/astral-sh/uv:python3.12-trixie-slim
 
+# WeasyPrint (PDF reports) needs native Pango/Cairo libraries at render time.
+# They are installed once here so the API container never downloads anything.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libpango-1.0-0 \
+        libpangocairo-1.0-0 \
+        libcairo2 \
+        libgdk-pixbuf-2.0-0 \
+        shared-mime-info \
+        fonts-liberation \
+        fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
@@ -14,7 +27,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 COPY . /app
-RUN uv sync --frozen --no-dev
+# The pdf extra pulls weasyprint so the API can render real PDF artifacts.
+RUN uv sync --frozen --no-dev --extra pdf
 
 # Source is bind-mounted over /app at runtime; entrypoints come from the venv.
 CMD ["python", "--version"]

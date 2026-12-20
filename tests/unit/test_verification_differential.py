@@ -202,3 +202,74 @@ def test_identical_responses_are_not_confirmed() -> None:
 
     assert result.verdict is ConfidenceStatus.PROBABLE
     assert result.checks["responses_differ"] is False
+
+
+def _path_pair() -> tuple[Evidence, Evidence, DifferentialArtifacts]:
+    """A path-segment probe pair: the canary replaces one concrete segment."""
+
+    test_url = f"https://shop.example.test:443/api/product/{MARKER}"
+    control_url = "https://shop.example.test:443/api/product/%3Cctl0123456789abcdef%3E"
+    test_request = f"GET /api/product/{MARKER} HTTP/1.1".encode()
+    control_request = b"GET /api/product/%3Cctl0123456789abcdef%3E HTTP/1.1"
+    test_response = _artifact(f"<html>product {MARKER}</html>".encode())
+    control_response = _artifact(b"<html>product not found</html>")
+    return (
+        _evidence("ev_test", test_url, test_request, test_response),
+        _evidence("ev_control", control_url, control_request, control_response),
+        DifferentialArtifacts(
+            test_request=test_request,
+            test_response=test_response,
+            control_request=control_request,
+            control_response=control_response,
+        ),
+    )
+
+
+def _path_control() -> DifferentialControl:
+    return _control().model_copy(update={"parameter": "path[3]"})
+
+
+def test_path_segment_probe_with_only_the_slot_differing_confirms() -> None:
+    test, control, artifacts = _path_pair()
+
+    result = validate_differential(_path_control(), test, control, artifacts)
+
+    assert result.verdict is ConfidenceStatus.CONFIRMED
+    assert result.checks["same_endpoint"] is True
+    assert result.checks["only_probe_parameter_differs"] is True
+    assert result.checks["marker_in_test"] is True
+    assert result.checks["marker_absent_from_control"] is True
+
+
+def test_path_probe_differing_outside_the_slot_is_inconclusive() -> None:
+    test, control, artifacts = _path_pair()
+    control = control.model_copy(
+        update={
+            "target": EvidenceTarget(
+                url="https://shop.example.test:443/api/account/%3Cctl0123456789abcdef%3E",
+                method="GET",
+            )
+        }
+    )
+
+    result = validate_differential(_path_control(), test, control, artifacts)
+
+    assert result.verdict is ConfidenceStatus.INCONCLUSIVE
+    assert result.checks["same_endpoint"] is False
+
+
+def test_path_probe_with_an_extra_query_change_is_inconclusive() -> None:
+    test, control, artifacts = _path_pair()
+    test = test.model_copy(
+        update={
+            "target": EvidenceTarget(
+                url=f"https://shop.example.test:443/product/{MARKER}?page=2",
+                method="GET",
+            )
+        }
+    )
+
+    result = validate_differential(_path_control(), test, control, artifacts)
+
+    assert result.verdict is ConfidenceStatus.INCONCLUSIVE
+    assert result.checks["only_probe_parameter_differs"] is False

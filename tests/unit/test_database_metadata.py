@@ -41,6 +41,7 @@ EXPECTED_TABLES = {
     "report_artifacts",
     "outbox",
     "objects",
+    "validation_results",
 }
 
 

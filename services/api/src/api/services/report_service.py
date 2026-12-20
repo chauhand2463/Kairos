@@ -18,7 +18,9 @@ from contracts.api_models import (
     ReportArtifactListResponse,
     ReportContent,
 )
-from contracts.enums import ReportFormat
+from contracts.audit import AuditEvent
+from contracts.enums import AgentRole, ReportFormat
+from contracts.finding import ValidationResult
 from contracts.interfaces import ObjectStore
 from contracts.reporting import FindingReplay, ReportArtifact, ReportLimitation
 from reporting import (
@@ -32,6 +34,17 @@ from reporting import (
 
 Clock = Callable[[], datetime]
 _AUDIT_LIMIT = 10_000
+
+
+def _merged_validations(
+    unit: Any, assessment_id: str, audit_events: list[AuditEvent]
+) -> list[ValidationResult]:
+    """Persisted validator rows first; audit reconstruction only as fallback."""
+
+    persisted = [record.result for record in unit.validations.list(assessment_id)]
+    candidates = {item.candidate_id for item in persisted}
+    reconstructed, _ = reconstruct_confirmations(audit_events)
+    return [*persisted, *(item for item in reconstructed if item.candidate_id not in candidates)]
 
 
 def _object_key(ref: str) -> str:
@@ -66,7 +79,8 @@ class ReportService:
                 raise ValueError(f"assessment {assessment_id!r} has no engagement rules")
             audit_events = unit.audit.list(assessment_id=assessment_id, limit=_AUDIT_LIMIT)
             audit_chain_valid, _, _, _ = unit.audit.verify()
-            validations, validation_limitations = reconstruct_confirmations(audit_events)
+            validations = _merged_validations(unit, assessment_id, audit_events)
+            _, validation_limitations = reconstruct_confirmations(audit_events)
             extra_limitations = list(validation_limitations)
             if unit.audit.count(assessment_id=assessment_id) > len(audit_events):
                 extra_limitations.append(
@@ -178,7 +192,12 @@ class ReportService:
             audit_events = unit.audit.list(assessment_id=assessment_id, limit=_AUDIT_LIMIT)
             audit_chain_valid, _, _, _ = unit.audit.verify()
             evidence = unit.evidence.list(assessment_id)
-            validations, validation_limitations = reconstruct_confirmations(
+            persisted = [
+                record.result
+                for record in unit.validations.list(assessment_id)
+                if record.result.candidate_id == finding_id
+            ]
+            reconstructed, validation_limitations = reconstruct_confirmations(
                 audit_events, finding_id=finding_id
             )
             extra_limitations = list(validation_limitations)
@@ -193,7 +212,7 @@ class ReportService:
                     )
                 )
             refs = set(finding.proof.evidence_refs)
-            for validation in validations:
+            for validation in [*persisted, *reconstructed]:
                 refs.update(validation.evidence_refs)
             evidence_by_id = {item.evidence_id: item for item in evidence}
             for ref in sorted(refs):
@@ -206,6 +225,17 @@ class ReportService:
                 if record.redacted_ref is not None:
                     refs.add(record.redacted_ref)
             objects = asyncio.run(self._load_objects(refs))
+            # Provenance comes from persisted rows; the missing-provenance
+            # limitations are emitted by the replay builder only when the
+            # caller has no stored record to attribute.
+            agent_runs = unit.agent_runs.list_for_assessment(assessment_id)
+            model_calls = unit.model_calls.list(assessment_id)
+            agent_run = max(
+                agent_runs, key=lambda item: (item.started_at, item.run_id), default=None
+            )
+            model_call = max(
+                model_calls, key=lambda item: (item.created_at, item.call_id), default=None
+            )
             return build_finding_replay(
                 finding=finding,
                 assessment=assessment.assessment,
@@ -217,6 +247,12 @@ class ReportService:
                 objects=objects,
                 audit_chain_valid=audit_chain_valid,
                 extra_limitations=extra_limitations,
+                validations=persisted,
+                agent_role=AgentRole(agent_run.agent_role) if agent_run is not None else None,
+                model_profile=model_call.model_profile if model_call is not None else None,
+                model_id=model_call.model_id if model_call is not None else None,
+                agent_provenance_recorded=bool(agent_runs),
+                model_provenance_recorded=bool(model_calls),
             )
 
     async def _load_objects(self, refs: Iterable[str]) -> dict[str, bytes | None]:

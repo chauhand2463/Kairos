@@ -13,7 +13,14 @@ from typing import Any
 import httpx
 from evidence.hashing import sha256_hex
 
-from aihacker_database import AssessmentRow, InvalidTransition, RouteRecord
+from aihacker_database import (
+    AgentRunRecord,
+    AssessmentRow,
+    InvalidTransition,
+    ModelCallRecord,
+    RouteRecord,
+    ValidationRecord,
+)
 from aihacker_database.repositories import ParameterRecord
 from contracts.assessment import Assessment, AuthProfile, EngagementRules
 from contracts.auth import AuthenticationResult
@@ -119,6 +126,9 @@ class InMemoryWorkflowStore:
         self.forms: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.objects: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.report_artifacts: dict[str, ReportArtifact] = {}
+        self.validations: dict[str, ValidationRecord] = {}
+        self.agent_runs: dict[str, AgentRunRecord] = {}
+        self.model_calls: dict[str, ModelCallRecord] = {}
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.intent_rows: list[Any] = []
@@ -563,6 +573,61 @@ class FakeReportArtifactRepository:
         return max(versions, default=0) + 1
 
 
+class FakeValidationRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def create(self, record: ValidationRecord) -> ValidationRecord:
+        self._store.validations[record.validation_id] = record
+        return record
+
+    def list(self, assessment_id: str) -> list[ValidationRecord]:
+        return [
+            record
+            for record in self._store.validations.values()
+            if record.assessment_id == assessment_id
+        ]
+
+
+class FakeAgentRunRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get(self, run_id: str) -> AgentRunRecord | None:
+        return self._store.agent_runs.get(run_id)
+
+    def create(self, record: AgentRunRecord) -> AgentRunRecord:
+        self._store.agent_runs[record.run_id] = record
+        return record
+
+    def list_for_assessment(self, assessment_id: str) -> list[AgentRunRecord]:
+        task_ids = {
+            task.task_id
+            for task in self._store.tasks.values()
+            if task.assessment_id == assessment_id
+        }
+        return [record for record in self._store.agent_runs.values() if record.task_id in task_ids]
+
+
+class FakeModelCallRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def get(self, call_id: str) -> ModelCallRecord | None:
+        return self._store.model_calls.get(call_id)
+
+    def create(self, record: ModelCallRecord) -> ModelCallRecord:
+        self._store.model_calls[record.call_id] = record
+        return record
+
+    def list(self, assessment_id: str) -> list[ModelCallRecord]:
+        return [
+            record
+            for record in self._store.model_calls.values()
+            if record.assessment_id == assessment_id
+        ]
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -582,6 +647,9 @@ class FakeUnitOfWork:
         self.forms = FakeFormRepository(store)
         self.objects = FakeObjectRepository(store)
         self.reports = FakeReportArtifactRepository(store)
+        self.validations = FakeValidationRepository(store)
+        self.agent_runs = FakeAgentRunRepository(store)
+        self.model_calls = FakeModelCallRepository(store)
         self.audit = FakeAuditRepository(store)
         self.outbox = FakeOutboxRepository(store)
 

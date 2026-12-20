@@ -13,6 +13,7 @@ boolean verdict; only the checks below can.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
 
@@ -88,11 +89,11 @@ def validate_differential(
     if not control_integrity:
         reasons.append("control evidence bytes do not match the stored hashes")
 
-    checks["same_endpoint"] = _same_endpoint(test_evidence, control_evidence)
+    checks["same_endpoint"] = _same_endpoint(test_evidence, control_evidence, control)
     if not checks["same_endpoint"]:
         reasons.append("test and control exchanges are not for the same endpoint")
     checks["only_probe_parameter_differs"] = _only_probe_parameter_differs(
-        test_evidence, control_evidence, control.parameter
+        test_evidence, control_evidence, control
     )
     if not checks["only_probe_parameter_differs"]:
         reasons.append("test and control requests differ in more than the probed parameter")
@@ -153,35 +154,80 @@ def validate_differential(
     )
 
 
-def _same_endpoint(test_evidence: Evidence, control_evidence: Evidence) -> bool:
+_PATH_SLOT_RE = re.compile(r"^path\[(\d+)\]$")
+
+
+def _differing_segments(test_path: str, control_path: str) -> list[int] | None:
+    """Return the indexes of differing path segments, or None on shape mismatch."""
+
+    test_segments = test_path.split("/")
+    control_segments = control_path.split("/")
+    if len(test_segments) != len(control_segments):
+        return None
+    return [
+        index
+        for index, (a, b) in enumerate(zip(test_segments, control_segments, strict=True))
+        if a != b
+    ]
+
+
+def _same_endpoint(
+    test_evidence: Evidence, control_evidence: Evidence, control: DifferentialControl
+) -> bool:
     test = urlsplit(test_evidence.target.url)
-    control = urlsplit(control_evidence.target.url)
-    return (
-        test.scheme.lower() == control.scheme.lower()
-        and test.netloc.lower() == control.netloc.lower()
-        and test.path == control.path
-        and test_evidence.target.method.upper() == control_evidence.target.method.upper()
-    )
+    control_url = urlsplit(control_evidence.target.url)
+    if (
+        test.scheme.lower() != control_url.scheme.lower()
+        or test.netloc.lower() != control_url.netloc.lower()
+        or test_evidence.target.method.upper() != control_evidence.target.method.upper()
+    ):
+        return False
+    if test.path == control_url.path:
+        return True
+    # A path-segment probe (parameter ``path[i]``) may differ from its control
+    # only in the probed slot; every other pair must share an identical path.
+    slot = _PATH_SLOT_RE.fullmatch(control.parameter or "")
+    if slot is None:
+        return False
+    differing = _differing_segments(test.path, control_url.path)
+    return differing is not None and differing == [int(slot.group(1))]
 
 
 def _only_probe_parameter_differs(
     test_evidence: Evidence,
     control_evidence: Evidence,
-    parameter: str | None,
+    control: DifferentialControl,
 ) -> bool:
+    parameter = control.parameter
     if parameter is None:
         return False
-    test_pairs = parse_qsl(urlsplit(test_evidence.target.url).query, keep_blank_values=True)
-    control_pairs = parse_qsl(urlsplit(control_evidence.target.url).query, keep_blank_values=True)
-    test_keys = [name for name, _ in test_pairs]
-    control_keys = [name for name, _ in control_pairs]
-    if test_keys != control_keys or parameter not in test_keys:
-        return False
+    test_url = urlsplit(test_evidence.target.url)
+    control_url = urlsplit(control_evidence.target.url)
+    test_pairs = parse_qsl(test_url.query, keep_blank_values=True)
+    control_pairs = parse_qsl(control_url.query, keep_blank_values=True)
     test_values = dict(test_pairs)
     control_values = dict(control_pairs)
-    if test_values.get(parameter) == control_values.get(parameter):
+    if parameter in test_values:
+        # Query probe: identical path and keys, one differing value.
+        test_keys = [name for name, _ in test_pairs]
+        control_keys = [name for name, _ in control_pairs]
+        if test_url.path != control_url.path or test_keys != control_keys:
+            return False
+        if test_values.get(parameter) == control_values.get(parameter):
+            return False
+        return all(
+            test_values[name] == control_values[name] for name in test_keys if name != parameter
+        )
+    # Path probe: the parameter names the positional slot (``path[i]``). The
+    # query must be identical and the only differing segment the probed slot;
+    # the marker gates run against the responses and attribute the signal.
+    slot = _PATH_SLOT_RE.fullmatch(parameter)
+    if slot is None:
         return False
-    return all(test_values[name] == control_values[name] for name in test_keys if name != parameter)
+    if test_pairs != control_pairs:
+        return False
+    differing = _differing_segments(test_url.path, control_url.path)
+    return differing is not None and differing == [int(slot.group(1))]
 
 
 def _haystack(headers: dict[str, str], body: bytes) -> str:

@@ -31,6 +31,14 @@ class WeasyPrintEngine:
                 "PDF rendering requires the optional 'weasyprint' extra; install "
                 "aihacker-reporting[pdf] or request another report format."
             ) from exc
+        except OSError as exc:
+            # weasyprint is installed but the native Pango/Cairo libraries are
+            # missing on this host; that is still an explicit unavailability,
+            # never a silent downgrade to another format.
+            raise PdfRendererUnavailable(
+                "PDF rendering requires the native Pango/Cairo libraries; install "
+                "them on this host or request another report format."
+            ) from exc
         html_class = getattr(module, "HTML", None)
         if html_class is None:  # pragma: no cover - defensive against broken installs
             raise PdfRendererUnavailable("the installed WeasyPrint package has no HTML class")

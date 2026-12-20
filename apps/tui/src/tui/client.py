@@ -48,11 +48,23 @@ from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     ActionType,
     AssessmentState,
+    ConfidenceStatus,
     Decision,
     LoginType,
+    SeverityRating,
+)
+from contracts.finding import (
+    Finding,
+    FindingAffected,
+    FindingClassification,
+    FindingConfidence,
+    FindingProof,
+    FindingRemediation,
+    FindingSeverity,
 )
 from contracts.policy import PolicyDecision
-from contracts.reporting import FindingReplay, ReportArtifact
+from contracts.proxy import ProxyExchange, ProxyTrafficList
+from contracts.reporting import FindingReplay, ReportArtifact, ReportLimitation
 
 
 class KairosClientError(RuntimeError):
@@ -120,6 +132,10 @@ class KairosClient(Protocol):
     def list_audit(self) -> AuditEventListResponse: ...
 
     def verify_audit(self) -> AuditVerificationResult: ...
+
+    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList: ...
+
+    def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange: ...
 
     def stream_events(
         self, assessment_id: str, *, since_seq: int = 0
@@ -299,9 +315,7 @@ class HttpKairosClient:
             ReportArtifactListResponse, self._get(f"/assessments/{assessment_id}/reports")
         )
 
-    def generate_report(
-        self, assessment_id: str, request: GenerateReportRequest
-    ) -> ReportArtifact:
+    def generate_report(self, assessment_id: str, request: GenerateReportRequest) -> ReportArtifact:
         return self._validate(
             ReportArtifact,
             self._post(f"/assessments/{assessment_id}/reports", request.model_dump(mode="json")),
@@ -333,6 +347,17 @@ class HttpKairosClient:
     def verify_audit(self) -> AuditVerificationResult:
         return self._validate(AuditVerificationResult, self._post("/audit/verify"))
 
+    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList:
+        """List captured proxy exchanges from the Application API (Burp Suite-style history)."""
+        return self._validate(
+            ProxyTrafficList,
+            self._get("/proxy/traffic", params={"limit": limit, "offset": offset}),
+        )
+
+    def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange:
+        """Return the full request/response for one captured exchange via the API."""
+        return self._validate(ProxyExchange, self._get(f"/proxy/traffic/{exchange_id}"))
+
     async def stream_events(
         self, assessment_id: str, *, since_seq: int = 0
     ) -> AsyncIterator[OutboxMessage]:
@@ -363,6 +388,7 @@ class FakeKairosClient:
         self._audit_events: list[dict[str, Any]] = []
         self._inventory: dict[str, InventorySnapshot] = {}
         self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
+        self._findings: dict[str, list[Finding]] = {}
         self._next = 0
 
     @classmethod
@@ -379,6 +405,27 @@ class FakeKairosClient:
             )
         )
         client.start(detail.assessment.assessment_id)
+        assessment_id = detail.assessment.assessment_id
+        client._findings[assessment_id] = [
+            Finding(
+                finding_id=f"fnd_fake_{assessment_id}",
+                assessment_id=assessment_id,
+                title="Demo reflected value (fake client)",
+                classification=FindingClassification(
+                    cwe="CWE-79", owasp_category="A03:2021 - Injection"
+                ),
+                severity=FindingSeverity(
+                    rating=SeverityRating.MEDIUM,
+                    score=5.3,
+                    cvss_version="4.0",
+                    rationale="Fake demo finding for offline verification.",
+                ),
+                confidence=FindingConfidence(status=ConfidenceStatus.PROBABLE, score=65.0),
+                affected=FindingAffected(url="http://aegis-shop:8000/", method="GET"),
+                proof=FindingProof(evidence_refs=["ev_fake_001"], verified=False),
+                remediation=FindingRemediation(summary="Encode reflected values."),
+            )
+        ]
         return client
 
     def create(self, request: CreateAssessmentRequest) -> AssessmentDetail:
@@ -541,7 +588,7 @@ class FakeKairosClient:
                 paused=detail.paused,
                 task_count=len(detail.tasks),
                 evidence_count=len(detail.evidence),
-                finding_count=0,
+                finding_count=len(self._findings.get(detail.assessment.assessment_id, [])),
                 requests_used=detail.requests_used,
                 max_total_requests=detail.rules.constraints.max_total_requests,
             )
@@ -620,7 +667,8 @@ class FakeKairosClient:
 
     def list_findings(self, assessment_id: str) -> FindingListResponse:
         self._require(assessment_id)
-        return FindingListResponse(items=[], total=0)
+        items = self._findings.get(assessment_id, [])
+        return FindingListResponse(items=items, total=len(items))
 
     def list_hypotheses(self, assessment_id: str) -> HypothesisListResponse:
         self._require(assessment_id)
@@ -628,16 +676,37 @@ class FakeKairosClient:
 
     def get_finding_replay(self, assessment_id: str, finding_id: str) -> FindingReplay:
         self._require(assessment_id)
-        raise KairosClientError(f"finding {finding_id!r} does not exist in the fake client")
+        finding = next(
+            (
+                item
+                for item in self._findings.get(assessment_id, [])
+                if item.finding_id == finding_id
+            ),
+            None,
+        )
+        if finding is None:
+            raise KairosClientError(f"finding {finding_id!r} does not exist in the fake client")
+        return FindingReplay(
+            finding=finding,
+            assessment_id=assessment_id,
+            generated_at=datetime.now(UTC),
+            assessment_state=self._details[assessment_id].assessment.state,
+            exchanges=[],
+            validations=[],
+            limitations=[
+                ReportLimitation(
+                    code="FAKE_CLIENT",
+                    message="Generated by FakeKairosClient for offline verification.",
+                )
+            ],
+        )
 
     def list_reports(self, assessment_id: str) -> ReportArtifactListResponse:
         self._require(assessment_id)
         items = [artifact for artifact, _ in self._reports.get(assessment_id, [])]
         return ReportArtifactListResponse(items=items, total=len(items))
 
-    def generate_report(
-        self, assessment_id: str, request: GenerateReportRequest
-    ) -> ReportArtifact:
+    def generate_report(self, assessment_id: str, request: GenerateReportRequest) -> ReportArtifact:
         import hashlib
 
         detail = self._require(assessment_id)
@@ -724,6 +793,12 @@ class FakeKairosClient:
             total_events=len(self._audit_events),
             verified_events=len(self._audit_events),
         )
+
+    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList:
+        return ProxyTrafficList(items=[], total=0, limit=limit, offset=offset)
+
+    def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange:
+        raise KairosClientError(f"proxy exchange {exchange_id!r} does not exist in the fake client")
 
     async def stream_events(
         self, assessment_id: str, *, since_seq: int = 0

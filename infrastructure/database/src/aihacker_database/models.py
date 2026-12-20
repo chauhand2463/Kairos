@@ -463,6 +463,33 @@ class FindingRecord(Base):
     )
 
 
+class ValidationResultRecord(Base):
+    """Persisted validator verdicts; append-only via the migration trigger."""
+
+    __tablename__ = "validation_results"
+
+    validation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    candidate_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    validator: Mapped[str] = mapped_column(String(200), nullable=False)
+    checks: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    markers_matched: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    evidence_refs: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    reasons: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class FindingEvidence(Base):
     __tablename__ = "finding_evidence"
 

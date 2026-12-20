@@ -53,7 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         client = FakeKairosClient.demo()
         app = KairosApp(client=client, skip_splash=skip_splash)
         asyncio.run(_check(app, args.screenshot))
-        print("TUI check passed: 7 screens mounted with the fake client; no network used")
+        print("TUI check passed: 9 screens mounted with the fake client; no network used")
         return 0
 
     try:
@@ -77,7 +77,7 @@ async def _check(app: KairosApp, screenshot: Path | None) -> None:
                 f"fake API should provide one assessment, got {assessments.row_count}"
             )
 
-        for key, tab_id in zip("1234567", TAB_IDS, strict=True):
+        for key, tab_id in zip("123456789", TAB_IDS, strict=True):
             await pilot.press(key)
             await pilot.pause()
             if tabs.active != tab_id:

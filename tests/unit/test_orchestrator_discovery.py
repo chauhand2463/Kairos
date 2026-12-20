@@ -207,6 +207,8 @@ def test_build_inventory_extracts_forms_and_typed_parameters() -> None:
         ("quantity", ParameterLocation.FORM, ParameterType.NUMBER),
         ("sku", ParameterLocation.FORM, ParameterType.STRING),
         ("status", ParameterLocation.QUERY, ParameterType.STRING),
+        # The templated route records its placeholder as a PATH parameter.
+        ("id", ParameterLocation.PATH, ParameterType.STRING),
     ]
     assert all(
         parameter.owning_profile == "user_b" and parameter.evidence_ref == evidence.evidence_id
@@ -219,6 +221,25 @@ def test_build_inventory_extracts_forms_and_typed_parameters() -> None:
             ("sku", "quantity", "express"),
         )
     ]
+
+
+def test_build_inventory_records_path_placeholders_with_occurrence_names() -> None:
+    evidence = sample_evidence()
+    body = b'<html><a href="/api/cart/7/items/9">cart</a></html>'
+    rules = _with_paths(sample_engagement_rules(), allowed=["/"], excluded=[])
+
+    snapshot = build_inventory(evidence, _response_artifact(body), rules, now=NOW)
+
+    path_parameters = [
+        (parameter.route_method, parameter.path_template, parameter.name, parameter.source)
+        for parameter in snapshot.parameters
+        if parameter.location is ParameterLocation.PATH
+    ]
+    # One placeholder per template occurrence; repeats get a 1-based suffix.
+    assert ("GET", "/api/orders/{id}", "id", "path_template") in path_parameters
+    assert ("GET", "/api/cart/{id}/items/{id}", "id", "path_template") in path_parameters
+    assert ("GET", "/api/cart/{id}/items/{id}", "id2", "path_template") in path_parameters
+    assert all(item.owning_profile == "user_b" for item in snapshot.parameters)
 
 
 def test_build_inventory_skips_forms_and_parameters_outside_scope() -> None:
@@ -237,6 +258,9 @@ def test_build_inventory_skips_forms_and_parameters_outside_scope() -> None:
     assert snapshot.forms == ()
     assert all(route.path_template != "/admin/login" for route in snapshot.routes)
     assert all(parameter.name != "password" for parameter in snapshot.parameters)
+    # Only the in-scope evidence route's own parameters survive: its query
+    # parameter plus the PATH placeholder of its own templated route.
     assert [(parameter.name, parameter.location) for parameter in snapshot.parameters] == [
-        ("status", ParameterLocation.QUERY)
+        ("status", ParameterLocation.QUERY),
+        ("id", ParameterLocation.PATH),
     ]

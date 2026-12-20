@@ -15,6 +15,7 @@ from temporalio.worker import Worker
 
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
 from contracts.enums import AssessmentState
+from orchestrator.model_provider import model_provider_from_env
 from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
 from orchestrator.temporal_activities import AssessmentActivities
@@ -91,6 +92,7 @@ def _build_runner(settings: RunnerSettings) -> tuple[UnitOfWorkFactory, Phase1Ru
         factory,
         worker_client,
         object_store=LocalContentObjectStore(settings.object_root),
+        model_provider=model_provider_from_env(),
     )
     return factory, runner
 

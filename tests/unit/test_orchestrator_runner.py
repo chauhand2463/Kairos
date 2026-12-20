@@ -571,6 +571,8 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
     } == {
         ("tab", "QUERY", "STRING"),
         ("display_name", "FORM", "STRING"),
+        # The templated route records its placeholder as a PATH parameter.
+        ("id", "PATH", "STRING"),
     }
     assert [(item["method"], item["field_names"]) for item in store.forms.values()] == [
         ("POST", ["display_name"])
@@ -835,17 +837,24 @@ def test_differential_control_confirms_a_probable_active_finding() -> None:
             ASSESSMENT_ID,
             [probe, control],
             [test_execution, control_execution],
+            _active_rules(),
             UNIT_TEST_NOW,
         )
 
     confirmed = store.findings_by_id[finding.finding_id]
     assert confirmed.confidence.status is ConfidenceStatus.CONFIRMED
+    assert confirmed.confidence.score == 100.0
     assert confirmed.proof.verified is True
     assert set(confirmed.proof.evidence_refs) == {
         test_evidence.evidence_id,
         control_evidence.evidence_id,
     }
     assert "FINDING_CONFIRMED" in store.event_types
+    # The validator verdict is persisted as its own row, not only audited.
+    assert len(store.validations) == 1
+    persisted = next(iter(store.validations.values()))
+    assert persisted.result.candidate_id == finding.finding_id
+    assert persisted.result.verdict is ConfidenceStatus.CONFIRMED
 
 
 def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
@@ -918,6 +927,7 @@ def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
             ASSESSMENT_ID,
             [probe, control],
             [test_execution, control_execution],
+            _active_rules(),
             UNIT_TEST_NOW,
         )
 
@@ -925,6 +935,7 @@ def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
     assert unchanged.confidence.status is ConfidenceStatus.PROBABLE
     assert unchanged.proof.verified is False
     assert "FINDING_CONFIRMED" not in store.event_types
+    assert store.validations == {}
 
 
 def test_agent_loop_persists_only_evidence_backed_suspected_hypotheses() -> None:
@@ -965,3 +976,129 @@ def test_agent_loop_persists_only_evidence_backed_suspected_hypotheses() -> None
     assert "HYPOTHESIS_PROPOSED" in store.event_types
     # Deterministic ids make a second loop idempotent.
     assert runner.propose_hypotheses(ASSESSMENT_ID) == 0
+    # The deterministic pass records agent-run provenance but no model call.
+    assert len(store.agent_runs) == 1
+    run = next(iter(store.agent_runs.values()))
+    assert run.model_profile == "deterministic"
+    assert run.status == "SUCCEEDED"
+    assert store.model_calls == {}
+
+
+def _hypothesis_store() -> tuple[InMemoryWorkflowStore, Phase1Runner]:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    evidence = _evidence(intent)
+    store.evidence[evidence.evidence_id] = evidence
+    task = sample_task()
+    with FakeUnitOfWorkFactory(store)() as unit:
+        unit.tasks.create(task)
+        route_id = unit.routes.upsert(
+            assessment_id=ASSESSMENT_ID,
+            method="GET",
+            path_template="/api/search",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+            observed_url="https://shop.example.test:443/api/search?q=test",
+        )
+        unit.parameters.upsert(
+            assessment_id=ASSESSMENT_ID,
+            route_id=route_id,
+            name="q",
+            location="QUERY",
+            observed_type="STRING",
+            source="response_link",
+            owning_profile="anonymous",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+        )
+    return store, _runner(store, FakeWorkerClient())
+
+
+def test_model_backed_loop_persists_agent_run_and_model_call_provenance() -> None:
+    import json
+
+    from contracts.enums import ModelOutcome
+    from contracts.fakes import FakeModelProvider
+    from contracts.model import ModelResponse
+
+    store, runner = _hypothesis_store()
+    evidence_ref = next(iter(store.evidence.values())).evidence_id
+    payload = {
+        "hypotheses": [
+            {
+                "statement": "The observed surface may reflect unsanitized input.",
+                "endpoint": "https://shop.example.test:443/api/",
+                "evidence_refs": [evidence_ref],
+            }
+        ]
+    }
+    provider = FakeModelProvider(
+        [
+            ModelResponse(
+                response_id="rsp_prov_001",
+                request_id="req_prov_001",
+                model_profile="glm",
+                model_id="glm-4-plus",
+                content=json.dumps(payload),
+                structured_output=payload,
+                input_tokens=120,
+                output_tokens=40,
+                latency_ms=25,
+                finish_reason="stop",
+                outcome=ModelOutcome.SUCCESS,
+            )
+        ]
+    )
+
+    assert runner.propose_hypotheses(ASSESSMENT_ID, provider) == 1
+
+    assert len(store.agent_runs) == 1
+    run = next(iter(store.agent_runs.values()))
+    assert run.model_profile == "glm"
+    assert run.agent_role == "PLANNER"
+    assert run.status == "SUCCEEDED"
+    assert run.metadata["model_used"] is True
+
+    assert len(store.model_calls) == 1
+    call = next(iter(store.model_calls.values()))
+    assert call.model_profile == "glm"
+    assert call.model_id == "glm-4-plus"
+    assert call.input_tokens == 120
+    assert call.output_tokens == 40
+    assert call.latency_ms == 25
+    assert call.outcome == "SUCCESS"
+    assert call.request_id == "req_prov_001"
+    assert call.response_id == "rsp_prov_001"
+
+
+def test_failed_model_call_is_still_recorded_with_its_outcome() -> None:
+    from contracts.enums import ModelOutcome
+    from contracts.fakes import FakeModelProvider
+    from contracts.model import ModelResponse
+
+    provider = FakeModelProvider(
+        [
+            ModelResponse(
+                response_id="rsp_prov_002",
+                request_id="req_prov_002",
+                model_profile="glm",
+                model_id="glm-4-plus",
+                content="",
+                latency_ms=7,
+                finish_reason="error",
+                outcome=ModelOutcome.PROVIDER_FAILURE,
+            )
+        ]
+    )
+    store, runner = _hypothesis_store()
+
+    # The deterministic fallback still proposes; the failed call is recorded.
+    assert runner.propose_hypotheses(ASSESSMENT_ID, provider) >= 1
+
+    assert len(store.model_calls) == 1
+    call = next(iter(store.model_calls.values()))
+    assert call.outcome == "PROVIDER_FAILURE"
+    run = next(iter(store.agent_runs.values()))
+    assert run.model_profile == "glm"
+    assert run.metadata["model_used"] is False

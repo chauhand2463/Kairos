@@ -112,6 +112,7 @@ from contracts.inventory import (
 )
 from contracts.model import ModelRequest, ModelResponse
 from contracts.policy import PolicyDecision
+from contracts.proxy import ProxyExchange, ProxyTrafficList
 from contracts.registry import SCHEMA_MODELS
 from contracts.reporting import (
     FindingReplay,
@@ -223,6 +224,8 @@ __all__ = [
     "PreflightReport",
     "ProbeActionRequest",
     "ProbeResponse",
+    "ProxyExchange",
+    "ProxyTrafficList",
     "ReadinessReport",
     "ReplayEvidence",
     "ReplaySupportingFile",

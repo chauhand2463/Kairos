@@ -26,6 +26,11 @@ dependencies = [
     "aihacker-reporting",
 ]
 
+[project.optional-dependencies]
+# Real PDF rendering needs the weasyprint extra plus native Pango/Cairo
+# libraries (installed in the platform image and CI).
+pdf = ["aihacker-reporting[pdf]"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
@@ -132,6 +137,8 @@ module = [
     "evidence.*",
     "verification",
     "verification.*",
+    "correlation",
+    "correlation.*",
     "reporting",
     "reporting.*",
 ]
@@ -142,6 +149,12 @@ module = ["tests.*", "scripts.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+# The cvss library ships without a py.typed marker; our usage is typed at the
+# call site, so missing stubs are ignored rather than faked.
+module = ["cvss", "cvss.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

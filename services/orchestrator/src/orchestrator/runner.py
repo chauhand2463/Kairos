@@ -13,7 +13,15 @@ from urllib.parse import urlsplit
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 
 from agents import HypothesisLoop, ParameterObservation, SurfaceContext
-from aihacker_database import AssessmentRow, UnitOfWorkFactory, record_intent
+from agents.hypothesis import LoopResult
+from aihacker_database import (
+    AgentRunRecord,
+    AssessmentRow,
+    ModelCallRecord,
+    UnitOfWorkFactory,
+    ValidationRecord,
+    record_intent,
+)
 from contracts.action import ActionIntent, Target
 from contracts.api_models import PreflightReport
 from contracts.assessment import AuthProfile, EngagementRules
@@ -22,6 +30,7 @@ from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     TERMINAL_TASK_STATUSES,
     ActionType,
+    AgentRole,
     AssessmentState,
     AuthenticationStatus,
     ConfidenceStatus,
@@ -40,11 +49,11 @@ from contracts.finding import (
     DifferentialControl,
     FindingConfidence,
     FindingProof,
-    Hypothesis,
 )
 from contracts.interfaces import ModelProvider, ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
+from correlation import ConfidenceInputs, assess_confidence, scope_certainty
 from orchestrator.analysis import (
     active_marker,
     detect_active_issue,
@@ -362,7 +371,28 @@ class Phase1Runner:
                     owning_profile=parameter.owning_profile,
                 )
             )
-        probes = plan_active_probes(assessment_id, rules, candidates, now=now)
+        # Established sessions may replay their own observations under the
+        # same identity; headers carry secret references only.
+        sessions: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
+        for session in unit.auth_sessions.list(assessment_id):
+            if session.status is not AuthenticationStatus.ESTABLISHED:
+                continue
+            profile = unit.auth_profiles.get(session.assessment_id, session.profile_id)
+            if (
+                profile is None
+                or profile.login_type is LoginType.NONE
+                or profile.session_header is None
+                or profile.session_secret_ref is None
+            ):
+                continue
+            header_secret_refs = {profile.session_header: profile.session_secret_ref}
+            header_templates = (
+                {profile.session_header: profile.session_header_template}
+                if profile.session_header_template is not None
+                else {}
+            )
+            sessions[profile.profile_id] = (header_secret_refs, header_templates)
+        probes = plan_active_probes(assessment_id, rules, candidates, now=now, sessions=sessions)
         return [*probes, *plan_control_probes(assessment_id, rules, probes, now=now)]
 
     def _ensure_intent_tasks(
@@ -581,6 +611,8 @@ class Phase1Runner:
     def _execute(self, row: AssessmentRow) -> bool:
         assessment_id = row.assessment.assessment_id
         now = self._clock()
+        completed = False
+        pending: ActionIntent | None = None
         with self._uow_factory() as unit:
             rules = unit.assessments.get_rules(assessment_id)
             if rules is None:
@@ -607,15 +639,21 @@ class Phase1Runner:
                         now,
                     )
             if all(execution is not None for execution in stored):
-                self._complete(unit, assessment_id, intents, stored, now)
-                return True
-            pending = next(
-                intent
-                for intent, execution in zip(intents, stored, strict=True)
-                if execution is None
-            )
-            if unit.tasks.get_by_task_id(pending.task_id) is None:
-                raise RunnerError("execution state reached without a committed task")
+                completed = self._complete(unit, assessment_id, intents, stored, rules, now)
+            else:
+                pending = next(
+                    intent
+                    for intent, execution in zip(intents, stored, strict=True)
+                    if execution is None
+                )
+                if unit.tasks.get_by_task_id(pending.task_id) is None:
+                    raise RunnerError("execution state reached without a committed task")
+
+        if completed:
+            self._run_model_pass(assessment_id)
+            return True
+        if pending is None:  # pragma: no cover - defensive, planning always leaves one
+            raise RunnerError("no pending action after planning")
 
         response = self._worker.execute(intent=pending.model_dump(mode="json"))
         execution = ExecutionResult.model_validate(response["execution"])
@@ -641,7 +679,7 @@ class Phase1Runner:
                 unit.evidence.create(evidence)
                 response_bytes = self._record_inventory(unit, evidence, rules, now)
                 if response_bytes is not None:
-                    self._record_findings(unit, evidence, pending, response_bytes, now)
+                    self._record_findings(unit, evidence, pending, response_bytes, rules, now)
             self._record_intent_outcome(
                 unit,
                 assessment_id,
@@ -660,8 +698,27 @@ class Phase1Runner:
             all_executions = [
                 unit.executions.get_by_action_id(intent.action_id) for intent in current_intents
             ]
-            self._complete(unit, assessment_id, current_intents, all_executions, now)
+            completed = self._complete(
+                unit, assessment_id, current_intents, all_executions, rules, now
+            )
+        if completed:
+            self._run_model_pass(assessment_id)
         return True
+
+    def _run_model_pass(self, assessment_id: str) -> None:
+        """Run the optional model-backed hypothesis pass after completion.
+
+        It never runs without a configured provider and never blocks
+        completion: a failing provider falls back to the deterministic
+        proposals already persisted inside the completion transaction.
+        """
+
+        if self._model_provider is None:
+            return
+        try:
+            self.propose_hypotheses(assessment_id, self._model_provider)
+        except Exception:
+            logger.warning("model hypothesis pass failed for %s", assessment_id, exc_info=True)
 
     def _record_intent_outcome(
         self,
@@ -831,6 +888,7 @@ class Phase1Runner:
         evidence: Evidence,
         intent: ActionIntent,
         response_bytes: bytes,
+        rules: EngagementRules,
         now: datetime,
     ) -> None:
         issues = list(detect_passive_issues(evidence, response_bytes))
@@ -849,7 +907,11 @@ class Phase1Runner:
         if not issues:
             return
         recorded = 0
-        for finding in issues_to_findings(issues, assessment_id=evidence.assessment_id):
+        for finding in issues_to_findings(
+            issues,
+            assessment_id=evidence.assessment_id,
+            scope_certainty=scope_certainty(rules, evidence.target.url),
+        ):
             if unit.findings.get(finding.finding_id) is not None:
                 continue
             unit.findings.upsert(finding)
@@ -876,6 +938,7 @@ class Phase1Runner:
         assessment_id: str,
         intents: list[ActionIntent],
         executions: list[ExecutionResult | None],
+        rules: EngagementRules,
         now: datetime,
     ) -> None:
         """Upgrade a probable active finding only with a reproducible control.
@@ -956,9 +1019,30 @@ class Phase1Runner:
             )
             if result.verdict is not ConfidenceStatus.CONFIRMED:
                 continue
+            assessment = assess_confidence(
+                ConfidenceInputs(
+                    evidence_refs=len(result.evidence_refs),
+                    evidence_verified=True,
+                    reproducible=True,
+                    differential_proven=True,
+                    scope_certainty=scope_certainty(rules, test_evidence.target.url),
+                )
+            )
+            # The validator verdict is persisted as its own append-only row so
+            # replay and reports never have to reconstruct it from audit events.
+            unit.validations.create(
+                ValidationRecord(
+                    validation_id=deterministic_id("val", finding_id, result.validator),
+                    assessment_id=assessment_id,
+                    result=result,
+                    created_at=now,
+                )
+            )
             confirmed = finding.model_copy(
                 update={
-                    "confidence": FindingConfidence(status=ConfidenceStatus.CONFIRMED),
+                    "confidence": FindingConfidence(
+                        status=assessment.status, score=assessment.score
+                    ),
                     "proof": FindingProof(
                         evidence_refs=result.evidence_refs,
                         reproduction_steps=[
@@ -1035,13 +1119,12 @@ class Phase1Runner:
         self,
         unit: Any,
         assessment_id: str,
-        hypotheses: Sequence[Hypothesis],
+        context: SurfaceContext,
+        result: LoopResult,
         now: datetime,
-        *,
-        model_used: bool,
     ) -> int:
         persisted = 0
-        for hypothesis in hypotheses:
+        for hypothesis in result.hypotheses:
             if unit.hypotheses.get(hypothesis.hypothesis_id) is not None:
                 continue
             unit.hypotheses.upsert(hypothesis)
@@ -1055,10 +1138,79 @@ class Phase1Runner:
                     "hypothesis_id": hypothesis.hypothesis_id,
                     "status": hypothesis.status.value,
                     "evidence_refs": list(hypothesis.evidence_refs),
-                    "model_used": model_used,
+                    "model_used": result.model_used,
                 },
             )
+        self._persist_provenance(unit, context, result, now)
         return persisted
+
+    def _persist_provenance(
+        self,
+        unit: Any,
+        context: SurfaceContext,
+        result: LoopResult,
+        now: datetime,
+    ) -> None:
+        """Record the agent run and, when a model answered, the model call.
+
+        Idempotent on deterministic ids so a retried activity cannot duplicate
+        provenance rows; replay attributes findings from these records instead
+        of stating that provenance is missing.
+        """
+
+        response = result.model_response
+        agent_role = (
+            result.model_request.agent_role.value
+            if result.model_request is not None
+            else AgentRole.PLANNER.value
+        )
+        run_id = deterministic_id(
+            "run",
+            context.assessment_id,
+            context.task_id,
+            response.response_id if response is not None else "deterministic",
+        )
+        if unit.agent_runs.get(run_id) is None:
+            unit.agent_runs.create(
+                AgentRunRecord(
+                    run_id=run_id,
+                    task_id=context.task_id,
+                    agent_role=agent_role,
+                    model_profile=(
+                        response.model_profile if response is not None else "deterministic"
+                    ),
+                    status="SUCCEEDED" if result.hypotheses else "FAILED",
+                    started_at=context.observed_at,
+                    finished_at=now,
+                    error_code=None,
+                    metadata={
+                        "proposals": len(result.hypotheses),
+                        "rejected": result.rejected,
+                        "model_used": result.model_used,
+                        "notes": list(result.notes),
+                    },
+                )
+            )
+        if response is not None:
+            call_id = deterministic_id("call", context.assessment_id, response.response_id)
+            if unit.model_calls.get(call_id) is None:
+                unit.model_calls.create(
+                    ModelCallRecord(
+                        call_id=call_id,
+                        assessment_id=context.assessment_id,
+                        task_id=context.task_id,
+                        request_id=response.request_id,
+                        response_id=response.response_id,
+                        agent_role=agent_role,
+                        model_profile=response.model_profile,
+                        model_id=response.model_id,
+                        input_tokens=response.input_tokens,
+                        output_tokens=response.output_tokens,
+                        latency_ms=response.latency_ms,
+                        outcome=response.outcome.value,
+                        created_at=now,
+                    )
+                )
 
     def _record_hypotheses(self, unit: Any, assessment_id: str, now: datetime) -> int:
         """Deterministic proposals inside the completion transaction.
@@ -1071,13 +1223,7 @@ class Phase1Runner:
         if context is None:
             return 0
         result = self._hypothesis_loop.run_sync(context, None)
-        return self._persist_hypotheses(
-            unit,
-            assessment_id,
-            result.hypotheses,
-            now,
-            model_used=False,
-        )
+        return self._persist_hypotheses(unit, assessment_id, context, result, now)
 
     def propose_hypotheses(
         self,
@@ -1097,13 +1243,7 @@ class Phase1Runner:
             return 0
         result = self._hypothesis_loop.run_sync(context, provider or self._model_provider)
         with self._uow_factory() as unit:
-            return self._persist_hypotheses(
-                unit,
-                assessment_id,
-                result.hypotheses,
-                now,
-                model_used=result.model_used,
-            )
+            return self._persist_hypotheses(unit, assessment_id, context, result, now)
 
     def _complete(
         self,
@@ -1111,11 +1251,12 @@ class Phase1Runner:
         assessment_id: str,
         intents: list[ActionIntent],
         executions: list[ExecutionResult | None],
+        rules: EngagementRules,
         now: datetime,
-    ) -> None:
+    ) -> bool:
         if any(execution is None for execution in executions) or len(executions) != len(intents):
-            return
-        self._confirm_findings(unit, assessment_id, intents, executions, now)
+            return False
+        self._confirm_findings(unit, assessment_id, intents, executions, rules, now)
         self._record_hypotheses(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]
         failed = next(
@@ -1150,6 +1291,7 @@ class Phase1Runner:
             "ASSESSMENT_FAILED" if failed is not None else "ASSESSMENT_COMPLETED",
             {"state": new_state.value, "reason": reason, "executions": len(results)},
         )
+        return True
 
     # ------------------------------------------------------------------ helpers
     def _block(

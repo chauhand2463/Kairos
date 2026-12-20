@@ -42,6 +42,10 @@ def get_assessment_service(connection: HTTPConnection) -> AssessmentService:
     return cast("AssessmentService", connection.app.state.assessment_service)
 
 
+def get_worker_token(connection: HTTPConnection) -> str | None:
+    return cast("Settings", connection.app.state.settings).worker_token
+
+
 def get_report_service(connection: HTTPConnection) -> ReportService:
     return cast("ReportService", connection.app.state.report_service)
 

@@ -55,6 +55,11 @@ dependencies = [
     { name = "aihacker-workers" },
 ]
 
+[package.optional-dependencies]
+pdf = [
+    { name = "aihacker-reporting", extra = ["pdf"] },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "httpx2" },
@@ -87,12 +92,14 @@ requires-dist = [
     { name = "aihacker-orchestrator", editable = "services/orchestrator" },
     { name = "aihacker-policy-engine", editable = "services/policy_engine" },
     { name = "aihacker-reporting", editable = "services/reporting" },
+    { name = "aihacker-reporting", extras = ["pdf"], marker = "extra == 'pdf'", editable = "services/reporting" },
     { name = "aihacker-skill-registry", editable = "services/skill_registry" },
     { name = "aihacker-skills", editable = "skills" },
     { name = "aihacker-tui", editable = "apps/tui" },
     { name = "aihacker-verification", editable = "services/verification" },
     { name = "aihacker-workers", editable = "workers" },
 ]
+provides-extras = ["pdf"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -185,10 +192,16 @@ version = "0.1.0"
 source = { editable = "services/correlation" }
 dependencies = [
     { name = "aihacker-contracts" },
+    { name = "aihacker-evidence" },
+    { name = "cvss" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "aihacker-contracts", editable = "contracts" }]
+requires-dist = [
+    { name = "aihacker-contracts", editable = "contracts" },
+    { name = "aihacker-evidence", editable = "services/evidence" },
+    { name = "cvss", specifier = ">=3.4" },
+]
 
 [[package]]
 name = "aihacker-cve-intelligence"
@@ -270,8 +283,10 @@ source = { editable = "services/orchestrator" }
 dependencies = [
     { name = "aihacker-agents" },
     { name = "aihacker-contracts" },
+    { name = "aihacker-correlation" },
     { name = "aihacker-database" },
     { name = "aihacker-evidence" },
+    { name = "aihacker-model-gateway" },
     { name = "aihacker-policy-engine" },
     { name = "aihacker-verification" },
     { name = "aihacker-workers" },
@@ -283,8 +298,10 @@ dependencies = [
 requires-dist = [
     { name = "aihacker-agents", editable = "agents" },
     { name = "aihacker-contracts", editable = "contracts" },
+    { name = "aihacker-correlation", editable = "services/correlation" },
     { name = "aihacker-database", editable = "infrastructure/database" },
     { name = "aihacker-evidence", editable = "services/evidence" },
+    { name = "aihacker-model-gateway", editable = "services/model_gateway" },
     { name = "aihacker-policy-engine", editable = "services/policy_engine" },
     { name = "aihacker-verification", editable = "services/verification" },
     { name = "aihacker-workers", editable = "workers" },
@@ -986,6 +1003,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/06/00/2456b6b664c7a770989cbe3c352aac4eb962c938486f03a2e1255ae963c6/cssselect2-0.10.1.tar.gz", hash = "sha256:83b0d820ef589dabaf693289b647c2f5b410f76d285f56deba911ffa75a7b9d1", size = 35653, upload-time = "2026-08-31T21:57:42.59Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bd/59/6b1daa3b94de8970e2a2787ba73616c2d0675d2f948ef4cad8bef7f21bc6/cssselect2-0.10.1-py3-none-any.whl", hash = "sha256:25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868", size = 15489, upload-time = "2026-08-31T21:57:41.162Z" },
+]
+
+[[package]]
+name = "cvss"
+version = "3.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/f6/1f7d315de23f39bbc32b94bb6b33a1b6124856037bfaa3f8bdb1a49584fa/cvss-3.6.tar.gz", hash = "sha256:f21d18224efcd3c01b44ff1b37dec2e3208d29a6d0ce6c87a599c73c21ee1a99", size = 30047, upload-time = "2025-08-04T10:50:13.753Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/63/6d/fe2c65b94a28ae0481dc254e8cd664b82390069003bea945076d8a445f2b/cvss-3.6-py2.py3-none-any.whl", hash = "sha256:e342c6ad9c7eb69d2aebbbc2768a03cabd57eb947c806e145de5b936219833ea", size = 31154, upload-time = "2025-08-04T10:50:12.328Z" },
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ class Settings:
     worker_url: str
     worker_token: str | None
     host: str = "127.0.0.1"
+    proxy_url: str = "http://127.0.0.1:8118"
     port: int = 8000
     cors_origins: tuple[str, ...] = ()
     event_poll_interval: float = 0.25
@@ -67,6 +68,7 @@ class Settings:
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             worker_url=os.environ.get("KAIROS_WORKER_URL", "http://127.0.0.1:8120"),
             worker_token=os.environ.get("KAIROS_WORKER_TOKEN"),
+            proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             host=os.environ.get("KAIROS_API_HOST", "127.0.0.1"),
             port=int(os.environ.get("KAIROS_API_PORT", "8000")),
             cors_origins=origins,
@@ -89,6 +91,7 @@ class Settings:
             f"token_file={str(self.token_file)!r}, "
             f"object_root={str(self.object_root)!r}, "
             f"worker_url={self.worker_url!r}, "
+            f"proxy_url={self.proxy_url!r}, "
             f"workflow_engine={self.workflow_engine!r}"
             ")"
         )

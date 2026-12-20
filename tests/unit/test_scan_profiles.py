@@ -273,3 +273,96 @@ def test_control_probes_are_not_planned_outside_allowed_paths() -> None:
 
     assert probes == []
     assert plan_control_probes("asmt_001", rules, probes, now=NOW) == []
+
+
+def test_path_parameters_are_probed_on_the_concrete_segment() -> None:
+    rules = _rules(ScanProfile.ACTIVE, allowed_paths=["/api"])
+    candidate = _candidate(
+        name="id",
+        location=ParameterLocation.PATH,
+        observed_url=f"{ORIGIN}/api/product/123",
+    )
+    intents = plan_active_probes("asmt_001", rules, [candidate], now=NOW)
+
+    assert intents
+    assert all("%27" in intent.target.path or "%3C" in intent.target.path for intent in intents)
+    assert all("/api/product/" in intent.target.path for intent in intents)
+    # The concrete identifier segment is replaced, never appended to.
+    assert all("123" not in intent.target.path for intent in intents)
+    assert all(signal is not None for signal in map(probe_signal, intents))
+
+
+def test_path_probes_never_target_templated_or_missing_segments() -> None:
+    rules = _rules(ScanProfile.ACTIVE, allowed_paths=["/api"])
+    templated = _candidate(
+        name="id",
+        location=ParameterLocation.PATH,
+        observed_url=f"{ORIGIN}/api/product/{{id}}",
+    )
+    assert plan_active_probes("asmt_001", rules, [templated], now=NOW) == []
+    missing = _candidate(
+        name="uuid",
+        location=ParameterLocation.PATH,
+        observed_url=f"{ORIGIN}/api/product/123",
+    )
+    assert plan_active_probes("asmt_001", rules, [missing], now=NOW) == []
+
+
+def test_path_probe_control_replaces_only_the_probed_segment() -> None:
+    rules = _rules(ScanProfile.ACTIVE, allowed_paths=["/api"])
+    candidate = _candidate(
+        name="id",
+        location=ParameterLocation.PATH,
+        observed_url=f"{ORIGIN}/api/product/123",
+    )
+    probes = plan_active_probes("asmt_001", rules, [candidate], now=NOW)
+    controls = plan_control_probes("asmt_001", rules, probes, now=NOW)
+
+    assert len(controls) == len(probes)
+    for probe, control in zip(probes, controls, strict=True):
+        assert probe_signal(control) is None
+        assert control.target.path.count("/") == probe.target.path.count("/")
+        assert control.auth_profile == probe.auth_profile
+
+
+def test_established_session_replays_its_own_observations_with_secret_refs() -> None:
+    rules = _rules(ScanProfile.ACTIVE)
+    sessions = {
+        "user_a": (
+            {"Authorization": "secret://assessments/asmt_001/user_a/session"},
+            {"Authorization": "Bearer {value}"},
+        )
+    }
+    intents = plan_active_probes(
+        "asmt_001",
+        rules,
+        [_candidate(owning_profile="user_a")],
+        now=NOW,
+        sessions=sessions,
+    )
+
+    assert intents
+    assert all(intent.auth_profile == "user_a" for intent in intents)
+    assert all(
+        intent.header_secret_refs
+        == {"Authorization": "secret://assessments/asmt_001/user_a/session"}
+        for intent in intents
+    )
+    assert all(intent.risk_level is RiskLevel.CONTROLLED for intent in intents)
+    controls = plan_control_probes("asmt_001", rules, intents, now=NOW)
+    assert all(control.auth_profile == "user_a" for control in controls)
+    assert all(control.header_secret_refs for control in controls)
+
+
+def test_authenticated_observation_without_a_session_is_never_planned() -> None:
+    rules = _rules(ScanProfile.ACTIVE)
+    assert (
+        plan_active_probes(
+            "asmt_001",
+            rules,
+            [_candidate(owning_profile="user_a")],
+            now=NOW,
+            sessions={"user_b": ({}, {})},
+        )
+        == []
+    )

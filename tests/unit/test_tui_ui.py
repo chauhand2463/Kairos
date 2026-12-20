@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
-from tui.app import ConfirmStartScreen, KairosApp, KairosSplash
+from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
 from tui.client import FakeKairosClient
 from tui.theme import (
     decision_text,
@@ -121,7 +121,7 @@ async def test_create_tab_cidr_toggle_and_live_preview() -> None:
     app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
     async with app.run_test(size=(140, 42)) as pilot:
         await pilot.pause()
-        await pilot.press("6")
+        await pilot.press("8")
         await pilot.pause()
 
         cidr = app.query_one("#create-cidr", Input)
@@ -139,6 +139,48 @@ async def test_create_tab_cidr_toggle_and_live_preview() -> None:
         assert "Preview Lab" in preview
         assert "lab.local:8080" in preview
         assert "private range allowed" in preview
+
+
+@pytest.mark.asyncio
+async def test_reports_tab_lists_findings_generates_artifacts_and_opens_replay() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 42), notifications=True) as pilot:
+        await pilot.pause()
+        await pilot.press("6")
+        await pilot.pause()
+
+        findings_table = app.query_one("#reports-findings-table", DataTable)
+        assert findings_table.row_count == 1
+        artifacts_table = app.query_one("#reports-table", DataTable)
+        assert artifacts_table.row_count == 0
+
+        # Generating an artifact refreshes the list and emits the audit event.
+        app.query_one("#reports-generate-json", Button).press()
+        await pilot.pause()
+        assert artifacts_table.row_count == 1
+
+        # Enter on the finding opens the replay modal with its limitations.
+        findings_table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        modal_text = "\n".join(str(widget.content) for widget in app.screen.query(Static))
+        assert "confidence_status" in modal_text
+        assert "FAKE_CLIENT" in modal_text
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, DetailScreen)
+
+        # Enter on the artifact previews the stored bytes.
+        artifacts_table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        modal_text = "\n".join(str(widget.content) for widget in app.screen.query(Static))
+        assert "integrity_verified" in modal_text
+        await pilot.press("escape")
+        await pilot.pause()
 
 
 @pytest.mark.asyncio

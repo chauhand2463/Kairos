@@ -78,6 +78,7 @@ jobs:
           services/policy_engine/src
           services/evidence/src
           services/verification/src
+          services/correlation/src
           services/reporting/src
           infrastructure/database/src
           services/api/src
@@ -97,8 +98,15 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - name: Install workspace
-        run: uv sync --frozen --all-packages
+      - name: Install PDF system libraries (WeasyPrint)
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends
+          libpango-1.0-0 libpangocairo-1.0-0 libcairo2
+          libgdk-pixbuf-2.0-0 shared-mime-info
+          fonts-liberation fonts-dejavu-core
+      - name: Install workspace (with the pdf extra)
+        run: uv sync --frozen --all-packages --extra pdf
       - name: Unit and property tests
         run: uv run pytest -q tests/unit
       - name: TUI headless check

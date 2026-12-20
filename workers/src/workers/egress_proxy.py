@@ -15,6 +15,7 @@ import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
+from policy_engine.redaction import REDACTED, redact_headers
 from policy_engine.validators import (
     address_allowed,
     engagement_violations,
@@ -26,6 +27,7 @@ from contracts.action import ActionIntent
 from contracts.api_models import PreflightCheck, PreflightReport
 from contracts.enums import Decision, ErrorCode
 from contracts.policy import PolicyDecision
+from contracts.proxy import ProxyExchange, ProxyTrafficList
 from workers.models import ForwardRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
 
@@ -84,6 +86,8 @@ def _pinned_netloc(ip: str, port: int, scheme: str) -> str:
 class EgressProxy:
     """Evaluate policy, consume budget, then make one unpinned-redirect request."""
 
+    MAX_TRAFFIC_LOG = 10_000
+
     def __init__(
         self,
         uow_factory: UnitOfWorkFactory,
@@ -98,6 +102,7 @@ class EgressProxy:
         self._resolver = resolver or default_resolver
         self._transport = transport
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._traffic_log: list[ProxyExchange] = []
 
     def preflight(self, request: PreflightRequest) -> PreflightReport:
         now = self._clock()
@@ -173,7 +178,9 @@ class EgressProxy:
             initial = evaluate(intent, rules, usage, NetFacts(), now, decision_id=decision_id)
             if initial.decision is not Decision.ALLOW:
                 self._record(unit, intent.assessment_id, initial, now)
-                return self._denied(initial)
+                response = self._denied(initial)
+                self._record_traffic(intent, request, response, resolved_ips=[], now=now)
+                return response
 
             parts = urlsplit(intent.target.origin)
             host = parts.hostname or ""
@@ -189,7 +196,9 @@ class EgressProxy:
             )
             if resolved.decision is not Decision.ALLOW:
                 self._record(unit, intent.assessment_id, resolved, now)
-                return self._denied(resolved, resolved_ips=addresses)
+                response = self._denied(resolved, resolved_ips=addresses)
+                self._record_traffic(intent, request, response, resolved_ips=addresses, now=now)
+                return response
 
             permitted = [address for address in addresses if address_allowed(rules, address)]
             if not permitted:
@@ -199,7 +208,9 @@ class EgressProxy:
                     now,
                 )
                 self._record(unit, intent.assessment_id, denied, now)
-                return self._denied(denied, resolved_ips=addresses)
+                response = self._denied(denied, resolved_ips=addresses)
+                self._record_traffic(intent, request, response, resolved_ips=addresses, now=now)
+                return response
 
             consumed = unit.assessments.increment_requests(
                 intent.assessment_id, max_total=rules.constraints.max_total_requests
@@ -211,7 +222,9 @@ class EgressProxy:
                     now,
                 )
                 self._record(unit, intent.assessment_id, denied, now)
-                return self._denied(denied, resolved_ips=addresses)
+                response = self._denied(denied, resolved_ips=addresses)
+                self._record_traffic(intent, request, response, resolved_ips=addresses, now=now)
+                return response
 
             self._record(unit, intent.assessment_id, resolved, now)
 
@@ -236,36 +249,110 @@ class EgressProxy:
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
-                response = client.request(
+                http_response = client.request(
                     intent.target.method,
                     request_url,
                     headers=request_headers,
                     content=body,
                 )
         except httpx.HTTPError:
-            return ForwardResponse(
+            forward_resp = ForwardResponse(
                 decision=resolved,
                 request_b64=_encoded({"bytes": request_bytes.decode("utf-8")}),
                 resolved_ips=addresses,
                 error_code=ErrorCode.NETWORK_FAILURE.value,
             )
+            self._record_traffic(
+                intent,
+                request,
+                forward_resp,
+                resolved_ips=addresses,
+                now=now,
+            )
+            return forward_resp
 
         response_bytes = canonical_json_bytes(
             {
-                "status": response.status_code,
-                "headers": _header_map(response.headers),
-                "body_b64": base64.b64encode(response.content).decode("ascii"),
+                "status": http_response.status_code,
+                "headers": _header_map(http_response.headers),
+                "body_b64": base64.b64encode(http_response.content).decode("ascii"),
             }
         )
-        return ForwardResponse(
+        forward_resp = ForwardResponse(
             decision=resolved,
-            status=response.status_code,
-            headers=_header_map(response.headers),
-            body_b64=base64.b64encode(response.content).decode("ascii"),
+            status=http_response.status_code,
+            headers=_header_map(http_response.headers),
+            body_b64=base64.b64encode(http_response.content).decode("ascii"),
             request_b64=_encoded({"bytes": request_bytes.decode("utf-8")}),
             response_b64=_encoded({"bytes": response_bytes.decode("utf-8")}),
             resolved_ips=addresses,
         )
+        self._record_traffic(
+            intent,
+            request,
+            forward_resp,
+            resolved_ips=addresses,
+            now=now,
+        )
+        return forward_resp
+
+    def _record_traffic(
+        self,
+        intent: ActionIntent,
+        request: ForwardRequest,
+        response: ForwardResponse,
+        *,
+        resolved_ips: list[str],
+        now: datetime,
+    ) -> None:
+        """Append one captured exchange to the in-memory traffic log.
+
+        Credential values never enter this log, using the same redaction the
+        evidence path applies: sensitive header names and secret-sourced
+        headers are masked, and a body built from ``body_secret_refs`` is
+        redacted wholesale because the proxy cannot know which bytes are the
+        resolved secret. This keeps the platform invariant that secrets stay
+        references everywhere outside the SecretStore, logs included.
+        """
+        exchange_id = (
+            f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
+        )
+        secret_header_names = {name.lower() for name in intent.header_secret_refs}
+        request_headers = redact_headers(
+            {
+                name: (REDACTED if name.lower() in secret_header_names else value)
+                for name, value in request.headers.items()
+            }
+        )
+        request_body_b64 = None if intent.body_secret_refs else request.body_b64
+
+        response_headers: dict[str, str] = {}
+        response_body_b64: str | None = None
+        status_code: int | None = None
+        if response.status is not None:
+            status_code = response.status
+            response_headers = redact_headers(response.headers)
+            response_body_b64 = response.body_b64
+
+        entry = ProxyExchange(
+            exchange_id=exchange_id,
+            assessment_id=intent.assessment_id,
+            action_id=intent.action_id,
+            method=intent.target.method,
+            url=f"{intent.target.origin}{intent.target.path}",
+            status_code=status_code,
+            request_headers=request_headers,
+            request_body_b64=request_body_b64,
+            response_headers=response_headers,
+            response_body_b64=response_body_b64,
+            resolved_ips=list(resolved_ips),
+            decision=response.decision.decision,
+            error_code=response.error_code,
+            created_at=now,
+        )
+        self._traffic_log.append(entry)
+        if len(self._traffic_log) > self.MAX_TRAFFIC_LOG:
+            self._traffic_log = self._traffic_log[-self.MAX_TRAFFIC_LOG :]
 
     @staticmethod
     def _request_url(intent: ActionIntent, ip: str, host: str, port: int) -> str:
@@ -384,6 +471,30 @@ def create_proxy_app(
             ) from exc
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.get("/proxy/traffic", dependencies=[Depends(authorized)])
+    def proxy_traffic(
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """List captured proxy exchanges (Burp Suite-style HTTP history)."""
+        items = list(reversed(proxy._traffic_log))
+        total = len(items)
+        page = items[offset : offset + limit]
+        return ProxyTrafficList(
+            items=page,
+            total=total,
+            limit=limit,
+            offset=offset,
+        ).model_dump(mode="json")
+
+    @router.get("/proxy/traffic/{exchange_id}", dependencies=[Depends(authorized)])
+    def proxy_traffic_detail(exchange_id: str) -> dict[str, Any]:
+        """Return the full request/response for one captured exchange."""
+        for entry in proxy._traffic_log:
+            if entry.exchange_id == exchange_id:
+                return entry.model_dump(mode="json")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="exchange not found")
 
     app.include_router(router)
     return app

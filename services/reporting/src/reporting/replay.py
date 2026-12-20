@@ -12,9 +12,9 @@ from datetime import datetime
 
 from contracts.assessment import Assessment
 from contracts.audit import AuditEvent
-from contracts.enums import ConfidenceStatus
+from contracts.enums import AgentRole, ConfidenceStatus
 from contracts.evidence import Evidence
-from contracts.finding import Finding, Hypothesis
+from contracts.finding import Finding, Hypothesis, ValidationResult
 from contracts.reporting import (
     FindingReplay,
     ReplayEvidence,
@@ -69,8 +69,19 @@ def build_finding_replay(
     objects: Mapping[str, bytes | None],
     audit_chain_valid: bool = True,
     extra_limitations: Sequence[ReportLimitation] = (),
+    validations: Sequence[ValidationResult] = (),
+    agent_role: AgentRole | None = None,
+    model_profile: str | None = None,
+    model_id: str | None = None,
+    agent_provenance_recorded: bool = False,
+    model_provenance_recorded: bool = False,
 ) -> FindingReplay:
-    """Reconstruct one finding replay from records the platform already stored."""
+    """Reconstruct one finding replay from records the platform already stored.
+
+    Persisted validation rows and agent/model provenance take precedence; the
+    audit-event reconstruction and the missing-provenance limitations are only
+    used when the caller has no persisted record for this finding.
+    """
 
     finding = sanitize_finding(finding)
     tasks = sorted(
@@ -88,12 +99,20 @@ def build_finding_replay(
     evidence_by_id = {item.evidence_id: item for item in evidence_records}
     audit_events = [sanitize_audit_event(event) for event in audit_events]
 
-    validations, validation_limitations = reconstruct_confirmations(
-        audit_events,
-        finding_id=finding.finding_id,
-    )
+    persisted = [
+        sanitize_validation(item) for item in validations if item.candidate_id == finding.finding_id
+    ]
+    validation_limitations: list[ReportLimitation] = []
+    if persisted:
+        effective = persisted
+    else:
+        reconstructed, validation_limitations = reconstruct_confirmations(
+            audit_events,
+            finding_id=finding.finding_id,
+        )
+        effective = reconstructed
     validations = sorted(
-        (sanitize_validation(item) for item in validations),
+        (sanitize_validation(item) for item in effective),
         key=lambda item: (item.candidate_id, item.validator),
     )
 
@@ -321,7 +340,7 @@ def build_finding_replay(
                 ),
             )
         )
-    if validations:
+    if validations and not persisted:
         limitations.append(
             ReportLimitation(
                 code="VALIDATION_RECORD_RECONSTRUCTED",
@@ -331,24 +350,26 @@ def build_finding_replay(
                 ),
             )
         )
-    limitations.append(
-        ReportLimitation(
-            code="AGENT_PROVENANCE_NOT_RECORDED",
-            message=(
-                "Agent runs are not persisted by the current platform; the replay cannot "
-                "attribute an agent role to this finding."
-            ),
+    if not agent_provenance_recorded:
+        limitations.append(
+            ReportLimitation(
+                code="AGENT_PROVENANCE_NOT_RECORDED",
+                message=(
+                    "No persisted agent run could be attributed to this finding; the replay "
+                    "cannot name the agent role that produced it."
+                ),
+            )
         )
-    )
-    limitations.append(
-        ReportLimitation(
-            code="MODEL_PROVENANCE_NOT_RECORDED",
-            message=(
-                "Model calls are not persisted by the current platform; the replay cannot "
-                "attribute a model profile or model id to this finding."
-            ),
+    if not model_provenance_recorded:
+        limitations.append(
+            ReportLimitation(
+                code="MODEL_PROVENANCE_NOT_RECORDED",
+                message=(
+                    "No persisted model call could be attributed to this finding; the replay "
+                    "cannot name a model profile or model id."
+                ),
+            )
         )
-    )
 
     return FindingReplay(
         finding=finding,
@@ -358,9 +379,9 @@ def build_finding_replay(
         skill_ref=skill_ref,
         skill_id=skill_id,
         skill_version=skill_version,
-        agent_role=None,
-        model_profile=None,
-        model_id=None,
+        agent_role=agent_role if agent_provenance_recorded else None,
+        model_profile=model_profile if model_provenance_recorded else None,
+        model_id=model_id if model_provenance_recorded else None,
         task=task,
         hypothesis=hypothesis,
         exchanges=exchanges,

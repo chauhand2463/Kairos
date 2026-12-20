@@ -37,13 +37,15 @@ from textual.widgets import (
 from contracts.api_models import (
     AssessmentDetail,
     CreateAssessmentRequest,
+    GenerateReportRequest,
     InventorySnapshot,
     OutboxMessage,
     ProbeActionRequest,
     SystemHealth,
 )
 from contracts.base import ContractModel
-from contracts.enums import AssessmentState
+from contracts.enums import AssessmentState, Decision, ReportFormat
+from contracts.reporting import FindingReplay
 from tui.client import (
     FakeKairosClient,
     HttpKairosClient,
@@ -92,7 +94,17 @@ __all__ = [
     "build_client",
 ]
 
-TAB_IDS = ("assessments", "detail", "events", "evidence", "audit", "create", "help")
+TAB_IDS = (
+    "assessments",
+    "detail",
+    "events",
+    "evidence",
+    "audit",
+    "reports",
+    "proxy",
+    "create",
+    "help",
+)
 
 HELP_MARKDOWN = """\
 # Kairos assessment shell
@@ -105,7 +117,7 @@ No lab target is contacted from this process.
 
 | Key | Action |
 |---|---|
-| `1` … `7` | Jump to a workspace screen |
+| `1` … `9` | Jump to a workspace screen |
 | `?` | Open this help guide |
 | `/` | Focus the live event filter (on Events screen) |
 | `r` | Refresh all views from the Application API |
@@ -115,6 +127,14 @@ No lab target is contacted from this process.
 | `Enter` | Inspect the selected table row in a scrollable detail modal |
 | `Esc` / `q` | Close active modal (`q` quits from the main shell) |
 | `Ctrl+P` | Open the command palette & switch themes |
+
+## Reports & Replay (screen 6)
+
+- Findings of the selected assessment list with severity and confidence status;
+  `Enter` opens the full **replay**: validations, provenance and limitations.
+- Report artifacts list with format and version; `Enter` previews the stored bytes.
+- Generate JSON / Markdown / HTML / PDF / SARIF artifacts for the selected
+  assessment. Incomplete assessments always render with their limitations.
 
 ## Safety Invariants
 
@@ -152,8 +172,10 @@ class KairosApp(App[None]):
         Binding("3", "show_tab('events')", "Events", show=True),
         Binding("4", "show_tab('evidence')", "Evidence", show=True),
         Binding("5", "show_tab('audit')", "Audit", show=True),
-        Binding("6", "show_tab('create')", "Create", show=True),
-        Binding("7", "show_tab('help')", "Help", show=False),
+        Binding("6", "show_tab('reports')", "Reports", show=True),
+        Binding("7", "show_tab('proxy')", "Proxy", show=True),
+        Binding("8", "show_tab('create')", "Create", show=True),
+        Binding("9", "show_tab('help')", "Help", show=False),
         Binding("question_mark", "show_tab('help')", "Help", show=True),
         Binding("slash", "focus_filter", "Filter", show=False),
         Binding("r", "refresh", "Refresh", show=True),
@@ -177,6 +199,7 @@ class KairosApp(App[None]):
         self._policy_rows: dict[str, list[tuple[str, str, str, str]]] = {}
         self._detail: AssessmentDetail | None = None
         self._inventory: InventorySnapshot | None = None
+        self._replay_by_finding: dict[str, FindingReplay] = {}
         self._events_by_id: dict[str, OutboxMessage] = {}
         self._events_order: list[OutboxMessage] = []
         self._event_filter = ""
@@ -328,7 +351,60 @@ class KairosApp(App[None]):
                 )
 
             with (
-                TabPane("6 Create", id="create"),
+                TabPane("6 Reports", id="reports"),
+                VerticalScroll(id="reports-scroll", classes="tab-scroll"),
+            ):
+                yield Static(id="reports-banner", classes="banner")
+                with Vertical(classes="section-card"):
+                    yield Static("Findings", id="reports-findings-title", classes="section-title")
+                    yield Static(
+                        f"[{TEXT_MUTED}]Press Enter on a finding to open its replay: "
+                        f"validations, provenance and limitations.[/]",
+                        id="reports-findings-status",
+                        classes="footnote-tight",
+                    )
+                    yield DataTable(
+                        id="reports-findings-table",
+                        classes="status-table compact-table",
+                        cursor_type="row",
+                    )
+                with Vertical(classes="section-card"):
+                    yield Static(
+                        "Report artifacts", id="reports-artifacts-title", classes="section-title"
+                    )
+                    yield DataTable(
+                        id="reports-table", classes="status-table compact-table", cursor_type="row"
+                    )
+                with Horizontal(id="reports-actions"):
+                    yield Button("Generate JSON", id="reports-generate-json")
+                    yield Button("Generate Markdown", id="reports-generate-markdown")
+                    yield Button("Generate HTML", id="reports-generate-html")
+                    yield Button("Generate PDF", id="reports-generate-pdf")
+                    yield Button("Generate SARIF", id="reports-generate-sarif")
+                yield Static(id="reports-note", classes="footnote")
+
+            with (
+                TabPane("7 Proxy", id="proxy"),
+                VerticalScroll(id="proxy-scroll", classes="tab-scroll"),
+            ):
+                yield Static(id="proxy-banner", classes="banner")
+                yield Static(
+                    "[bold #00ff88]PROXY TRAFFIC · HTTP HISTORY[/]  "
+                    "[#94a3b8]·  every request/response captured by the egress proxy[/]",
+                    id="proxy-title",
+                    classes="section-title",
+                )
+                yield Static(id="proxy-note", classes="footnote")
+                yield DataTable(
+                    id="proxy-table",
+                    classes="status-table tall-table",
+                    cursor_type="row",
+                )
+                with Horizontal(id="proxy-actions"):
+                    yield Button("Refresh", id="proxy-refresh")
+
+            with (
+                TabPane("8 Create", id="create"),
                 VerticalScroll(id="create-scroll", classes="tab-scroll"),
             ):
                 yield Static(
@@ -372,7 +448,7 @@ class KairosApp(App[None]):
                     yield Button("Reset form", id="create-reset")
                 yield Static(id="create-note", classes="footnote")
 
-            with TabPane("7 Help", id="help"), VerticalScroll(id="help-scroll"):
+            with TabPane("8 Help", id="help"), VerticalScroll(id="help-scroll"):
                 yield Markdown(HELP_MARKDOWN, id="help-markdown")
         yield Footer()
 
@@ -452,6 +528,8 @@ class KairosApp(App[None]):
             "events": "#events-scroll",
             "evidence": "#evidence-body",
             "audit": "#audit-scroll",
+            "reports": "#reports-scroll",
+            "proxy": "#proxy-scroll",
             "create": "#create-scroll",
             "help": "#help-scroll",
         }
@@ -516,6 +594,8 @@ class KairosApp(App[None]):
         if tab_id and tab_id != self._last_tab:
             self._last_tab = tab_id
             self._animate_tab_entrance(tab_id)
+        if tab_id == "proxy":
+            self._refresh_proxy_traffic()
 
     # ------------------------------------------------------------------ actions
     def action_show_tab(self, tab_id: str) -> None:
@@ -686,6 +766,151 @@ class KairosApp(App[None]):
             f"Audit event {audit_event.event_id}",
             _contract_fields(audit_event),
             subtitle="append-only hash-chained audit record",
+        )
+
+    @on(DataTable.RowSelected, "#reports-findings-table")
+    def _on_finding_selected(self, event: DataTable.RowSelected) -> None:
+        assessment_id = self._selected_id
+        if assessment_id is None or event.row_key is None:
+            return
+        finding_id = str(event.row_key.value)
+        try:
+            replay = self._client.get_finding_replay(assessment_id, finding_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self._replay_by_finding[finding_id] = replay
+        self._open_detail(
+            f"Replay {finding_id}",
+            self._replay_fields(replay),
+            subtitle="stored records only · confidence is status + checks, never a bare guess",
+        )
+
+    @staticmethod
+    def _replay_fields(replay: FindingReplay) -> list[tuple[str, object]]:
+        finding = replay.finding
+        fields: list[tuple[str, object]] = [
+            ("confidence_status", finding.confidence.status.value),
+            (
+                "confidence_score",
+                finding.confidence.score if finding.confidence.score is not None else "—",
+            ),
+            (
+                "cvss",
+                f"{finding.severity.cvss_version} {finding.severity.score}"
+                if finding.severity.score is not None
+                else "—",
+            ),
+            ("proof_verified", "yes" if finding.proof.verified else "no"),
+            ("agent_role", replay.agent_role.value if replay.agent_role else "—"),
+            ("model_profile", replay.model_profile or "—"),
+            ("model_id", replay.model_id or "—"),
+            ("exchanges", len(replay.exchanges)),
+        ]
+        for index, validation in enumerate(replay.validations):
+            for name, value in _contract_fields(validation):
+                fields.append((f"validation[{index}].{name}", value))
+        for limitation in replay.limitations:
+            fields.append((f"limitation.{limitation.code}", limitation.message))
+        return fields
+
+    @on(DataTable.RowSelected, "#reports-table")
+    def _on_report_selected(self, event: DataTable.RowSelected) -> None:
+        assessment_id = self._selected_id
+        if assessment_id is None or event.row_key is None:
+            return
+        report_id = str(event.row_key.value)
+        try:
+            content = self._client.get_report(assessment_id, report_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        artifact = content.artifact
+        body = content.content
+        if content.content_encoding == "base64":
+            preview = f"(binary {content.content_type}, {len(body)} base64 chars — not previewed)"
+        else:
+            preview = body if len(body) <= 4000 else body[:4000] + "\n… (truncated)"
+        self._open_detail(
+            f"Report {report_id} ({artifact.format.value} v{artifact.version})",
+            [
+                ("report_id", artifact.report_id),
+                ("format", artifact.format.value),
+                ("version", artifact.version),
+                ("sha256", artifact.sha256),
+                ("integrity_verified", "yes" if content.integrity_verified else "NO"),
+                ("content_type", content.content_type),
+                ("content", preview),
+            ],
+            subtitle="immutable stored artifact",
+        )
+
+    @on(
+        Button.Pressed,
+        "#reports-generate-json, #reports-generate-markdown, #reports-generate-html, "
+        "#reports-generate-pdf, #reports-generate-sarif",
+    )
+    def _on_generate_report(self, event: Button.Pressed) -> None:
+        assessment_id = self._selected_id
+        if assessment_id is None:
+            self.notify("Select an assessment first", severity="warning")
+            return
+        button_id = event.button.id or ""
+        format_name = button_id.rsplit("-", 1)[-1].upper()
+        try:
+            report_format = ReportFormat(format_name)
+            artifact = self._client.generate_report(
+                assessment_id, GenerateReportRequest(format=report_format)
+            )
+        except (KairosClientError, ValueError) as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self._refresh_reports(assessment_id)
+        self._refresh_audit()
+        self.notify(
+            f"{artifact.format.value} report v{artifact.version} generated",
+            severity="information",
+            markup=False,
+        )
+
+    @on(Button.Pressed, "#proxy-refresh")
+    def _on_proxy_refresh(self) -> None:
+        self._refresh_proxy_traffic()
+
+    @on(DataTable.RowSelected, "#proxy-table")
+    def _on_proxy_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        exchange_id = str(event.row_key.value)
+        try:
+            exchange = self._client.get_proxy_traffic(exchange_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        fields: list[tuple[str, object]] = [
+            ("Exchange ID", exchange.exchange_id),
+            ("Assessment", exchange.assessment_id),
+            ("Action", exchange.action_id or "—"),
+            ("Method", exchange.method),
+            ("URL", exchange.url),
+            ("Status Code", exchange.status_code or "—"),
+            ("Decision", exchange.decision.value),
+            ("Error Code", exchange.error_code or "—"),
+            ("Resolved IPs", ", ".join(exchange.resolved_ips) or "—"),
+            ("Created At", short_timestamp(exchange.created_at.isoformat())),
+        ]
+        if exchange.request_headers:
+            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+        if exchange.request_body_b64:
+            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+        if exchange.response_headers:
+            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+        if exchange.response_body_b64:
+            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+        self._open_detail(
+            f"Proxy Exchange {exchange.exchange_id[:12]}",
+            fields,
+            subtitle="captured by egress proxy · raw proxy log",
         )
 
     @on(Input.Changed, "#events-filter")
@@ -910,11 +1135,13 @@ class KairosApp(App[None]):
                 if item.finding_count > 0
                 else Text("0", style=TEXT_MUTED)
             )
+            # task_count may differ from detail view; detail shows actual count
+            task_cell = Text(str(item.task_count), style=TEXT_SECONDARY)
             table.add_row(
                 Text(item.assessment.name, style=f"bold {TEXT_PRIMARY}"),
                 state_text(item.assessment.state.value),
                 Text(", ".join(item.origins), style=ACCENT_CYAN),
-                Text(str(item.task_count), style=TEXT_SECONDARY),
+                task_cell,
                 Text(str(item.evidence_count), style=TEXT_SECONDARY),
                 finding_cell,
                 render_budget_bar(item.requests_used, item.max_total_requests),
@@ -935,7 +1162,9 @@ class KairosApp(App[None]):
         elif self._selected_id is not None:
             self._load_detail(self._selected_id)
             self._refresh_events(self._selected_id)
+            self._refresh_reports(self._selected_id)
         self._refresh_audit()
+        self._refresh_proxy_traffic()
 
     def _set_stat(
         self, widget_id: str, value: str, label: str, *, color: str = ACCENT_CYAN
@@ -955,6 +1184,8 @@ class KairosApp(App[None]):
             events.clear(columns=True)
         self._load_detail(assessment_id)
         self._refresh_events(assessment_id)
+        self._replay_by_finding.clear()
+        self._refresh_reports(assessment_id)
 
     def _fill_policy_table(self, policy_rows: Sequence[tuple[str, str, str, str]]) -> None:
         self._fill_table(
@@ -1423,6 +1654,110 @@ class KairosApp(App[None]):
             ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
             rows or [("—", "no audit events", "—", "—", "—", "—")],
             keys=[event.event_id for event in events.items] if events.items else None,
+        )
+
+    def _refresh_proxy_traffic(self) -> None:
+        """Load proxy traffic into the inline proxy tab table."""
+        try:
+            result = self._client.list_proxy_traffic()
+        except KairosClientError as exc:
+            self.query_one("#proxy-note", Static).update(f"[{COLOR_DANGER}]▲ {escape(str(exc))}[/]")
+            self.query_one("#proxy-banner", Static).update(
+                f"[bold {COLOR_DANGER}]▲ PROXY TRAFFIC UNAVAILABLE[/]"
+            )
+            return
+        traffic = list(reversed(result.items))
+        table = self.query_one("#proxy-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns("Time", "Method", "URL", "Status", "Assessment", "Decision", "Error")
+        for entry in traffic:
+            time_str = short_timestamp(entry.created_at.isoformat())
+            status_str = str(entry.status_code or "—")
+            decision_color = COLOR_SUCCESS if entry.decision == Decision.ALLOW else COLOR_DANGER
+            error_str = entry.error_code or "—"
+            table.add_row(
+                Text(time_str, style=TEXT_SECONDARY),
+                Text(entry.method, style=ACCENT_CYAN),
+                Text(entry.url, style=TEXT_PRIMARY, no_wrap=False),
+                Text(status_str, style=TEXT_SECONDARY),
+                Text(entry.assessment_id[:16], style=TEXT_MUTED),
+                Text(entry.decision.value, style=decision_color),
+                Text(error_str, style=COLOR_DANGER if entry.error_code else TEXT_MUTED),
+                key=entry.exchange_id,
+            )
+        self.query_one("#proxy-banner", Static).update(
+            f"[bold #00ff88]PROXY TRAFFIC[/] · {len(traffic)} exchange(s) captured"
+        )
+        self.query_one("#proxy-note", Static).update(
+            f"[{TEXT_MUTED}]Press Enter on a row to inspect · [bold #00ff88]r[/] refresh[/]"
+        )
+
+    def _refresh_reports(self, assessment_id: str) -> None:
+        banner = self.query_one("#reports-banner", Static)
+        try:
+            findings = self._client.list_findings(assessment_id)
+            reports = self._client.list_reports(assessment_id)
+        except KairosClientError as exc:
+            banner.set_class(True, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(
+                f"[bold {COLOR_DANGER}]▲ REPORTS UNAVAILABLE[/]\n"
+                f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]\n"
+                f"[{TEXT_MUTED}]Failed reads are never shown as an empty, clean report.[/]"
+            )
+            return
+        banner.set_class(False, "-error")
+        banner.set_class(True, "-ok")
+        banner.update(
+            f"[bold {ACCENT_CYAN}]REPORTS & REPLAY[/]\n"
+            f"[{TEXT_SECONDARY}]{escape(assessment_id)} · "
+            f"{len(findings.items)} finding(s) · {len(reports.items)} artifact(s)[/]"
+        )
+        self.query_one("#reports-findings-title", Static).update(
+            self._section_heading("Findings", len(findings.items))
+        )
+        self._fill_table(
+            "#reports-findings-table",
+            ("Finding", "Title", "Severity", "CVSS", "Confidence"),
+            [
+                (
+                    Text(finding.finding_id, style=ACCENT_CYAN),
+                    Text(finding.title, style=TEXT_PRIMARY),
+                    state_text(finding.severity.rating.value),
+                    Text(
+                        f"{finding.severity.cvss_version} {finding.severity.score}"
+                        if finding.severity.score is not None
+                        else "—",
+                        style=TEXT_SECONDARY,
+                    ),
+                    state_text(finding.confidence.status.value),
+                )
+                for finding in findings.items
+            ],
+            keys=[finding.finding_id for finding in findings.items],
+        )
+        self.query_one("#reports-artifacts-title", Static).update(
+            self._section_heading("Report artifacts", len(reports.items))
+        )
+        self._fill_table(
+            "#reports-table",
+            ("Report", "Format", "Version", "Created", "SHA-256"),
+            [
+                (
+                    Text(artifact.report_id, style=ACCENT_CYAN),
+                    Text(artifact.format.value, style=ACCENT_INDIGO),
+                    Text(str(artifact.version), style=TEXT_PRIMARY),
+                    Text(short_timestamp(artifact.created_at.isoformat()), style=TEXT_MUTED),
+                    Text(artifact.sha256[:16], style=TEXT_MUTED),
+                )
+                for artifact in reports.items
+            ],
+            keys=[artifact.report_id for artifact in reports.items],
+        )
+        self.query_one("#reports-note", Static).update(
+            f"[{TEXT_MUTED}]Enter on a finding opens its replay · "
+            f"Enter on an artifact previews the stored bytes · "
+            f"incomplete assessments always render with their limitations.[/]"
         )
 
     # --------------------------------------------------------------- inspection

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
+from rich.markup import escape
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -14,9 +17,12 @@ from textual.css.scalar import ScalarOffset
 from textual.events import Click, Resize
 from textual.screen import ModalScreen
 from textual.timer import Timer
-from textual.widgets import Button, Input, Label, Static
+from textual.widgets import Button, DataTable, Input, Label, Static
 
 from contracts.api_models import ProbeActionRequest
+from contracts.enums import Decision
+from contracts.proxy import ProxyExchange
+from tui.client import KairosClientError
 from tui.theme import (
     ACCENT_CYAN,
     ACCENT_TEAL,
@@ -27,10 +33,12 @@ from tui.theme import (
     SPINNER_FRAMES,
     SPLASH_STAGES,
     TEXT_MUTED,
+    TEXT_PRIMARY,
     TEXT_SECONDARY,
     markup,
     render_gradient_logo,
     render_progress_bar,
+    short_timestamp,
 )
 
 
@@ -449,3 +457,140 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss(None)
+
+
+class ProxyTrafficScreen(ModalScreen[None]):
+    """Burp Suite-style HTTP history: every exchange captured by the egress proxy."""
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("escape", "close", "Close", show=True),
+        Binding("q", "close", "Close", show=False),
+        Binding("enter", "inspect", "Inspect", show=False),
+        Binding("r", "refresh", "Refresh", show=True),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._traffic: list[ProxyExchange] = []
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Center(), Vertical(id="proxy-traffic-dialog", classes="modal-dialog"):
+            yield Static(
+                "[bold #00ff88]◈ PROXY TRAFFIC · HTTP HISTORY[/]",
+                classes="modal-title",
+            )
+            yield Static(
+                "Every request/response captured by the egress proxy. "
+                "Press Enter on a row to inspect full request and response details.",
+                classes="modal-copy",
+            )
+            yield Static(id="proxy-traffic-note", classes="footnote")
+            yield DataTable(
+                id="proxy-traffic-table",
+                classes="status-table tall-table",
+                cursor_type="row",
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button("Close", id="proxy-traffic-close", variant="primary")
+                yield Button("Refresh", id="proxy-traffic-refresh")
+
+    def on_mount(self) -> None:
+        sync_screen_classes(self, self.app.size.width, self.app.size.height)
+        _animate_modal_in(self.query_one("#proxy-traffic-dialog", Vertical))
+        self._load_traffic()
+        self.query_one("#proxy-traffic-close", Button).focus()
+
+    def on_resize(self, event: Resize) -> None:
+        sync_screen_classes(self, event.size.width, self.app.size.height)
+
+    def action_refresh(self) -> None:
+        self._load_traffic()
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    def action_inspect(self) -> None:
+        table = self.query_one("#proxy-traffic-table", DataTable)
+        row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+        if row_key is None:
+            return
+        exchange_id = str(row_key.value)
+        exchange = next((e for e in self._traffic if e.exchange_id == exchange_id), None)
+        if exchange is None:
+            self.notify("Exchange not found; refresh first.", severity="warning")
+            return
+        self._open_exchange_detail(exchange)
+
+    def _load_traffic(self) -> None:
+        try:
+            result = self.app._client.list_proxy_traffic()  # type: ignore[attr-defined]
+        except KairosClientError as exc:
+            self.query_one("#proxy-traffic-note", Static).update(
+                f"[{COLOR_DANGER}]▲ {escape(str(exc))}[/]"
+            )
+            return
+        self._traffic = list(reversed(result.items))
+        table = self.query_one("#proxy-traffic-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns("Time", "Method", "URL", "Status", "Assessment", "Decision", "Error")
+        for entry in self._traffic:
+            time_str = short_timestamp(entry.created_at.isoformat())
+            status_str = str(entry.status_code or "—")
+            decision_color = COLOR_SUCCESS if entry.decision == Decision.ALLOW else COLOR_DANGER
+            error_str = entry.error_code or "—"
+            table.add_row(
+                Text(time_str, style=TEXT_SECONDARY),
+                Text(entry.method, style=ACCENT_CYAN),
+                Text(entry.url, style=TEXT_PRIMARY, no_wrap=False),
+                Text(status_str, style=TEXT_SECONDARY),
+                Text(entry.assessment_id[:16], style=TEXT_MUTED),
+                Text(entry.decision.value, style=decision_color),
+                Text(error_str, style=COLOR_DANGER if entry.error_code else TEXT_MUTED),
+                key=entry.exchange_id,
+            )
+        self.query_one("#proxy-traffic-note", Static).update(
+            f"[{TEXT_MUTED}]{len(self._traffic)} exchange(s) captured · "
+            f"[bold #00ff88]enter[/] inspect · [bold #00ff88]r[/] refresh[/]"
+        )
+
+    def _open_exchange_detail(self, exchange: ProxyExchange) -> None:
+        fields: list[tuple[str, object]] = [
+            ("Exchange ID", exchange.exchange_id),
+            ("Assessment", exchange.assessment_id),
+            ("Action", exchange.action_id or "—"),
+            ("Method", exchange.method),
+            ("URL", exchange.url),
+            ("Status Code", exchange.status_code or "—"),
+            ("Decision", exchange.decision.value),
+            ("Error Code", exchange.error_code or "—"),
+            ("Resolved IPs", ", ".join(exchange.resolved_ips) or "—"),
+            ("Created At", short_timestamp(exchange.created_at.isoformat())),
+        ]
+        if exchange.request_headers:
+            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+        if exchange.request_body_b64:
+            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+        if exchange.response_headers:
+            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+        if exchange.response_body_b64:
+            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+        self.app.push_screen(
+            DetailScreen(
+                f"Proxy Exchange {exchange.exchange_id[:12]}",
+                fields,
+                subtitle="captured by egress proxy · integrity not verified (raw proxy log)",
+            )
+        )
+
+    @on(Button.Pressed, "#proxy-traffic-close")
+    def _close(self) -> None:
+        self.dismiss(None)
+
+    @on(DataTable.RowSelected, "#proxy-traffic-table")
+    def _on_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        exchange_id = str(event.row_key.value)
+        exchange = next((e for e in self._traffic if e.exchange_id == exchange_id), None)
+        if exchange is not None:
+            self._open_exchange_detail(exchange)

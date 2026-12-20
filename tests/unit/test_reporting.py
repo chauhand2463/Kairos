@@ -249,6 +249,53 @@ def test_finding_replay_records_missing_provenance_without_inventing_it() -> Non
     assert "FINDING_NOT_CONFIRMED" in codes
 
 
+def test_replay_prefers_persisted_validations_and_provenance() -> None:
+    from contracts.enums import AgentRole
+    from contracts.finding import ValidationResult
+
+    evidence = sample_evidence()
+    request = b"GET /api/orders/ord_001 HTTP/1.1\r\n\r\n"
+    response = b"HTTP/1.1 200 OK\r\n\r\n{}"
+    evidence = evidence.model_copy(update={"integrity": build_integrity(request, response)})
+    persisted = ValidationResult(
+        candidate_id="finding_001",
+        validator="differential-control@0.1.0",
+        checks={"marker_in_test": True, "marker_absent_from_control": True},
+        markers_matched=["marker:<kx0123456789abcdef>"],
+        evidence_refs=[evidence.evidence_id],
+        verdict=ConfidenceStatus.CONFIRMED,
+        reasons=["the signal appears only in the test exchange"],
+    )
+    replay = build_finding_replay(
+        finding=sample_finding(),
+        assessment=sample_assessment(),
+        generated_at=NOW,
+        tasks=[sample_task()],
+        hypotheses=[sample_hypothesis()],
+        evidence=[evidence],
+        audit_events=[],
+        objects={
+            evidence.artifacts.request_ref: request,
+            evidence.artifacts.response_ref: response,
+        },
+        validations=[persisted],
+        agent_role=AgentRole.PLANNER,
+        model_profile="glm",
+        model_id="glm-4-plus",
+        agent_provenance_recorded=True,
+        model_provenance_recorded=True,
+    )
+    codes = {item.code for item in replay.limitations}
+    assert "VALIDATION_RECORD_RECONSTRUCTED" not in codes
+    assert "AGENT_PROVENANCE_NOT_RECORDED" not in codes
+    assert "MODEL_PROVENANCE_NOT_RECORDED" not in codes
+    assert replay.validations[0].markers_matched == ["marker:<kx0123456789abcdef>"]
+    assert replay.validations[0].reasons == ["the signal appears only in the test exchange"]
+    assert replay.agent_role is AgentRole.PLANNER
+    assert replay.model_profile == "glm"
+    assert replay.model_id == "glm-4-plus"
+
+
 def test_replay_flags_missing_supporting_files() -> None:
     replay = build_finding_replay(
         finding=sample_finding(),

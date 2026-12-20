@@ -49,6 +49,7 @@ from contracts.finding import (
     FindingRemediation,
     FindingSeverity,
     Hypothesis,
+    ValidationResult,
 )
 from contracts.reporting import ReportArtifact
 from contracts.task import Task
@@ -1474,6 +1475,251 @@ def _report_artifact_contract(row: models.ReportArtifact) -> ReportArtifact:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ValidationRecord:
+    """A persisted validator verdict for one candidate finding."""
+
+    validation_id: str
+    assessment_id: str
+    result: ValidationResult
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRunRecord:
+    """One agent run against one task; provenance for replay attribution."""
+
+    run_id: str
+    task_id: str
+    agent_role: str
+    model_profile: str
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    error_code: str | None
+    metadata: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCallRecord:
+    """One model request/response accounting row; provenance for replay."""
+
+    call_id: str
+    assessment_id: str
+    task_id: str
+    request_id: str
+    response_id: str | None
+    agent_role: str
+    model_profile: str
+    model_id: str
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: int
+    outcome: str
+    created_at: datetime
+
+
+class ValidationRepository:
+    """Persisted validator verdicts. Rows are append-only (DB trigger)."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, record: ValidationRecord) -> ValidationRecord:
+        result = record.result
+        self._session.add(
+            models.ValidationResultRecord(
+                validation_id=record.validation_id,
+                assessment_id=record.assessment_id,
+                candidate_id=result.candidate_id,
+                validator=result.validator,
+                checks=dict(result.checks),
+                markers_matched=list(result.markers_matched),
+                evidence_refs=list(result.evidence_refs),
+                verdict=result.verdict.value,
+                reasons=list(result.reasons),
+                created_at=record.created_at,
+            )
+        )
+        self._session.flush()
+        return record
+
+    def list(self, assessment_id: str) -> builtins.list[ValidationRecord]:
+        rows = (
+            self._session.execute(
+                select(models.ValidationResultRecord)
+                .where(models.ValidationResultRecord.assessment_id == assessment_id)
+                .order_by(
+                    models.ValidationResultRecord.created_at,
+                    models.ValidationResultRecord.validation_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            ValidationRecord(
+                validation_id=row.validation_id,
+                assessment_id=row.assessment_id,
+                result=ValidationResult(
+                    candidate_id=row.candidate_id,
+                    validator=row.validator,
+                    checks=dict(row.checks),
+                    markers_matched=[str(item) for item in row.markers_matched],
+                    evidence_refs=[str(item) for item in row.evidence_refs],
+                    verdict=ConfidenceStatus(row.verdict),
+                    reasons=[str(item) for item in row.reasons],
+                ),
+                created_at=row.created_at,
+            )
+            for row in rows
+        ]
+
+
+class AgentRunRepository:
+    """Agent run provenance. ``agent_runs`` has no assessment column, so the
+    assessment is resolved through the owning task."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get(self, run_id: str) -> AgentRunRecord | None:
+        row = self._session.get(models.AgentRun, run_id)
+        if row is None:
+            return None
+        return AgentRunRecord(
+            run_id=row.run_id,
+            task_id=row.task_id,
+            agent_role=row.agent_role,
+            model_profile=row.model_profile,
+            status=row.status,
+            started_at=row.started_at,
+            finished_at=row.finished_at,
+            error_code=row.error_code,
+            metadata=dict(row.run_metadata),
+        )
+
+    def create(self, record: AgentRunRecord) -> AgentRunRecord:
+        self._session.add(
+            models.AgentRun(
+                run_id=record.run_id,
+                task_id=record.task_id,
+                agent_role=record.agent_role,
+                model_profile=record.model_profile,
+                status=record.status,
+                started_at=record.started_at,
+                finished_at=record.finished_at,
+                error_code=record.error_code,
+                run_metadata=dict(record.metadata),
+            )
+        )
+        self._session.flush()
+        return record
+
+    def list_for_assessment(self, assessment_id: str) -> builtins.list[AgentRunRecord]:
+        rows = (
+            self._session.execute(
+                select(models.AgentRun)
+                .join(models.Task, models.AgentRun.task_id == models.Task.task_id)
+                .where(models.Task.assessment_id == assessment_id)
+                .order_by(models.AgentRun.started_at, models.AgentRun.run_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            AgentRunRecord(
+                run_id=row.run_id,
+                task_id=row.task_id,
+                agent_role=row.agent_role,
+                model_profile=row.model_profile,
+                status=row.status,
+                started_at=row.started_at,
+                finished_at=row.finished_at,
+                error_code=row.error_code,
+                metadata=dict(row.run_metadata),
+            )
+            for row in rows
+        ]
+
+
+class ModelCallRepository:
+    """Model call accounting rows for replay provenance."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get(self, call_id: str) -> ModelCallRecord | None:
+        row = self._session.get(models.ModelCall, call_id)
+        if row is None:
+            return None
+        return ModelCallRecord(
+            call_id=row.call_id,
+            assessment_id=row.assessment_id,
+            task_id=row.task_id,
+            request_id=row.request_id,
+            response_id=row.response_id,
+            agent_role=row.agent_role,
+            model_profile=row.model_profile,
+            model_id=row.model_id,
+            input_tokens=row.input_tokens,
+            output_tokens=row.output_tokens,
+            latency_ms=row.latency_ms,
+            outcome=row.outcome,
+            created_at=row.created_at,
+        )
+
+    def create(self, record: ModelCallRecord) -> ModelCallRecord:
+        self._session.add(
+            models.ModelCall(
+                call_id=record.call_id,
+                assessment_id=record.assessment_id,
+                task_id=record.task_id,
+                request_id=record.request_id,
+                response_id=record.response_id,
+                agent_role=record.agent_role,
+                model_profile=record.model_profile,
+                model_id=record.model_id,
+                input_tokens=record.input_tokens,
+                output_tokens=record.output_tokens,
+                latency_ms=record.latency_ms,
+                outcome=record.outcome,
+                created_at=record.created_at,
+            )
+        )
+        self._session.flush()
+        return record
+
+    def list(self, assessment_id: str) -> builtins.list[ModelCallRecord]:
+        rows = (
+            self._session.execute(
+                select(models.ModelCall)
+                .where(models.ModelCall.assessment_id == assessment_id)
+                .order_by(models.ModelCall.created_at, models.ModelCall.call_id)
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            ModelCallRecord(
+                call_id=row.call_id,
+                assessment_id=row.assessment_id,
+                task_id=row.task_id,
+                request_id=row.request_id,
+                response_id=row.response_id,
+                agent_role=row.agent_role,
+                model_profile=row.model_profile,
+                model_id=row.model_id,
+                input_tokens=row.input_tokens,
+                output_tokens=row.output_tokens,
+                latency_ms=row.latency_ms,
+                outcome=row.outcome,
+                created_at=row.created_at,
+            )
+            for row in rows
+        ]
+
+
 class UnitOfWork:
     """One transaction with every repository the Phase 1 core needs."""
 
@@ -1495,6 +1741,9 @@ class UnitOfWork:
         self.parameters = ParameterRepository(session)
         self.forms = FormRepository(session)
         self.reports = ReportArtifactRepository(session)
+        self.validations = ValidationRepository(session)
+        self.agent_runs = AgentRunRepository(session)
+        self.model_calls = ModelCallRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

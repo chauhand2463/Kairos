@@ -43,6 +43,7 @@ MAX_EXTRACTED_LINKS = 200
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I
 )
+_PLACEHOLDER_RE = re.compile(r"^\{([a-z]+)\}$")
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 _HEX_RE = re.compile(r"^[0-9a-f]{24,64}$", re.I)
 _NUMERIC_RE = re.compile(r"^\d{1,19}$")
@@ -660,6 +661,26 @@ def build_inventory(
                 ParameterLocation.QUERY,
                 _observed_parameter_type(value),
                 "form_action",
+            )
+
+    # Path placeholders are recorded as PATH parameters so active probing can
+    # exercise them. A name is the placeholder stem; a placeholder repeated in
+    # one template gets a 1-based occurrence suffix (id, id2, ...), which the
+    # probe planner decodes back into a segment position.
+    for route_method, path_template in sorted(route_keys):
+        counts: dict[str, int] = {}
+        for segment in path_template.split("/"):
+            match = _PLACEHOLDER_RE.fullmatch(segment)
+            if match is None:
+                continue
+            stem = match.group(1)
+            counts[stem] = counts.get(stem, 0) + 1
+            add_parameter(
+                (route_method, path_template),
+                stem if counts[stem] == 1 else f"{stem}{counts[stem]}",
+                ParameterLocation.PATH,
+                ParameterType.STRING,
+                "path_template",
             )
 
     objects: dict[tuple[str, str, str], InventoryObject] = {}

@@ -17,9 +17,10 @@ route/parameter inventory that is itself backed by verified evidence.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from policy_engine.validators import intent_violations, path_allowed
@@ -39,6 +40,7 @@ from orchestrator.analysis import (
     CHECK_REFLECTED_XSS,
     CHECK_SQL_ERROR,
 )
+from orchestrator.discovery import template_segment
 
 PROFILE_MAX_PROBES: dict[ScanProfile, int] = {
     ScanProfile.PASSIVE: 0,
@@ -126,21 +128,74 @@ def _path_with_parameter(observed_url: str, name: str, value: str) -> str | None
     return candidate if len(candidate) <= 2000 else None
 
 
+def _placeholder_occurrence(name: str) -> tuple[str, int] | None:
+    """Decode a recorded PATH parameter name into (stem, 1-based occurrence)."""
+
+    match = re.fullmatch(r"([a-z]+)(\d*)", name)
+    if match is None:
+        return None
+    stem = match.group(1)
+    occurrence = int(match.group(2)) if match.group(2) else 1
+    if occurrence < 1:
+        return None
+    return stem, occurrence
+
+
+def _path_with_path_parameter(observed_url: str, name: str, value: str) -> str | None:
+    """Substitute the concrete segment a PATH parameter was templated from.
+
+    The observed URL is concrete (``/product/123``); discovery recorded the
+    placeholder it normalized to (``{id}`` -> name ``id``). The canary replaces
+    exactly that segment occurrence, percent-encoded, on the same route.
+    """
+
+    parsed = _placeholder_occurrence(name)
+    if parsed is None:
+        return None
+    stem, occurrence = parsed
+    parts = urlsplit(observed_url)
+    segments = (parts.path or "/").split("/")
+    seen = 0
+    for index, segment in enumerate(segments):
+        placeholder = template_segment(segment)
+        if placeholder is None or placeholder.strip("{}") != stem:
+            continue
+        seen += 1
+        if seen != occurrence:
+            continue
+        segments[index] = quote(value, safe="")
+        break
+    else:
+        return None
+    path = "/".join(segments)
+    candidate = f"{path}?{parts.query}" if parts.query else path
+    return candidate if len(candidate) <= 2000 else None
+
+
 def _checks_for(candidate: ProbeCandidate, rules: EngagementRules) -> tuple[str, ...]:
-    if candidate.location is not ParameterLocation.QUERY:
-        return ()
     checks: list[str] = []
-    if candidate.observed_type in (ParameterType.STRING, ParameterType.UNKNOWN):
-        checks.append(CHECK_REFLECTED_XSS)
-    if candidate.observed_type in (
-        ParameterType.STRING,
-        ParameterType.INTEGER,
-        ParameterType.NUMBER,
-        ParameterType.UNKNOWN,
-    ):
-        checks.append(CHECK_SQL_ERROR)
-    if candidate.name.lower() in _REDIRECT_PARAMETER_NAMES:
-        checks.append(CHECK_OPEN_REDIRECT)
+    if candidate.location in (ParameterLocation.PATH, ParameterLocation.QUERY):
+        if candidate.observed_type in (ParameterType.STRING, ParameterType.UNKNOWN):
+            checks.append(CHECK_REFLECTED_XSS)
+        if candidate.observed_type in (
+            ParameterType.STRING,
+            ParameterType.INTEGER,
+            ParameterType.NUMBER,
+            ParameterType.UNKNOWN,
+        ):
+            checks.append(CHECK_SQL_ERROR)
+        # Redirect targets are a query-parameter phenomenon; a path segment is
+        # never planned as an open-redirect probe.
+        if (
+            candidate.location is ParameterLocation.QUERY
+            and candidate.name.lower() in _REDIRECT_PARAMETER_NAMES
+        ):
+            checks.append(CHECK_OPEN_REDIRECT)
+    else:
+        # FORM/BODY/HEADER/COOKIE values travel as secret references or
+        # plaintext bodies the contract forbids; the deterministic planner
+        # never invents them.
+        return ()
     allowed = set(rules.constraints.allowed_categories)
     prohibited = set(rules.constraints.prohibited_categories)
     return tuple(
@@ -150,16 +205,28 @@ def _checks_for(candidate: ProbeCandidate, rules: EngagementRules) -> tuple[str,
     )
 
 
+_PATH_SLOT_RE = re.compile(r"^path\[(\d+)\]$")
+
+
 def probe_signal(intent: ActionIntent) -> tuple[str, str, str] | None:
     """Recognize a controlled probe from its own canary, never from metadata."""
 
-    for name, value in parse_qsl(urlsplit(intent.target.path).query, keep_blank_values=True):
+    parts = urlsplit(intent.target.path)
+    for name, value in parse_qsl(parts.query, keep_blank_values=True):
         if value.startswith("<kx") and value.endswith(">"):
             return CHECK_REFLECTED_XSS, value, name
         if value.startswith("https://kairos.invalid/"):
             return CHECK_OPEN_REDIRECT, value, name
         if re.fullmatch(r"kx[0-9a-f]{16}'", value):
             return CHECK_SQL_ERROR, value, name
+    # Path-segment probes: the canary is percent-encoded in the segment, so it
+    # is recognized after decoding. The parameter is the positional slot.
+    for index, segment in enumerate(parts.path.split("/")):
+        decoded = unquote(segment)
+        if decoded.startswith("<kx") and decoded.endswith(">"):
+            return CHECK_REFLECTED_XSS, decoded, f"path[{index}]"
+        if re.fullmatch(r"kx[0-9a-f]{16}'", decoded):
+            return CHECK_SQL_ERROR, decoded, f"path[{index}]"
     return None
 
 
@@ -208,14 +275,28 @@ def plan_control_probes(
         digest = sha256_hex(
             canonical_json_bytes([assessment_id, "control-value", check_id, probe.target.path])
         )[:16]
+        control_value = _control_value(check_id, digest)
         parts = urlsplit(probe.target.path)
-        pairs = [
-            (key, value)
-            for key, value in parse_qsl(parts.query, keep_blank_values=True)
-            if key != parameter
-        ]
-        pairs.append((parameter, _control_value(check_id, digest)))
-        path = f"{parts.path or '/'}?{urlencode(pairs)}"
+        slot = _PATH_SLOT_RE.fullmatch(parameter)
+        if slot is not None:
+            # Path-segment probe: the control replaces exactly the segment the
+            # probe carried its canary in, keeping the rest of the route.
+            index = int(slot.group(1))
+            segments = (parts.path or "/").split("/")
+            if index >= len(segments):
+                continue
+            segments[index] = quote(control_value, safe="")
+            path = "/".join(segments)
+            if parts.query:
+                path = f"{path}?{parts.query}"
+        else:
+            pairs = [
+                (key, value)
+                for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                if key != parameter
+            ]
+            pairs.append((parameter, control_value))
+            path = f"{parts.path or '/'}?{urlencode(pairs)}"
         if len(path) > 2000 or not path_allowed(rules, path):
             continue
         action_id = control_action_id(assessment_id, check_id, probe.target.path)
@@ -227,8 +308,10 @@ def plan_control_probes(
             task_id=control_task_id(assessment_id, check_id, probe.target.path),
             assessment_id=assessment_id,
             action_type=ActionType.HTTP_REQUEST,
-            target=Target(origin=probe.target.origin, path=path, method="GET"),
-            auth_profile="anonymous",
+            target=Target(origin=probe.target.origin, path=path, method=probe.target.method),
+            # The control replays under the same identity as its probe, so the
+            # differential compares like with like.
+            auth_profile=probe.auth_profile,
             risk_level=_CHECK_RISK[check_id],
             purpose=(
                 f"Differential control for {check_id} on "
@@ -237,6 +320,8 @@ def plan_control_probes(
             expected_evidence=["http_exchange"],
             timeout_seconds=15,
             scope_reference=None,
+            header_secret_refs=dict(probe.header_secret_refs),
+            header_templates=dict(probe.header_templates),
         )
         if intent_violations(rules, intent, now=now):
             continue
@@ -251,11 +336,17 @@ def plan_active_probes(
     *,
     now: datetime,
     limit: int | None = None,
+    sessions: Mapping[str, tuple[dict[str, str], dict[str, str]]] | None = None,
 ) -> list[ActionIntent]:
     """Plan deterministic controlled probes from observed inventory only.
 
     Planning is pure: no DNS, no socket, no clock read. Every generated intent
     is re-validated with the same policy predicates the egress proxy uses.
+
+    ``sessions`` maps an established auth profile id to its
+    ``(header_secret_refs, header_templates)`` pair. Observations owned by such
+    a profile are replayed under that identity with secret references only;
+    observations owned by any other profile are never replayed anonymously.
     """
 
     profile = rules.scan_profile
@@ -275,24 +366,34 @@ def plan_active_probes(
     for candidate in candidates:
         if len(intents) >= cap:
             break
+        auth_profile = "anonymous"
+        header_secret_refs: dict[str, str] = {}
+        header_templates: dict[str, str] = {}
         if candidate.owning_profile != "anonymous":
-            # Never replay an authenticated observation anonymously; the
-            # session-reference plumbing belongs to the replay planner.
-            continue
+            session = (sessions or {}).get(candidate.owning_profile)
+            if session is None:
+                # Never replay an authenticated observation anonymously; only
+                # an established session may carry it forward.
+                continue
+            header_secret_refs, header_templates = session
+            auth_profile = candidate.owning_profile
         if candidate.method.upper() != "GET":
             continue
         for check_id in _checks_for(candidate, rules):
             if len(intents) >= cap:
                 break
             canary = _canary(check_id, assessment_id, candidate.observed_url, candidate.name)
-            path = _path_with_parameter(candidate.observed_url, candidate.name, canary)
+            if candidate.location is ParameterLocation.PATH:
+                path = _path_with_path_parameter(candidate.observed_url, candidate.name, canary)
+            else:
+                path = _path_with_parameter(candidate.observed_url, candidate.name, canary)
             if path is None or not path_allowed(rules, path):
                 continue
             key = (candidate.method.upper(), path, check_id)
             if key in seen:
                 continue
             seen.add(key)
-            scope = [assessment_id, "active", check_id, path]
+            scope = [assessment_id, "active", check_id, path, auth_profile]
             digest = sha256_hex(canonical_json_bytes(scope))[:20]
             intent = ActionIntent(
                 action_id=f"act_{digest}",
@@ -300,15 +401,17 @@ def plan_active_probes(
                 task_id=f"tsk_{digest}",
                 action_type=ActionType.HTTP_REQUEST,
                 target=Target(origin=candidate.origin, path=path, method="GET"),
-                auth_profile="anonymous",
+                auth_profile=auth_profile,
                 risk_level=_CHECK_RISK[check_id],
                 purpose=(
                     f"Controlled {check_id} probe of parameter {candidate.name!r} "
-                    f"on {urlsplit(candidate.observed_url).path}"
+                    f"on {urlsplit(candidate.observed_url).path} under {auth_profile}"
                 )[:300],
                 expected_evidence=["http_exchange"],
                 timeout_seconds=15,
                 scope_reference=None,
+                header_secret_refs=dict(header_secret_refs),
+                header_templates=dict(header_templates),
             )
             if intent_violations(rules, intent, now=now):
                 continue

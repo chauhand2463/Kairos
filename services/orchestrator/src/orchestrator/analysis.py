@@ -26,6 +26,7 @@ from contracts.finding import (
     FindingRemediation,
     FindingSeverity,
 )
+from correlation import ConfidenceInputs, assess_confidence, classify, compute_cvss
 
 # Checks are stable identifiers: they appear in finding ids, audit events and
 # the API, so renaming one is a data migration, not a cosmetic edit.
@@ -499,8 +500,14 @@ def issues_to_findings(
     issues: tuple[SecurityIssue, ...] | list[SecurityIssue],
     *,
     assessment_id: str,
+    scope_certainty: float = 1.0,
 ) -> list[Finding]:
-    """Convert deterministic observations into cap-respecting Finding contracts."""
+    """Convert deterministic observations into cap-respecting Finding contracts.
+
+    Classification, CVSS and the confidence score come from the maintained
+    correlation tables and engine — never from the model. Callers must only
+    pass issues whose evidence they integrity-verified before calling.
+    """
 
     findings: list[Finding] = []
     seen: set[str] = set()
@@ -518,20 +525,37 @@ def issues_to_findings(
             # Defensive: this module has no independent control, so it must
             # never mint a CONFIRMED finding even if a caller asks it to.
             raise ValueError("deterministic analysis cannot mint CONFIRMED findings")
+        entry = classify(issue.check_id)
+        cvss = compute_cvss(issue.check_id)
+        # One integrity-verified exchange exists (the caller verified it);
+        # there is no differential control yet, so the engine caps at PROBABLE.
+        confidence = assess_confidence(
+            ConfidenceInputs(
+                evidence_refs=1,
+                evidence_verified=True,
+                reproducible=False,
+                differential_proven=False,
+                scope_certainty=scope_certainty,
+            )
+        )
         findings.append(
             Finding(
                 finding_id=finding_id,
                 assessment_id=assessment_id,
                 title=issue.title,
                 classification=FindingClassification(
-                    cwe=issue.cwe,
-                    owasp_category=issue.owasp_category,
+                    cwe=entry.cwe if entry is not None else issue.cwe,
+                    owasp_category=(
+                        entry.owasp_category if entry is not None else issue.owasp_category
+                    ),
                 ),
                 severity=FindingSeverity(
                     rating=issue.severity,
+                    score=cvss[1] if cvss is not None else None,
+                    cvss_version=cvss[0] if cvss is not None else None,
                     rationale=issue.rationale,
                 ),
-                confidence=FindingConfidence(status=issue.confidence),
+                confidence=FindingConfidence(status=issue.confidence, score=confidence.score),
                 affected=FindingAffected(
                     url=issue.affected_url,
                     method=issue.affected_method,
