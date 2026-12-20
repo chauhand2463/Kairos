@@ -23,6 +23,12 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from aihacker_database import models
+from aihacker_database.asm_repositories import (
+    AssetObservationRepository,
+    AssetRelationshipRepository,
+    AssetRepository,
+    ToolRunRepository,
+)
 from contracts.action import ActionIntent
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import GENESIS_HASH, AuditEvent
@@ -1746,6 +1752,10 @@ class UnitOfWork:
         self.agent_runs = AgentRunRepository(session)
         self.model_calls = ModelCallRepository(session)
         self.proxy_exchanges = ProxyExchangeRepository(session)
+        self.tool_runs = ToolRunRepository(session)
+        self.assets = AssetRepository(session)
+        self.asset_observations = AssetObservationRepository(session)
+        self.asset_relationships = AssetRelationshipRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

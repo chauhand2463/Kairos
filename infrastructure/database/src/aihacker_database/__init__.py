@@ -1,6 +1,7 @@
 """Schema v1 models and session helpers for the AI Hacker system of record."""
 
 from aihacker_database import models
+from aihacker_database.asm_repositories import RecordConflict
 from aihacker_database.base import Base
 from aihacker_database.repositories import (
     AgentRunRecord,
@@ -24,6 +25,7 @@ __all__ = [
     "InvalidTransition",
     "ModelCallRecord",
     "ObjectRecord",
+    "RecordConflict",
     "RecordNotFound",
     "RouteRecord",
     "UnitOfWork",

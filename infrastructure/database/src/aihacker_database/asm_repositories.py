@@ -1,0 +1,391 @@
+"""Repositories for attack-surface mapping (ADR 015).
+
+Tool runs and observations are append-only facts; replaying the same record is
+a no-op and replaying a different one under the same id is an error. Assets and
+relationships hold current state, merged so that a late or uninformative report
+never erases something better known.
+
+A writer that upserts many assets or relationships in one transaction must do
+so in id order: every upsert locks its row, and a shared order avoids deadlocks.
+"""
+
+from __future__ import annotations
+
+import builtins
+from collections.abc import Iterable
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import ColumnElement, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from aihacker_database import models
+from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun
+from contracts.base import ContractModel
+from contracts.enums import (
+    AssetKind,
+    AssetState,
+    ErrorCode,
+    RelationshipBasis,
+    RelationshipType,
+    ScopeStatus,
+    ToolRunStatus,
+)
+
+_BASIS_STRENGTH = {
+    RelationshipBasis.HYPOTHESIS: 0,
+    RelationshipBasis.INFERRED: 1,
+    RelationshipBasis.DERIVED: 2,
+    RelationshipBasis.OBSERVED: 3,
+}
+
+
+def _columns(contract: ContractModel, *exclude: str) -> dict[str, Any]:
+    """Contract fields as column values, with enums reduced to plain strings."""
+
+    values = contract.model_dump(mode="python", exclude={"schema_version", *exclude})
+    return {
+        key: value.value if isinstance(value, StrEnum) else value for key, value in values.items()
+    }
+
+
+class RecordConflict(RuntimeError):
+    """Raised when an append-only id is reused for different content."""
+
+
+def _tool_run_contract(row: models.ToolRun) -> ToolRun:
+    return ToolRun(
+        tool_run_id=row.tool_run_id,
+        engagement_id=row.engagement_id,
+        assessment_id=row.assessment_id,
+        task_id=row.task_id,
+        policy_decision_id=row.policy_decision_id,
+        tool_id=row.tool_id,
+        tool_version=row.tool_version,
+        image_digest=row.image_digest,
+        options=dict(row.options),
+        status=ToolRunStatus(row.status),
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        exit_code=row.exit_code,
+        output_ref=row.output_ref,
+        output_sha256=row.output_sha256,
+        records_parsed=row.records_parsed,
+        records_rejected=row.records_rejected,
+        output_truncated=row.output_truncated,
+        error_code=ErrorCode(row.error_code) if row.error_code else None,
+        limitation=row.limitation,
+    )
+
+
+def _asset_contract(row: models.Asset) -> Asset:
+    return Asset(
+        asset_id=row.asset_id,
+        engagement_id=row.engagement_id,
+        kind=AssetKind(row.kind),
+        canonical_key=row.canonical_key,
+        state=AssetState(row.state),
+        scope_status=ScopeStatus(row.scope_status),
+        first_seen_at=row.first_seen_at,
+        last_seen_at=row.last_seen_at,
+    )
+
+
+def _observation_contract(row: models.AssetObservation) -> AssetObservation:
+    return AssetObservation(
+        observation_id=row.observation_id,
+        engagement_id=row.engagement_id,
+        asset_id=row.asset_id,
+        tool_run_id=row.tool_run_id,
+        source=row.source,
+        observed_at=row.observed_at,
+        raw_value=row.raw_value,
+        attributes=dict(row.attributes),
+        confidence=row.confidence,
+    )
+
+
+class ToolRunRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def record(self, run: ToolRun) -> ToolRun:
+        self._session.execute(
+            insert(models.ToolRun)
+            .values(**_columns(run))
+            .on_conflict_do_nothing(index_elements=[models.ToolRun.tool_run_id])
+        )
+        row = self._session.get_one(models.ToolRun, run.tool_run_id)
+        stored = _tool_run_contract(row)
+        if stored != run:
+            raise RecordConflict(f"tool run {run.tool_run_id!r} already has different content")
+        return stored
+
+    def get(self, engagement_id: str, tool_run_id: str) -> ToolRun | None:
+        row = self._session.get(models.ToolRun, tool_run_id)
+        if row is None or row.engagement_id != engagement_id:
+            return None
+        return _tool_run_contract(row)
+
+    def list(self, assessment_id: str) -> builtins.list[ToolRun]:
+        rows = self._session.scalars(
+            select(models.ToolRun)
+            .where(models.ToolRun.assessment_id == assessment_id)
+            .order_by(models.ToolRun.started_at, models.ToolRun.tool_run_id)
+        )
+        return [_tool_run_contract(row) for row in rows]
+
+
+class AssetRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(self, asset: Asset) -> Asset:
+        """Create the asset or merge a new sighting into it.
+
+        ``CANDIDATE`` and ``UNKNOWN`` mean "this report does not say", so they
+        never replace a known value. State and scope each remember when they were
+        last reported, and a report older than that does not replace them.
+        """
+
+        state_known = asset.state is not AssetState.CANDIDATE
+        scope_known = asset.scope_status is not ScopeStatus.UNKNOWN
+        inserted = self._session.scalar(
+            insert(models.Asset)
+            .values(
+                **_columns(asset),
+                state_observed_at=asset.last_seen_at if state_known else None,
+                scope_checked_at=asset.last_seen_at if scope_known else None,
+            )
+            .on_conflict_do_nothing(index_elements=[models.Asset.asset_id])
+            .returning(models.Asset.asset_id)
+        )
+        if inserted is not None:
+            return asset
+
+        row = self._session.scalars(
+            select(models.Asset)
+            .where(models.Asset.asset_id == asset.asset_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        row.first_seen_at = min(row.first_seen_at, asset.first_seen_at)
+        row.last_seen_at = max(row.last_seen_at, asset.last_seen_at)
+        if state_known and _not_older(asset.last_seen_at, row.state_observed_at):
+            row.state = asset.state.value
+            row.state_observed_at = asset.last_seen_at
+        if scope_known and _not_older(asset.last_seen_at, row.scope_checked_at):
+            row.scope_status = asset.scope_status.value
+            row.scope_checked_at = asset.last_seen_at
+        self._session.flush()
+        return _asset_contract(row)
+
+    def get(self, engagement_id: str, asset_id: str) -> Asset | None:
+        row = self._session.get(models.Asset, asset_id)
+        if row is None or row.engagement_id != engagement_id:
+            return None
+        return _asset_contract(row)
+
+    def list(
+        self,
+        engagement_id: str,
+        *,
+        kind: AssetKind | None = None,
+        scope_status: ScopeStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> builtins.list[Asset]:
+        rows = self._session.scalars(
+            select(models.Asset)
+            .where(*_asset_filters(engagement_id, kind, scope_status))
+            .order_by(models.Asset.kind, models.Asset.canonical_key, models.Asset.asset_id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [_asset_contract(row) for row in rows]
+
+    def count(
+        self,
+        engagement_id: str,
+        *,
+        kind: AssetKind | None = None,
+        scope_status: ScopeStatus | None = None,
+    ) -> int:
+        statement = (
+            select(func.count())
+            .select_from(models.Asset)
+            .where(*_asset_filters(engagement_id, kind, scope_status))
+        )
+        return int(self._session.scalar(statement) or 0)
+
+
+def _not_older(reported_at: datetime, known_at: datetime | None) -> bool:
+    return known_at is None or reported_at >= known_at
+
+
+def _asset_filters(
+    engagement_id: str, kind: AssetKind | None, scope_status: ScopeStatus | None
+) -> builtins.list[ColumnElement[bool]]:
+    filters = [models.Asset.engagement_id == engagement_id]
+    if kind is not None:
+        filters.append(models.Asset.kind == kind.value)
+    if scope_status is not None:
+        filters.append(models.Asset.scope_status == scope_status.value)
+    return filters
+
+
+class AssetObservationRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def record(self, observation: AssetObservation) -> AssetObservation:
+        """Append one observation. Its tool run must have stored, hashed output."""
+
+        run = self._session.get(models.ToolRun, observation.tool_run_id)
+        if run is not None and run.output_ref is None:
+            raise ValueError(
+                f"tool run {observation.tool_run_id!r} stored no output to observe from"
+            )
+        # A missing or foreign-engagement run is rejected by the foreign key.
+        self._session.execute(
+            insert(models.AssetObservation)
+            .values(**_columns(observation))
+            .on_conflict_do_nothing(index_elements=[models.AssetObservation.observation_id])
+        )
+        row = self._session.get_one(models.AssetObservation, observation.observation_id)
+        stored = _observation_contract(row)
+        if stored != observation:
+            raise RecordConflict(
+                f"observation {observation.observation_id!r} already has different content"
+            )
+        return stored
+
+    def list(
+        self, engagement_id: str, asset_id: str, *, limit: int = 100, offset: int = 0
+    ) -> builtins.list[AssetObservation]:
+        """Return one asset's history, newest first."""
+
+        rows = self._session.scalars(
+            select(models.AssetObservation)
+            .where(
+                models.AssetObservation.engagement_id == engagement_id,
+                models.AssetObservation.asset_id == asset_id,
+            )
+            .order_by(
+                models.AssetObservation.observed_at.desc(),
+                models.AssetObservation.observation_id,
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+        return [_observation_contract(row) for row in rows]
+
+
+class AssetRelationshipRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert(self, relationship: AssetRelationship) -> AssetRelationship:
+        """Create the relationship or merge a new report into it.
+
+        A stronger basis replaces a weaker one. A weaker report changes nothing,
+        so a guess can never refresh or relabel an observed fact.
+        """
+
+        relationship_id = relationship.relationship_id
+        inserted = self._session.scalar(
+            insert(models.AssetRelationship)
+            .values(**_columns(relationship, "observation_refs"))
+            .on_conflict_do_nothing(index_elements=[models.AssetRelationship.relationship_id])
+            .returning(models.AssetRelationship.relationship_id)
+        )
+        row = self._session.scalars(
+            select(models.AssetRelationship)
+            .where(models.AssetRelationship.relationship_id == relationship_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        if inserted is None:
+            new = _BASIS_STRENGTH[relationship.basis]
+            known = _BASIS_STRENGTH[RelationshipBasis(row.basis)]
+            if new < known:
+                return self._contracts([row])[0]
+            if new > known:
+                row.basis = relationship.basis.value
+                row.confidence = relationship.confidence
+                row.first_seen_at = relationship.first_seen_at
+                row.last_seen_at = relationship.last_seen_at
+            else:
+                if relationship.last_seen_at >= row.last_seen_at:
+                    row.confidence = relationship.confidence
+                row.first_seen_at = min(row.first_seen_at, relationship.first_seen_at)
+                row.last_seen_at = max(row.last_seen_at, relationship.last_seen_at)
+            self._session.flush()
+
+        if relationship.observation_refs:
+            self._session.execute(
+                insert(models.AssetRelationshipObservation)
+                .values(
+                    [
+                        {
+                            "relationship_id": relationship_id,
+                            "observation_id": reference,
+                            "engagement_id": relationship.engagement_id,
+                        }
+                        for reference in sorted(set(relationship.observation_refs))
+                    ]
+                )
+                .on_conflict_do_nothing()
+            )
+        return self._contracts([row])[0]
+
+    def list(
+        self,
+        engagement_id: str,
+        *,
+        asset_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> builtins.list[AssetRelationship]:
+        """Return relationships, optionally only those touching one asset."""
+
+        table = models.AssetRelationship
+        statement = select(table).where(table.engagement_id == engagement_id)
+        if asset_id is not None:
+            statement = statement.where(
+                (table.from_asset_id == asset_id) | (table.to_asset_id == asset_id)
+            )
+        rows = self._session.scalars(
+            statement.order_by(table.relationship_id).limit(limit).offset(offset)
+        ).all()
+        return self._contracts(rows)
+
+    def _contracts(
+        self, rows: Iterable[models.AssetRelationship]
+    ) -> builtins.list[AssetRelationship]:
+        rows = builtins.list(rows)
+        link = models.AssetRelationshipObservation
+        references: dict[str, builtins.list[str]] = {row.relationship_id: [] for row in rows}
+        for relationship_id, observation_id in self._session.execute(
+            select(link.relationship_id, link.observation_id)
+            .where(link.relationship_id.in_(references))
+            .order_by(link.observation_id)
+        ):
+            references[relationship_id].append(observation_id)
+        return [
+            AssetRelationship(
+                relationship_id=row.relationship_id,
+                engagement_id=row.engagement_id,
+                type=RelationshipType(row.type),
+                from_asset_id=row.from_asset_id,
+                to_asset_id=row.to_asset_id,
+                basis=RelationshipBasis(row.basis),
+                confidence=row.confidence,
+                observation_refs=references[row.relationship_id],
+                first_seen_at=row.first_seen_at,
+                last_seen_at=row.last_seen_at,
+            )
+            for row in rows
+        ]
