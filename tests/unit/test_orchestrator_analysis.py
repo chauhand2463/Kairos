@@ -224,6 +224,12 @@ def test_plain_json_artifact_is_not_treated_as_html() -> None:
     assert CHECK_SECURITY_HEADERS not in _checks(artifact)
 
 
+def test_non_2xx_pages_are_not_analyzed_as_application_content() -> None:
+    for status in (301, 404, 503):
+        artifact = _artifact(_url_body("<html><body>error</body></html>"), status=status)
+        assert _checks(artifact) == set()
+
+
 def test_artifact_accepts_plain_body_bytes_for_direct_parsing() -> None:
     issues = detect_passive_issues(
         sample_evidence(), json.dumps({"status": 200, "headers": {}, "body_b64": ""}).encode()

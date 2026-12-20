@@ -24,11 +24,17 @@ from contracts.api_models import (
     EventPage,
     EvidenceListResponse,
     EvidenceView,
+    FindingListResponse,
+    GenerateReportRequest,
+    HypothesisListResponse,
     InventorySnapshot,
     LifecycleRequest,
     OutboxMessage,
     ProbeActionRequest,
     ProbeResponse,
+    ReadinessReport,
+    ReportArtifactListResponse,
+    ReportContent,
     SystemHealth,
 )
 from contracts.assessment import (
@@ -46,6 +52,7 @@ from contracts.enums import (
     LoginType,
 )
 from contracts.policy import PolicyDecision
+from contracts.reporting import FindingReplay, ReportArtifact
 
 
 class KairosClientError(RuntimeError):
@@ -70,6 +77,8 @@ class KairosClient(Protocol):
 
     def health(self) -> SystemHealth: ...
 
+    def readiness(self) -> ReadinessReport: ...
+
     def list_assessments(self) -> AssessmentListResponse: ...
 
     def get_assessment(self, assessment_id: str) -> AssessmentDetail: ...
@@ -87,6 +96,20 @@ class KairosClient(Protocol):
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse: ...
 
     def list_evidence(self, assessment_id: str) -> EvidenceListResponse: ...
+
+    def list_findings(self, assessment_id: str) -> FindingListResponse: ...
+
+    def list_hypotheses(self, assessment_id: str) -> HypothesisListResponse: ...
+
+    def get_finding_replay(self, assessment_id: str, finding_id: str) -> FindingReplay: ...
+
+    def list_reports(self, assessment_id: str) -> ReportArtifactListResponse: ...
+
+    def generate_report(
+        self, assessment_id: str, request: GenerateReportRequest
+    ) -> ReportArtifact: ...
+
+    def get_report(self, assessment_id: str, report_id: str) -> ReportContent: ...
 
     def get_inventory(self, assessment_id: str) -> InventorySnapshot: ...
 
@@ -190,6 +213,20 @@ class HttpKairosClient:
         # /health is public, but sending the token is harmless and keeps one client.
         return self._validate(SystemHealth, self._get("/health"))
 
+    def readiness(self) -> ReadinessReport:
+        # /readyz returns 503 with a valid ReadinessReport payload when not ready.
+        try:
+            response = self._client.get("/readyz")
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from exc
+        if response.status_code not in (200, 503):
+            return self._validate(ReadinessReport, self._payload(response))
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise KairosClientError("Application API returned invalid JSON") from exc
+        return self._validate(ReadinessReport, payload)
+
     def list_assessments(self) -> AssessmentListResponse:
         return self._validate(AssessmentListResponse, self._get("/assessments"))
 
@@ -241,6 +278,41 @@ class HttpKairosClient:
             EvidenceListResponse, self._get(f"/assessments/{assessment_id}/evidence")
         )
 
+    def list_findings(self, assessment_id: str) -> FindingListResponse:
+        return self._validate(
+            FindingListResponse, self._get(f"/assessments/{assessment_id}/findings")
+        )
+
+    def list_hypotheses(self, assessment_id: str) -> HypothesisListResponse:
+        return self._validate(
+            HypothesisListResponse, self._get(f"/assessments/{assessment_id}/hypotheses")
+        )
+
+    def get_finding_replay(self, assessment_id: str, finding_id: str) -> FindingReplay:
+        return self._validate(
+            FindingReplay,
+            self._get(f"/assessments/{assessment_id}/findings/{finding_id}/replay"),
+        )
+
+    def list_reports(self, assessment_id: str) -> ReportArtifactListResponse:
+        return self._validate(
+            ReportArtifactListResponse, self._get(f"/assessments/{assessment_id}/reports")
+        )
+
+    def generate_report(
+        self, assessment_id: str, request: GenerateReportRequest
+    ) -> ReportArtifact:
+        return self._validate(
+            ReportArtifact,
+            self._post(f"/assessments/{assessment_id}/reports", request.model_dump(mode="json")),
+        )
+
+    def get_report(self, assessment_id: str, report_id: str) -> ReportContent:
+        return self._validate(
+            ReportContent,
+            self._get(f"/assessments/{assessment_id}/reports/{report_id}"),
+        )
+
     def get_inventory(self, assessment_id: str) -> InventorySnapshot:
         return self._validate(
             InventorySnapshot, self._get(f"/assessments/{assessment_id}/inventory")
@@ -290,6 +362,7 @@ class FakeKairosClient:
         self._seq: dict[str, int] = {}
         self._audit_events: list[dict[str, Any]] = []
         self._inventory: dict[str, InventorySnapshot] = {}
+        self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
         self._next = 0
 
     @classmethod
@@ -446,6 +519,18 @@ class FakeKairosClient:
             active_assessments=len(self._details),
         )
 
+    def readiness(self) -> ReadinessReport:
+        return ReadinessReport(
+            status="ready",
+            ready=True,
+            checks={
+                "database": True,
+                "audit_chain": True,
+                "object_store": True,
+                "egress_proxy": True,
+            },
+        )
+
     def list_assessments(self) -> AssessmentListResponse:
         from contracts.api_models import AssessmentSummary
 
@@ -529,7 +614,91 @@ class FakeKairosClient:
         return ProbeResponse(intent=intent, decision=decision)
 
     def list_evidence(self, assessment_id: str) -> EvidenceListResponse:
-        return EvidenceListResponse(items=[], total=0)
+        self._require(assessment_id)
+        detail = self._details[assessment_id]
+        return EvidenceListResponse(items=list(detail.evidence), total=len(detail.evidence))
+
+    def list_findings(self, assessment_id: str) -> FindingListResponse:
+        self._require(assessment_id)
+        return FindingListResponse(items=[], total=0)
+
+    def list_hypotheses(self, assessment_id: str) -> HypothesisListResponse:
+        self._require(assessment_id)
+        return HypothesisListResponse(items=[], total=0)
+
+    def get_finding_replay(self, assessment_id: str, finding_id: str) -> FindingReplay:
+        self._require(assessment_id)
+        raise KairosClientError(f"finding {finding_id!r} does not exist in the fake client")
+
+    def list_reports(self, assessment_id: str) -> ReportArtifactListResponse:
+        self._require(assessment_id)
+        items = [artifact for artifact, _ in self._reports.get(assessment_id, [])]
+        return ReportArtifactListResponse(items=items, total=len(items))
+
+    def generate_report(
+        self, assessment_id: str, request: GenerateReportRequest
+    ) -> ReportArtifact:
+        import hashlib
+
+        detail = self._require(assessment_id)
+        existing = self._reports.setdefault(assessment_id, [])
+        version = len(existing) + 1
+        report_id = f"rpt_fake{self._next:04d}_{version}"
+        body = json.dumps(
+            {
+                "report_id": report_id,
+                "assessment_id": assessment_id,
+                "state": detail.assessment.state.value,
+                "complete": False,
+                "limitations": [
+                    {
+                        "code": "FAKE_CLIENT",
+                        "message": "Generated by FakeKairosClient for offline verification.",
+                    }
+                ],
+                "format": request.format.value,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        artifact = ReportArtifact(
+            report_id=report_id,
+            assessment_id=assessment_id,
+            format=request.format,
+            object_ref=f"object://reports/{assessment_id}/{report_id}",
+            sha256=digest,
+            version=version,
+            created_at=datetime.now(UTC),
+        )
+        content_type_map = {
+            "JSON": "application/json",
+            "SARIF": "application/sarif+json",
+            "MARKDOWN": "text/markdown",
+            "HTML": "text/html",
+            "PDF": "application/pdf",
+        }
+        content = ReportContent(
+            artifact=artifact,
+            content_type=content_type_map.get(request.format.value, "application/octet-stream"),
+            content=body,
+            content_encoding="utf-8",
+            integrity_verified=True,
+        )
+        existing.append((artifact, content))
+        self._emit(
+            assessment_id,
+            "REPORT_GENERATED",
+            {"report_id": report_id, "format": request.format.value, "version": version},
+        )
+        return artifact
+
+    def get_report(self, assessment_id: str, report_id: str) -> ReportContent:
+        self._require(assessment_id)
+        for artifact, content in self._reports.get(assessment_id, []):
+            if artifact.report_id == report_id:
+                return content
+        raise KairosClientError(f"report {report_id!r} does not exist in the fake client")
 
     def get_inventory(self, assessment_id: str) -> InventorySnapshot:
         self._require(assessment_id)

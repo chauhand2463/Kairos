@@ -146,6 +146,22 @@ def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
     assert response_envelope["body_b64"] == base64.b64encode(b'{"ok":true}').decode("ascii")
 
 
+def test_default_https_port_is_omitted_from_host_header() -> None:
+    origin = "https://shop.example.test:443"
+    store = InMemoryWorkflowStore(rules=_rules(origin=origin))
+    transport = RecordingTransport(
+        status_code=301,
+        content=b"<html></html>",
+        headers={"content-type": "text/html", "location": "https://www.example.test/"},
+    )
+    response = _proxy(store, transport).forward(_forward(transport, origin=origin))
+
+    assert response.decision.decision is Decision.ALLOW
+    sent = transport.requests[0]
+    assert str(sent.url) == "https://shop.example.test/api/ping"
+    assert sent.headers["host"] == "shop.example.test"
+
+
 def test_denials_happen_before_dns_or_any_connection() -> None:
     def forbidden_resolver(host: str, port: int) -> list[str]:
         raise AssertionError("scope denial must happen before DNS resolution")

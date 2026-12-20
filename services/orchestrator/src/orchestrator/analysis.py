@@ -338,7 +338,11 @@ def _passive_body_checks(
 def detect_passive_issues(evidence: Evidence, artifact_bytes: bytes) -> tuple[SecurityIssue, ...]:
     """Return deterministic passive observations for one verified response."""
 
-    _, headers, body = decode_http_artifact(artifact_bytes)
+    status, headers, body = decode_http_artifact(artifact_bytes)
+    if status is None or not 200 <= status < 300:
+        # Redirect and error pages are not application content; analyzing them
+        # fabricates findings (e.g. a 503 from an edge proxy).
+        return ()
     issues = [
         *_passive_security_headers(evidence, headers, body),
         *_passive_cookie_flags(evidence, headers),

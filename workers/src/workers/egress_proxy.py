@@ -68,8 +68,11 @@ def _header_map(headers: httpx.Headers) -> dict[str, str]:
     return {key: ", ".join(values) for key, values in grouped.items()}
 
 
-def _host_header(host: str, port: int) -> str:
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+def _host_header(host: str, port: int, scheme: str) -> str:
+    # Default ports are omitted: some edges (e.g. Flipkart) reject Host: host:443.
+    authority = f"[{host}]" if ":" in host else host
+    default_port = 443 if scheme.lower() == "https" else 80
+    return authority if port == default_port else f"{authority}:{port}"
 
 
 def _pinned_netloc(ip: str, port: int, scheme: str) -> str:
@@ -214,7 +217,7 @@ class EgressProxy:
 
         request_url = self._request_url(intent, permitted[0], host, port)
         request_headers = dict(request.headers)
-        request_headers["host"] = _host_header(host, port)
+        request_headers["host"] = _host_header(host, port, parts.scheme)
         body = b""
         if request.body_b64 is not None:
             body = base64.b64decode(request.body_b64, validate=True)
@@ -270,7 +273,7 @@ class EgressProxy:
         if parts.scheme == "http":
             netloc = _pinned_netloc(ip, port, parts.scheme)
         else:
-            netloc = _host_header(host, port)
+            netloc = _host_header(host, port, parts.scheme)
         return f"{parts.scheme}://{netloc}{intent.target.path}"
 
     @staticmethod
