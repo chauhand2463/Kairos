@@ -7,7 +7,10 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
+from aihacker_database.repositories import AuthProfileRepository
+from contracts.assessment import AuthProfile, LoginType
 from tests.integration.migration_helpers import run_migrations
 
 pytestmark = pytest.mark.integration
@@ -281,3 +284,81 @@ def test_objects_are_unique_per_owner(migrated_engine: Engine) -> None:
         connection.execute(insert, {"object_id": "obj_1"})
     with pytest.raises(DBAPIError), migrated_engine.begin() as connection:
         connection.execute(insert, {"object_id": "obj_2"})
+
+
+def _seed_assessment(migrated_engine: Engine, assessment_id: str) -> None:
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO assessments (assessment_id, name, state, engagement_id) "
+                "VALUES (:assessment_id, 'regress', 'AUTHORIZED', 'eng_regress')"
+            ),
+            {"assessment_id": assessment_id},
+        )
+
+
+def test_auth_profile_get_uses_mapped_primary_key_order(migrated_engine: Engine) -> None:
+    """Regression test for AuthProfileRepository.get() composite-key ordering.
+
+    models.AuthProfile declares profile_id first and assessment_id second in its
+    composite primary key, so Session.get() must be called with
+    (profile_id, assessment_id). The ids are deliberately distinct so a reversed
+    lookup cannot accidentally return the right row.
+    """
+    assessment_id = "asmt_regress_42"
+    other_assessment_id = "asmt_regress_99"
+    profile_id = "prof_user_a"  # deliberately distinct from assessment_id
+
+    _seed_assessment(migrated_engine, assessment_id)
+    _seed_assessment(migrated_engine, other_assessment_id)
+
+    session = Session(migrated_engine)
+    try:
+        repo = AuthProfileRepository(session)
+
+        profile = AuthProfile(
+            profile_id=profile_id,
+            assessment_id=assessment_id,
+            name="Alice",
+            role="user",
+            login_type=LoginType.NONE,
+        )
+        created = repo.create(profile)
+        assert created.profile_id == profile_id
+        assert created.assessment_id == assessment_id
+
+        # Retrieve via the public method with distinct ids.
+        fetched = repo.get(assessment_id, profile_id)
+        assert fetched is not None
+        assert fetched.profile_id == profile_id
+        assert fetched.assessment_id == assessment_id
+        assert fetched.name == "Alice"
+
+        # A nonexistent profile returns None.
+        assert repo.get(assessment_id, "prof_does_not_exist") is None
+
+        # Same profile label under a different assessment must not shadow this one.
+        other_profile = AuthProfile(
+            profile_id=profile_id,
+            assessment_id=other_assessment_id,
+            name="Bob",
+            role="user",
+            login_type=LoginType.NONE,
+        )
+        repo.create(other_profile)
+        fetched_again = repo.get(assessment_id, profile_id)
+        assert fetched_again is not None
+        assert fetched_again.name == "Alice"
+        assert fetched_again.assessment_id == assessment_id
+    finally:
+        session.close()
+
+
+def test_auth_profile_get_returns_none_for_missing_assessment(migrated_engine: Engine) -> None:
+    """get() returns None when the parent assessment (and profile) does not exist."""
+    session = Session(migrated_engine)
+    try:
+        repo = AuthProfileRepository(session)
+        assert repo.get("asmt_absent", "prof_absent") is None
+    finally:
+        session.close()

@@ -491,7 +491,10 @@ class AuthProfileRepository:
         return _profile_contract(row)
 
     def get(self, assessment_id: str, profile_id: str) -> AuthProfile | None:
-        row = self._session.get(models.AuthProfile, (assessment_id, profile_id))
+        # Session.get() expects composite primary-key values in the mapped
+        # primary-key order. models.AuthProfile declares profile_id first and
+        # assessment_id second, so the tuple must be (profile_id, assessment_id).
+        row = self._session.get(models.AuthProfile, (profile_id, assessment_id))
         return None if row is None else _profile_contract(row)
 
     def list(self, assessment_id: str) -> builtins.list[AuthProfile]:
