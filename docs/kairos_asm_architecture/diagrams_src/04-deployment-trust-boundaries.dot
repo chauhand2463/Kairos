@@ -1,0 +1,47 @@
+digraph "Kairos ASM — deployment and trust boundaries" {
+	bgcolor=white fontcolor="#14263D" fontname="Inter,Arial" fontsize=20 label="Kairos ASM — deployment and trust boundaries" labelloc=t nodesep=0.32 pad=0.25 rankdir=LR ranksep=0.52 splines=polyline
+	node [color="#A8B4C2" fontcolor="#14263D" fontname="Inter,Arial" fontsize=10 margin="0.14,0.09" penwidth=1.1 shape=box style="rounded,filled"]
+	edge [arrowsize=0.7 color="#8090A0" fontcolor="#526171" fontname="Inter,Arial" fontsize=8 penwidth=1.1]
+	subgraph cluster_user {
+		color="#2F6B9A" fillcolor="#F7FAFE" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="USER TRUST ZONE" margin=12 style="rounded,filled"
+		browser [label="Browser / CLI" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	}
+	subgraph cluster_app {
+		color="#24796B" fillcolor="#F7FCFA" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="KAIROS CONTROL ZONE" margin=12 style="rounded,filled"
+		api [label="Axum API" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		policy [label="Scope policy service" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+		orchestrator [label="Rust orchestrator" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		agent [label="AI agent
+read graph / propose tasks only" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+		api -> policy
+		policy -> orchestrator
+		agent -> api [label="proposal / query"]
+	}
+	subgraph cluster_data {
+		color="#526171" fillcolor="#FAFBFC" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="DATA TRUST ZONE" margin=12 style="rounded,filled"
+		postgres [label=PostgreSQL color="#A8B4C2" fillcolor="#EEF1F5" shape=box]
+		neo [label=Neo4j color="#A8B4C2" fillcolor="#EEF1F5" shape=box]
+		storage [label="Evidence object store" color="#A8B4C2" fillcolor="#EEF1F5" shape=box]
+	}
+	subgraph cluster_exec {
+		color="#7450A5" fillcolor="#FBF9FE" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="ISOLATED EXECUTION ZONE" margin=12 style="rounded,filled"
+		queue [label="Durable jobs" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+		worker [label="Ephemeral non-root worker" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+		proxy [label="Mandatory egress proxy
+allowlist + DNS pin + redirect checks" color="#A83A3A" fillcolor="#FBE2E2" shape=box]
+		queue -> worker
+		worker -> proxy
+	}
+	subgraph cluster_target {
+		color="#9A6500" fillcolor="#FFFCF5" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="EXTERNAL TARGET ZONE" margin=12 style="rounded,filled"
+		target [label="Authorized target assets
+only explicitly in-scope destinations" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	}
+	browser -> api
+	orchestrator -> queue
+	orchestrator -> postgres
+	worker -> storage [label="artifact upload only" style=dashed]
+	proxy -> target [label="policy-checked egress"]
+	neo -> agent [label="read-only graph context" constraint=false style=dashed]
+	postgres -> neo [label="outbox projector" style=dashed]
+}

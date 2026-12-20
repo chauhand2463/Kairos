@@ -1,0 +1,57 @@
+digraph "Kairos ASM — discovery pipeline" {
+	bgcolor=white fontcolor="#14263D" fontname="Inter,Arial" fontsize=20 label="Kairos ASM — discovery pipeline" labelloc=t nodesep=0.32 pad=0.25 rankdir=LR ranksep=0.52 splines=polyline
+	node [color="#A8B4C2" fontcolor="#14263D" fontname="Inter,Arial" fontsize=10 margin="0.14,0.09" penwidth=1.1 shape=box style="rounded,filled"]
+	edge [arrowsize=0.7 color="#8090A0" fontcolor="#526171" fontname="Inter,Arial" fontsize=8 penwidth=1.1]
+	input [label="Engagement input
+root domain / approved hosts / CIDRs" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	validate [label="Validate authorization + scope
+normalize targets • exclusions" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	seed [label="Seed inventory
+known assets + prior observations" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	subgraph cluster_parallel {
+		color="#24796B" fillcolor="#F7FCFA" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="FAN-OUT: independent discovery tasks" margin=12 penwidth=1.2 style="rounded,filled"
+		ct [label="Certificate transparency" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		osint [label="Passive DNS / approved OSINT" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		sub [label="Passive subdomain tools" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		dns [label="DNS validation + wildcard checks" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		http [label="HTTP / TLS probe" color="#A8B4C2" fillcolor="#DDF3EE" shape=box]
+		ports [label="Approved port discovery" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	}
+	input -> validate
+	validate -> seed
+	seed -> ct
+	seed -> osint
+	seed -> sub
+	ct -> dns
+	osint -> dns
+	sub -> dns
+	dns -> http
+	dns -> ports
+	subgraph cluster_web {
+		color="#2F6B9A" fillcolor="#F7FAFE" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="FAN-OUT: application mapping after HTTP discovery" margin=12 penwidth=1.2 style="rounded,filled"
+		crawl [label="Crawler + archived URLs" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+		js [label="JavaScript route extraction" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+		api [label="API schema / GraphQL discovery" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+		tech [label="Technology fingerprinting" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	}
+	http -> crawl
+	crawl -> js
+	crawl -> api
+	http -> tech
+	normalize [label="Normalize + deduplicate
+retain raw + canonical values" color="#A8B4C2" fillcolor="#E3F2DC" shape=box]
+	correlate [label="Correlate entities + provenance
+confidence + ownership hints" color="#A8B4C2" fillcolor="#E3F2DC" shape=box]
+	"graph" [label="Persist observations + graph projection" color="#A8B4C2" fillcolor="#E3F2DC" shape=box]
+	quality [label="Quality gates
+coverage • contradictions • errors" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	report [label="Inventory + diff + coverage report" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+	ports -> normalize
+	js -> normalize
+	api -> normalize
+	tech -> normalize
+	normalize -> correlate
+	correlate -> "graph"
+	"graph" -> quality
+	quality -> report
+}

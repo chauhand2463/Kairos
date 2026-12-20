@@ -1,0 +1,62 @@
+digraph "Kairos ASM Reference Architecture" {
+	bgcolor=white fontcolor="#14263D" fontname="Inter,Arial" fontsize=20 label="Kairos ASM — reference architecture" labelloc=t nodesep=0.35 pad=0.3 rankdir=LR ranksep=0.58 splines=polyline
+	node [color="#A8B4C2" fontcolor="#14263D" fontname="Inter,Arial" fontsize=10 margin="0.15,0.10" penwidth=1.1 shape=box style="rounded,filled"]
+	edge [arrowsize=0.7 color="#8090A0" fontcolor="#526171" fontname="Inter,Arial" fontsize=8 penwidth=1.1]
+	subgraph cluster_control {
+		color="#2F6B9A" fillcolor="#F7FAFE" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="CONTROL PLANE" margin=12 style="rounded,filled"
+		ui [label="Researcher UI / CLI / API" fillcolor="#DCEBFA"]
+		project [label="Project + engagement
+configuration" fillcolor="#DCEBFA"]
+		scope [label="Scope & policy engine
+allowlist • exclusions • budgets" fillcolor="#FFF0D4"]
+		orch [label="Rust/Tokio orchestrator
+DAG • retries • cancellation" fillcolor="#DCEBFA"]
+		ui -> project
+		project -> scope
+		scope -> orch
+	}
+	subgraph cluster_exec {
+		color="#7450A5" fillcolor="#FBF9FE" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="ISOLATED EXECUTION PLANE" margin=12 style="rounded,filled"
+		queue [label="Durable task queue
+job state + lease" fillcolor="#EEE5FA"]
+		workers [label="Ephemeral non-root workers
+passive • DNS/HTTP • network • web/API" fillcolor="#EEE5FA"]
+		egress [label="Mandatory egress proxy
+re-check scope at connect time" color="#A83A3A" fillcolor="#FBE2E2"]
+		adapters [label="Pinned tool adapters
+structured output + provenance" fillcolor="#EEE5FA"]
+		queue -> workers
+		workers -> egress
+		egress -> adapters
+	}
+	subgraph cluster_data {
+		color="#526171" fillcolor="#FAFBFC" fontcolor="#14263D" fontname="Inter,Arial" fontsize=11 label="DATA + INTELLIGENCE PLANE" margin=12 style="rounded,filled"
+		normalize [label="Canonicalization + dedup
+raw value retained" fillcolor="#E3F2DC"]
+		pg [label="PostgreSQL
+canonical projects, scans, observations" fillcolor="#EEF1F5"]
+		projector [label="Outbox / graph projector" fillcolor="#E3F2DC"]
+		neo [label="Neo4j
+asset relationship graph" fillcolor="#EEF1F5"]
+		evidence [label="Evidence object store
+raw output • hashes • redaction" fillcolor="#EEF1F5"]
+		change [label="Change + coverage + priority
+read models" fillcolor="#E3F2DC"]
+		normalize -> pg
+		pg -> projector [style=dashed]
+		projector -> neo
+		neo -> change
+		normalize -> evidence
+	}
+	agent [label="ASM Intelligence Agent
+read graph • propose typed tasks" color="#7450A5" fillcolor="#EEE5FA"]
+	api [label="Dashboard / API read models
+assets • graph • timeline • evidence" fillcolor="#DCEBFA"]
+	orch -> queue [label="approved task plan"]
+	adapters -> normalize [label="normalized observations"]
+	change -> api
+	neo -> agent [label="read-only graph context" constraint=false style=dashed]
+	agent -> scope [label="typed task proposal only" constraint=false style=dashed]
+	evidence -> api [label="authorized evidence access" constraint=false style=dashed]
+	api -> ui [label="live status / results" constraint=false style=dashed]
+}

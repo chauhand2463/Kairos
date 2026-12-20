@@ -1,0 +1,30 @@
+digraph "Kairos ASM — AI-assisted decision loop" {
+	bgcolor=white fontcolor="#14263D" fontname="Inter,Arial" fontsize=20 label="Kairos ASM — AI-assisted decision loop" labelloc=t nodesep=0.32 pad=0.25 rankdir=TB ranksep=0.52 splines=polyline
+	node [color="#A8B4C2" fontcolor="#14263D" fontname="Inter,Arial" fontsize=10 margin="0.14,0.09" penwidth=1.1 shape=box style="rounded,filled"]
+	edge [arrowsize=0.7 color="#8090A0" fontcolor="#526171" fontname="Inter,Arial" fontsize=8 penwidth=1.1]
+	"graph" [label="Evidence-backed attack surface graph" color="#A8B4C2" fillcolor="#E3F2DC" shape=box]
+	asm [label="ASM Intelligence Agent
+read-only asset context" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+	hyp [label="Prioritized knowledge gaps + test hypotheses" color="#A8B4C2" fillcolor="#EEE5FA" shape=box]
+	review [label="Policy engine
+validate scope • action class • budget" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	human [label="Human approval
+required by action policy" color="#9A6500" fillcolor="#FFF0D4" shape=box]
+	scheduler [label="Scheduler creates a typed task
+no model-generated shell command" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	worker [label="Isolated worker + tool adapter" color="#A8B4C2" fillcolor="#DCEBFA" shape=box]
+	egress [label="Egress enforcement at connect time" color="#A83A3A" fillcolor="#FBE2E2" shape=box]
+	evidence [label="Normalized observation + evidence" color="#A8B4C2" fillcolor="#EEF1F5" shape=box]
+	update [label="Graph / timeline update" color="#A8B4C2" fillcolor="#E3F2DC" shape=box]
+	"graph" -> asm [label="query context"]
+	asm -> hyp [label="reason over facts / unknowns"]
+	hyp -> review [label="typed task proposal"]
+	review -> human [label="only when required"]
+	review -> scheduler [label="low-risk allowed task"]
+	human -> scheduler [label="approved task"]
+	scheduler -> worker
+	worker -> egress
+	egress -> evidence
+	evidence -> update
+	update -> "graph" [label="new observation"]
+}
