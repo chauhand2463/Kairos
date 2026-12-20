@@ -15,6 +15,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -33,6 +34,8 @@ from aihacker_database.base import Base
 
 class Assessment(Base):
     __tablename__ = "assessments"
+    # Lets child rows prove that their engagement is this assessment's.
+    __table_args__ = (UniqueConstraint("assessment_id", "engagement_id"),)
 
     assessment_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -145,19 +148,162 @@ class AuthSession(Base):
 
 
 class Asset(Base):
-    __tablename__ = "assets"
-    __table_args__ = (UniqueConstraint("assessment_id", "kind", "value"),)
+    """Engagement-scoped identity; its history lives in ``asset_observations``."""
 
+    __tablename__ = "assets"
+    __table_args__ = (
+        # Target of the composite foreign keys that keep engagements apart.
+        UniqueConstraint("engagement_id", "asset_id"),
+        CheckConstraint("last_seen_at >= first_seen_at", name="seen_order"),
+    )
+
+    # Derived from engagement, kind and canonical key, so it is also the
+    # uniqueness guarantee for that triple.
     asset_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    assessment_id: Mapped[str] = mapped_column(
-        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
     kind: Mapped[str] = mapped_column(String(50), nullable=False)
-    value: Mapped[str] = mapped_column(String(2000), nullable=False)
-    first_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+    canonical_key: Mapped[str] = mapped_column(String(2000), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    scope_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # When state and scope were last actually reported; NULL means never.
+    state_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scope_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ToolRun(Base):
+    """Terminal record of one tool run; append-only via the migration trigger."""
+
+    __tablename__ = "tool_runs"
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "tool_run_id"),
+        ForeignKeyConstraint(
+            ["assessment_id", "engagement_id"],
+            ["assessments.assessment_id", "assessments.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("finished_at >= started_at", name="time_order"),
+        CheckConstraint("(output_ref IS NULL) = (output_sha256 IS NULL)", name="output_is_hashed"),
+        CheckConstraint(
+            "status <> 'SUCCEEDED' OR (exit_code IS NOT NULL AND exit_code = 0 "
+            "AND output_ref IS NOT NULL AND NOT output_truncated AND records_rejected = 0)",
+            name="success_is_complete",
+        ),
+        CheckConstraint(
+            "status = 'SUCCEEDED' OR limitation IS NOT NULL", name="incomplete_is_explained"
+        ),
     )
-    evidence_ref: Mapped[str | None] = mapped_column(String(128))
+
+    tool_run_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    assessment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # Policy decisions live in the audit chain, not in a table of their own.
+    policy_decision_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    tool_id: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_version: Mapped[str] = mapped_column(Text, nullable=False)
+    image_digest: Mapped[str] = mapped_column(String(71), nullable=False)
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Windows-style exit codes exceed a signed 32-bit integer.
+    exit_code: Mapped[int | None] = mapped_column(BigInteger)
+    output_ref: Mapped[str | None] = mapped_column(Text)
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    records_parsed: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    records_rejected: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    output_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    limitation: Mapped[str | None] = mapped_column(String(1000))
+
+
+class AssetObservation(Base):
+    """One report about one asset; append-only via the migration trigger."""
+
+    __tablename__ = "asset_observations"
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "observation_id"),
+        ForeignKeyConstraint(
+            ["asset_id", "engagement_id"],
+            ["assets.asset_id", "assets.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tool_run_id", "engagement_id"],
+            ["tool_runs.tool_run_id", "tool_runs.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("confidence BETWEEN 0 AND 1", name="confidence_range"),
+        Index("ix_asset_observations_history", "asset_id", "observed_at"),
+    )
+
+    observation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    asset_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    tool_run_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    raw_value: Mapped[str] = mapped_column(String(2000), nullable=False)
+    attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    confidence: Mapped[float] = mapped_column(Double, nullable=False)
+
+
+class AssetRelationship(Base):
+    __tablename__ = "asset_relationships"
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "relationship_id"),
+        ForeignKeyConstraint(
+            ["from_asset_id", "engagement_id"],
+            ["assets.asset_id", "assets.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["to_asset_id", "engagement_id"],
+            ["assets.asset_id", "assets.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("from_asset_id <> to_asset_id", name="distinct_assets"),
+        CheckConstraint("confidence BETWEEN 0 AND 1", name="confidence_range"),
+        CheckConstraint("last_seen_at >= first_seen_at", name="seen_order"),
+    )
+
+    relationship_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_asset_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    to_asset_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    basis: Mapped[str] = mapped_column(String(32), nullable=False)
+    confidence: Mapped[float] = mapped_column(Double, nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AssetRelationshipObservation(Base):
+    """Which observations support a relationship; append-only via trigger."""
+
+    __tablename__ = "asset_relationship_observations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["relationship_id", "engagement_id"],
+            ["asset_relationships.relationship_id", "asset_relationships.engagement_id"],
+            name="fk_asset_relationship_observations_relationship",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["observation_id", "engagement_id"],
+            ["asset_observations.observation_id", "asset_observations.engagement_id"],
+            name="fk_asset_relationship_observations_observation",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    relationship_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    observation_id: Mapped[str] = mapped_column(String(128), primary_key=True, index=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
 
 
 class Route(Base):
