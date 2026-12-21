@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
 from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
@@ -19,7 +22,7 @@ from tui.theme import (
     state_text,
 )
 
-from contracts.api_models import AuditVerificationResult
+from contracts.api_models import AuditVerificationResult, OutboxMessage
 
 
 @pytest.mark.asyncio
@@ -88,6 +91,31 @@ async def test_splash_animates_and_skips_cleanly() -> None:
         await pilot.pause(0.3)
         assert not isinstance(app.screen, KairosSplash)
         assert app.query_one("#tabs", TabbedContent).active == "assessments"
+
+
+@pytest.mark.asyncio
+async def test_events_live_stream_appends_event_directly_on_tui_loop() -> None:
+    class StreamingFakeKairosClient(FakeKairosClient):
+        async def stream_events(
+            self, assessment_id: str, *, since_seq: int = 0
+        ) -> AsyncIterator[OutboxMessage]:
+            yield OutboxMessage(
+                event_id="evt_live_test",
+                assessment_id=assessment_id,
+                seq=100,
+                event_type="LIVE_STREAM_TEST",
+                payload={"source": "stream"},
+                created_at=datetime.now(UTC),
+            )
+
+    client = StreamingFakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.1)
+        assert "evt_live_test" in app._events_by_id
+        table = app.query_one("#events-table", DataTable)
+        assert "evt_live_test" in table.rows
+        assert table.row_count == len(app._events_order)
 
 
 @pytest.mark.asyncio
