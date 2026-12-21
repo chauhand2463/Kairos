@@ -248,6 +248,43 @@ class ToolGrant(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ToolJob(Base):
+    """One requested tool run. Its terminal record is the ``ToolRun`` of the same id."""
+
+    __tablename__ = "tool_jobs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["assessment_id", "engagement_id"],
+            ["assessments.assessment_id", "assessments.engagement_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("status IN ('QUEUED', 'CLAIMED', 'FINISHED')", name="known_status"),
+        CheckConstraint(
+            "status <> 'CLAIMED' OR (grant_id IS NOT NULL AND claimed_at IS NOT NULL "
+            "AND deadline_at IS NOT NULL AND policy_decision_id IS NOT NULL)",
+            name="claim_is_granted",
+        ),
+        Index("ix_tool_jobs_queue", "status", "created_at"),
+    )
+
+    tool_run_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    assessment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # The ``ToolJob`` contract, exactly as the runner receives it.
+    job: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    grant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tool_grants.grant_id", ondelete="CASCADE"), unique=True
+    )
+    policy_decision_id: Mapped[str | None] = mapped_column(String(128))
+
+
 class AssetObservation(Base):
     """One report about one asset; append-only via the migration trigger."""
 

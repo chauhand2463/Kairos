@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from api.services.assessment_service import AssessmentService
     from api.services.gateway_service import GatewayService
     from api.services.report_service import ReportService
+    from api.services.tool_run_service import ToolRunService
 
 
 def get_settings(connection: HTTPConnection) -> Settings:
@@ -55,6 +56,10 @@ def get_gateway_service(connection: HTTPConnection) -> GatewayService:
     return cast("GatewayService", connection.app.state.gateway_service)
 
 
+def get_tool_run_service(connection: HTTPConnection) -> ToolRunService:
+    return cast("ToolRunService", connection.app.state.tool_run_service)
+
+
 def build_runtime(settings: Settings) -> dict[str, object]:
     """Create shared runtime resources once, when the app starts."""
 
@@ -62,6 +67,7 @@ def build_runtime(settings: Settings) -> dict[str, object]:
     from api.services.assessment_service import AssessmentService
     from api.services.gateway_service import GatewayService
     from api.services.report_service import ReportService
+    from api.services.tool_run_service import ToolRunService
     from contracts.interfaces import WorkflowEngine
 
     engine = make_engine(settings.database_url)
@@ -88,6 +94,7 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         workflow_engine=workflow_engine,
     )
     report_service = ReportService(uow_factory, object_store)
+    gateway_service = GatewayService(uow_factory)
     return {
         "engine": engine,
         "uow_factory": uow_factory,
@@ -97,5 +104,6 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         "workflow_engine": workflow_engine,
         "assessment_service": service,
         "report_service": report_service,
-        "gateway_service": GatewayService(uow_factory),
+        "gateway_service": gateway_service,
+        "tool_run_service": ToolRunService(uow_factory, gateway_service, object_store),
     }

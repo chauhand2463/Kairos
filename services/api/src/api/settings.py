@@ -7,6 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def _secret(name: str) -> str | None:
+    """Read a credential from ``name`` or from the file named by ``name_FILE``."""
+
+    value = os.environ.get(name)
+    path = os.environ.get(f"{name}_FILE")
+    if not value and path:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    return value or None
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Runtime configuration. Secret values are never represented in repr."""
@@ -37,6 +47,7 @@ class Settings:
     temporal_poll_seconds: float = 1.0
     temporal_timeout_seconds: float = 5.0
     gateway_token: str | None = None
+    runner_token: str | None = None
 
     def __post_init__(self) -> None:
         if self.workflow_engine not in {"local-durable-runner", "temporal"}:
@@ -57,10 +68,6 @@ class Settings:
             for origin in os.environ.get("KAIROS_CORS_ORIGINS", "").split(",")
             if origin.strip()
         )
-        gateway_token = os.environ.get("KAIROS_GATEWAY_TOKEN")
-        gateway_token_file = os.environ.get("KAIROS_GATEWAY_TOKEN_FILE")
-        if not gateway_token and gateway_token_file:
-            gateway_token = Path(gateway_token_file).read_text(encoding="utf-8").strip()
         return cls(
             database_url=os.environ.get(
                 "AIHACKER_DATABASE_URL",
@@ -87,7 +94,8 @@ class Settings:
             temporal_namespace=os.environ.get("KAIROS_TEMPORAL_NAMESPACE", "default"),
             temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),
             temporal_poll_seconds=float(os.environ.get("KAIROS_TEMPORAL_POLL_SECONDS", "1")),
-            gateway_token=gateway_token or None,
+            gateway_token=_secret("KAIROS_GATEWAY_TOKEN"),
+            runner_token=_secret("KAIROS_RUNNER_TOKEN"),
             temporal_timeout_seconds=float(os.environ.get("KAIROS_TEMPORAL_TIMEOUT_SECONDS", "5")),
         )
 

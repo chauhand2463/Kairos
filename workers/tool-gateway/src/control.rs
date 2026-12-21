@@ -3,13 +3,21 @@
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode, redirect};
+use bytes::Bytes;
+use reqwest::{Client, StatusCode, header, redirect};
 use serde::de::DeserializeOwned;
 
 use crate::contract::{Decision, ExchangeResult, Question, SessionInfo, Verdict};
 
 const GATEWAY_HEADER: &str = "x-kairos-gateway-token";
 pub const GRANT_HEADER: &str = "x-kairos-tool-grant";
+pub const RUNNER_HEADER: &str = "x-kairos-runner-token";
+
+pub struct Relayed {
+    pub status: StatusCode,
+    pub grant: Option<header::HeaderValue>,
+    pub body: Bytes,
+}
 
 #[derive(Debug)]
 pub enum ControlError {
@@ -59,6 +67,36 @@ impl ControlPlane {
             .post(format!("{}/gateway/decisions", self.base_url))
             .json(question);
         self.send(request, grant).await
+    }
+
+    /// Carries one tool-runner call to the control plane, which authenticates it.
+    pub async fn relay(
+        &self,
+        path: &str,
+        runner_token: &str,
+        grant: Option<&str>,
+        body: Bytes,
+    ) -> Result<Relayed, ControlError> {
+        let unavailable =
+            |error: reqwest::Error| ControlError::Unavailable(error.without_url().to_string());
+        let mut request = self
+            .client
+            .post(format!("{}/gateway{path}", self.base_url))
+            .header(GATEWAY_HEADER, &self.token)
+            .header(RUNNER_HEADER, runner_token)
+            .header(header::CONTENT_TYPE, "application/json")
+            // The API refuses a call without one, even an empty call.
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(body);
+        if let Some(grant) = grant {
+            request = request.header(GRANT_HEADER, grant);
+        }
+        let response = request.send().await.map_err(unavailable)?;
+        Ok(Relayed {
+            status: response.status(),
+            grant: response.headers().get(GRANT_HEADER).cloned(),
+            body: response.bytes().await.map_err(unavailable)?,
+        })
     }
 
     /// Retried: losing a result would hide an incomplete answer from the audit.

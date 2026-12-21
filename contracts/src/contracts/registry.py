@@ -35,6 +35,7 @@ from contracts.reporting import (
     ReportBundle,
     ReportLimitation,
 )
+from contracts.runner import ToolJob, ToolJobResult
 from contracts.skill import SkillManifest
 from contracts.task import Task
 from contracts.tool import ToolManifest
@@ -80,4 +81,6 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "GatewayQuestion": GatewayQuestion,
     "GatewayVerdict": GatewayVerdict,
     "GatewayResult": GatewayResult,
+    "ToolJob": ToolJob,
+    "ToolJobResult": ToolJobResult,
 }

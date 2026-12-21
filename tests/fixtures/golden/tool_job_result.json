@@ -1,0 +1,24 @@
+{
+  "detail": "stopped after 600 seconds",
+  "exit_code": null,
+  "finished_at": "2026-11-28T12:00:00Z",
+  "gateway_report": {
+    "complete": false,
+    "completed": 3,
+    "denied": 1,
+    "failed": 0,
+    "grant_id": "grt_001",
+    "schema_version": "1.0",
+    "truncated": 0,
+    "unrecorded": 0,
+    "unresolved": 0
+  },
+  "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "outcome": "TIMED_OUT",
+  "output_base64": "e30K",
+  "output_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "schema_version": "1.0",
+  "started_at": "2026-11-28T12:00:00Z",
+  "tool_run_id": "trn_001",
+  "tool_version": "1.13.1"
+}

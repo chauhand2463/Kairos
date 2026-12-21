@@ -1,0 +1,275 @@
+"""Tool runs on PostgreSQL, and the real runner and gateway end to end (ADR 017).
+
+The end-to-end test needs ``KAIROS_GATEWAY_BINARY`` and ``KAIROS_RUNNER_BINARY``.
+It uses a stand-in tool and contacts only servers that the test itself starts.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from api.app import create_app
+from api.services.gateway_service import GatewayService, GrantRejected
+from api.services.tool_run_service import ClaimedJob, ToolRunRefused, ToolRunService
+from evidence.object_store import LocalContentObjectStore
+from fastapi.testclient import TestClient
+from policy_engine.gateway import TOOL_BUILDS
+from sqlalchemy import Engine
+
+from aihacker_database import UnitOfWorkFactory
+from contracts.asm import ToolRun
+from contracts.enums import AssessmentState, ErrorCode, RunnerOutcome, ToolRunStatus
+from contracts.runner import GatewayReport, ToolJob, ToolJobResult
+from tests.integration.test_tool_gateway import (
+    GATEWAY_TOKEN,
+    RUNNER_TOKEN,
+    _audit,
+    _create,
+    _settings,
+    _Stack,
+    factory,
+    stack,
+)
+
+__all__ = ["factory", "stack"]  # fixtures
+
+pytestmark = pytest.mark.integration
+
+OUTPUT = b'{"host":"app.example.test"}\n'
+
+
+@pytest.fixture
+def runs(factory: UnitOfWorkFactory, tmp_path: Path) -> ToolRunService:
+    return ToolRunService(factory, GatewayService(factory), LocalContentObjectStore(tmp_path))
+
+
+def _run(factory: UnitOfWorkFactory, tool_run_id: str) -> ToolRun | None:
+    with factory() as unit:
+        return unit.tool_runs.get("eng_1", tool_run_id)
+
+
+def _result(
+    factory: UnitOfWorkFactory, claimed: ClaimedJob, output: bytes = OUTPUT
+) -> ToolJobResult:
+    grant_id = GatewayService(factory).session(claimed.token).grant_id
+    build = TOOL_BUILDS[claimed.job.tool_id]
+    now = datetime.now(UTC)
+    return ToolJobResult(
+        tool_run_id=claimed.job.tool_run_id,
+        tool_version=build.version,
+        image_digest=build.image_digest,
+        outcome=RunnerOutcome.EXITED,
+        exit_code=0,
+        started_at=now,
+        finished_at=now,
+        output_base64=base64.b64encode(output).decode(),
+        output_sha256=hashlib.sha256(output).hexdigest(),
+        gateway_report=GatewayReport(
+            grant_id=grant_id,
+            complete=True,
+            completed=1,
+            denied=0,
+            unresolved=0,
+            failed=0,
+            truncated=0,
+            unrecorded=0,
+        ),
+    )
+
+
+def test_a_finished_run_is_stored_once(
+    factory: UnitOfWorkFactory, runs: ToolRunService, tmp_path: Path
+) -> None:
+    _create(factory)
+    tool_run_id = runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+    assert _run(factory, tool_run_id) is None, "a queued run has no outcome yet"
+    claimed = runs.claim()
+    assert claimed is not None
+    assert claimed.token not in repr(claimed)
+    assert runs.claim() is None, "a job goes to one runner only"
+
+    result = _result(factory, claimed)
+    runs.finish(claimed.token, result)
+    runs.finish(claimed.token, result)
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    assert (run.status, run.records_parsed) == (ToolRunStatus.SUCCEEDED, 1)
+    assert run.output_ref is not None
+    assert (tmp_path / run.output_ref.removeprefix("object://")).read_bytes() == OUTPUT
+    with pytest.raises(GrantRejected):
+        GatewayService(factory).session(claimed.token)
+    events = _audit(factory)
+    assert events == [
+        ("POLICY_DECISION", "ALLOW", "tool_submit"),
+        ("POLICY_DECISION", "ALLOW", "tool_grant"),
+        ("TOOL_RUN_FINISHED", None, "tool_run"),
+    ]
+
+
+def test_a_run_out_of_scope_is_never_queued(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    _create(factory)
+    with pytest.raises(ToolRunRefused, match="SCOPE_VIOLATION"):
+        runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test", "other.test"])
+    assert runs.claim() is None
+    assert _audit(factory) == [("POLICY_DECISION", "DENY", "tool_submit")]
+
+
+def test_a_slow_engagement_cannot_run_tools(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    _create(factory, max_requests_per_second=0.5)
+    with pytest.raises(ToolRunRefused, match="one request per second"):
+        runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+
+
+def test_a_stopped_assessment_blocks_its_queued_runs(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    _create(factory)
+    ids = [runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"]) for _ in range(2)]
+    with factory() as unit:
+        unit.assessments.transition(
+            "asmt_1",
+            expected=[AssessmentState.EXECUTION],
+            new_state=AssessmentState.CANCELLED,
+            terminal_reason="stopped",
+        )
+    assert runs.claim() is None
+    for tool_run_id in ids:
+        run = _run(factory, tool_run_id)
+        assert run is not None
+        assert run.status is ToolRunStatus.BLOCKED
+        assert run.error_code is ErrorCode.ASSESSMENT_INTERRUPTED
+
+
+def test_a_runner_that_disappears_leaves_a_failed_run(
+    factory: UnitOfWorkFactory, tmp_path: Path
+) -> None:
+    _create(factory)
+    objects = LocalContentObjectStore(tmp_path)
+    now = datetime.now(UTC)
+    early = ToolRunService(factory, GatewayService(factory), objects, clock=lambda: now)
+    tool_run_id = early.submit("asmt_1", "task_1", "dnsx", ["app.example.test"], timeout_seconds=60)
+    claimed = early.claim()
+    assert claimed is not None
+    result = _result(factory, claimed)
+
+    later = now + timedelta(seconds=300)
+    late = ToolRunService(factory, GatewayService(factory), objects, clock=lambda: later)
+    assert late.claim() is None
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    assert (run.status, run.error_code) == (ToolRunStatus.FAILED, ErrorCode.WORKER_FAILURE)
+    # A report after that changes nothing: the record is final.
+    late.finish(claimed.token, result)
+    assert _run(factory, tool_run_id) == run
+
+
+def test_a_report_must_match_its_job(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
+    _create(factory)
+    for _ in range(2):
+        runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"], max_output_bytes=len(OUTPUT))
+    first, second = runs.claim(), runs.claim()
+    assert first is not None
+    assert second is not None
+    with pytest.raises(GrantRejected):
+        runs.finish(first.token, _result(factory, second))
+    with pytest.raises(ValueError, match="larger than"):
+        runs.finish(first.token, _result(factory, first, OUTPUT * 2))
+    wrong = _result(factory, first).model_copy(update={"output_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="SHA-256"):
+        runs.finish(first.token, wrong)
+    assert _run(factory, first.job.tool_run_id) is None
+
+
+def test_the_endpoints_need_both_credentials(
+    migrated_engine: Engine, factory: UnitOfWorkFactory, runs: ToolRunService, tmp_path: Path
+) -> None:
+    _create(factory)
+    app = create_app(_settings(migrated_engine, tmp_path))
+    app.state.tool_run_service = runs
+    client = TestClient(app)
+    gateway = {"X-Kairos-Gateway-Token": GATEWAY_TOKEN}
+    both = gateway | {"X-Kairos-Runner-Token": RUNNER_TOKEN}
+    assert client.post("/gateway/runner/claim", headers=both).status_code == 204
+    runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+    for wrong in (gateway, gateway | {"X-Kairos-Runner-Token": GATEWAY_TOKEN}):
+        assert client.post("/gateway/runner/claim", headers=wrong).status_code == 401
+
+    answer = client.post("/gateway/runner/claim", headers=both)
+    assert answer.status_code == 200
+    token = answer.headers["X-Kairos-Tool-Grant"]
+    assert token not in answer.text
+    # Larger than the API accepts from anybody else.
+    output = OUTPUT * 60_000
+    result = _result(
+        factory, ClaimedJob(ToolJob.model_validate(answer.json()), token), output
+    ).model_dump_json()
+    headers = both | {"X-Kairos-Tool-Grant": token, "Content-Type": "application/json"}
+    assert (
+        client.post("/gateway/runner/results", headers=headers, content=result).status_code == 204
+    )
+
+
+def test_a_tool_runs_end_to_end(stack: _Stack, tmp_path: Path) -> None:
+    binary = os.environ.get("KAIROS_RUNNER_BINARY")
+    if not binary:
+        pytest.skip("KAIROS_RUNNER_BINARY is not set")
+    origin = f"http://app.example.test:{stack.target_port}"
+    script = """#!/usr/bin/perl
+use IO::Socket::INET;
+open(F, "$ENV{HOME}/config.yaml"); my ($user, $gateway) = <F> =~ m{http://(.*)@(.*)};
+open(I, "$ENV{HOME}/inputs"); chomp(my $origin = <I>);
+# Base64 by hand: a minimal Perl has no MIME::Base64.
+my $auth = pack("u", $user); $auth =~ s/^.//mg; $auth =~ s/\\n//g;
+$auth =~ tr{` -_}{AA-Za-z0-9+/};
+my $pad = (3 - length($user) % 3) % 3; $auth =~ s/.{$pad}$/"=" x $pad/e;
+for my $path ("/", @EXTRA@) {
+  my $s = IO::Socket::INET->new($gateway) or die "no gateway";
+  print $s "GET $origin$path HTTP/1.1\\r\\nHost: x\\r\\nProxy-Authorization: Basic $auth\\r\\nConnection: close\\r\\n\\r\\n";
+  my $answer = join("", <$s>);
+  print "{\\"path\\":\\"$path\\"}\\n" if $answer =~ /hello$/;
+}
+"""
+
+    def once(extra: str) -> ToolRun:
+        tool_run_id = stack.runs.submit("asmt_1", "task_1", "httpx", [origin])
+        folder = tmp_path / tool_run_id
+        (folder / "scratch").mkdir(parents=True)
+        tool = folder / "httpx"
+        tool.write_text(script.replace("@EXTRA@", extra), encoding="utf-8")
+        tool.chmod(0o755)
+        ended = subprocess.run(  # noqa: S603 - the binary under test
+            [binary],
+            env={
+                "KAIROS_RUNNER_GATEWAY": f"127.0.0.1:{stack.gateway_port}",
+                "KAIROS_RUNNER_TOKEN": RUNNER_TOKEN,
+                "KAIROS_RUNNER_SCRATCH": str(folder / "scratch"),
+                "KAIROS_RUNNER_TOOLS": str(folder),
+            },
+            timeout=60,
+            check=False,
+        )
+        assert ended.returncode == 0
+        run = _run(stack.factory, tool_run_id)
+        assert run is not None
+        return run
+
+    clean = once("")
+    assert (clean.status, clean.records_parsed, clean.limitation) == (
+        ToolRunStatus.SUCCEEDED,
+        1,
+        None,
+    )
+    curious = once('"/admin"')
+    assert (curious.status, curious.records_parsed) == (ToolRunStatus.PARTIAL, 1)
+    assert "1 denied" in str(curious.limitation)
+    assert stack.paths == ["/", "/"], "the excluded path was never requested"

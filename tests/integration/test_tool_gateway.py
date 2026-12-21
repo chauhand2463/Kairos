@@ -26,7 +26,9 @@ import pytest
 import uvicorn
 from api.app import create_app
 from api.services.gateway_service import GatewayService, GrantRejected
+from api.services.tool_run_service import ToolRunService
 from api.settings import Settings
+from evidence.object_store import LocalContentObjectStore
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
@@ -58,6 +60,7 @@ from contracts.task import Task
 pytestmark = pytest.mark.integration
 
 GATEWAY_TOKEN = "gateway-token-for-tests"
+RUNNER_TOKEN = "runner-token-for-tests"
 PUBLIC = "93.184.216.34"
 
 
@@ -259,6 +262,7 @@ def _settings(engine: Engine, path: Path) -> Settings:
         rate_limit_per_minute=1,
         rate_limit_burst=1,
         gateway_token=GATEWAY_TOKEN,
+        runner_token=RUNNER_TOKEN,
     )
 
 
@@ -299,6 +303,8 @@ class _Stack:
     target_port: int
     service: GatewayService
     factory: UnitOfWorkFactory
+    runs: ToolRunService
+    objects: LocalContentObjectStore
     paths: list[str] = field(default_factory=list)
     lookups: list[str] = field(default_factory=list)
 
@@ -378,6 +384,9 @@ def stack(migrated_engine: Engine, factory: UnitOfWorkFactory, tmp_path: Path) -
     service = GatewayService(factory)
     app = create_app(_settings(migrated_engine, tmp_path))
     app.state.gateway_service = service
+    objects = LocalContentObjectStore(tmp_path / "objects")
+    runs = ToolRunService(factory, service, objects)
+    app.state.tool_run_service = runs
     api = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off"))
     for run in (target.serve_forever, resolver.serve_forever, api.run):
         threading.Thread(target=run, daemon=True).start()
@@ -394,7 +403,9 @@ def stack(migrated_engine: Engine, factory: UnitOfWorkFactory, tmp_path: Path) -
             "KAIROS_GATEWAY_DNS_UPSTREAM": f"127.0.0.1:{resolver.server_address[1]}",
         },
     )
-    built = _Stack(gateway_port, target.server_port, service, factory, paths, lookups)
+    built = _Stack(
+        gateway_port, target.server_port, service, factory, runs, objects, paths, lookups
+    )
 
     def healthy() -> bool:
         assert gateway.poll() is None, "the gateway exited"

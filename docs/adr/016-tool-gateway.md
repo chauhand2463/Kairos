@@ -1,6 +1,6 @@
 # ADR 016: Tool Gateway for Reconnaissance Tools
 
-- Status: Accepted (gateway and policy; no tool runs through it until step 4)
+- Status: Accepted (its step 4 obligations are settled in ADR 017)
 - Date: 2026-12-21
 - Deciders: Architecture owner (ASM increment, step 3)
 
@@ -74,7 +74,7 @@ separate network service that parses hostile input, so the split is contained.
 
 ## Follow-up obligations
 
-- Step 4 must:
+- Step 4 (done, ADR 017) must:
   - give each tool run its own network with no route except the gateway, because
     a DNS port is the only thing that identifies a DNS client;
   - open and close the session itself, and record the run as `PARTIAL` unless the

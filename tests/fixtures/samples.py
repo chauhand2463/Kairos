@@ -47,6 +47,7 @@ from contracts.enums import (
     RelationshipType,
     ReportFormat,
     RiskLevel,
+    RunnerOutcome,
     ScopeStatus,
     SessionTokenSource,
     SeverityRating,
@@ -97,6 +98,7 @@ from contracts.reporting import (
     ReportBundle,
     ReportLimitation,
 )
+from contracts.runner import GatewayReport, ToolJob, ToolJobResult
 from contracts.skill import (
     SkillAccounts,
     SkillManifest,
@@ -763,6 +765,42 @@ def sample_gateway_result() -> GatewayResult:
     )
 
 
+def sample_tool_job() -> ToolJob:
+    return ToolJob(
+        tool_run_id="trn_001",
+        tool_id="httpx",
+        inputs=["https://app.example.test:443"],
+        requests_per_second=3,
+        concurrency=2,
+        timeout_seconds=600,
+        max_output_bytes=8_000_000,
+    )
+
+
+def sample_tool_job_result() -> ToolJobResult:
+    return ToolJobResult(
+        tool_run_id="trn_001",
+        tool_version="1.13.1",
+        image_digest=f"sha256:{HASH_A}",
+        outcome=RunnerOutcome.TIMED_OUT,
+        started_at=NOW,
+        finished_at=NOW,
+        output_base64="e30K",
+        output_sha256="ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+        gateway_report=GatewayReport(
+            grant_id="grt_001",
+            complete=False,
+            completed=3,
+            denied=1,
+            unresolved=0,
+            failed=0,
+            truncated=0,
+            unrecorded=0,
+        ),
+        detail="stopped after 600 seconds",
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -805,4 +843,6 @@ def sample_contracts() -> dict[str, ContractModel]:
         "gateway_question": sample_gateway_question(),
         "gateway_verdict": sample_gateway_verdict(),
         "gateway_result": sample_gateway_result(),
+        "tool_job": sample_tool_job(),
+        "tool_job_result": sample_tool_job_result(),
     }

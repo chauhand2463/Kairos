@@ -35,6 +35,7 @@ pub struct Counters {
 /// `complete` is false whenever the tool may have seen less than it asked for.
 #[derive(Debug, Serialize)]
 pub struct SessionReport {
+    pub schema_version: String,
     pub grant_id: String,
     pub complete: bool,
     pub completed: u64,
@@ -51,6 +52,10 @@ pub fn count(counter: &AtomicU64) {
 
 pub struct Session {
     pub grant: String,
+    /// The only address that may use this session. DNS clients send no credential,
+    /// so without this one tool run could spend another run's grant.
+    pub client: IpAddr,
+    expiry: OffsetDateTime,
     pub info: SessionInfo,
     pub dns_port: Option<u16>,
     pub counters: Counters,
@@ -74,6 +79,7 @@ impl Session {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let counters = &self.counters;
         let mut report = SessionReport {
+            schema_version: version(),
             grant_id: self.info.grant_id.clone(),
             complete: false,
             completed: read(&counters.completed),
@@ -93,6 +99,8 @@ pub enum OpenError {
     Control(ControlError),
     Full,
     Expired,
+    /// Open for another client, or closed before.
+    NotReusable,
     Io(std::io::Error),
 }
 
@@ -102,6 +110,7 @@ impl fmt::Display for OpenError {
             Self::Control(error) => error.fmt(formatter),
             Self::Full => formatter.write_str("too many sessions"),
             Self::Expired => formatter.write_str("the grant has expired"),
+            Self::NotReusable => formatter.write_str("the grant was already used"),
             Self::Io(error) => write!(formatter, "no DNS port: {error}"),
         }
     }
@@ -111,6 +120,9 @@ impl fmt::Display for OpenError {
 struct Tables {
     sessions: HashMap<String, Arc<Session>>,
     slots: HashMap<String, Weak<Semaphore>>,
+    /// Closed grants until they expire. A tool holds its own grant: reopening it
+    /// would reset the counters that show what the tool was denied.
+    closed: HashMap<String, OffsetDateTime>,
 }
 
 #[derive(Default)]
@@ -119,13 +131,20 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    pub async fn get(&self, grant: &str) -> Option<Arc<Session>> {
-        self.tables.lock().await.sessions.get(grant).cloned()
+    pub async fn get(&self, grant: &str, client: IpAddr) -> Option<Arc<Session>> {
+        let tables = self.tables.lock().await;
+        let session = tables.sessions.get(grant)?;
+        (session.client == client).then(|| Arc::clone(session))
     }
 
     /// Opens the session for a grant, or returns the one that is already open.
-    pub async fn open(&self, state: &Arc<State>, grant: &str) -> Result<Arc<Session>, OpenError> {
-        if let Some(session) = self.get(grant).await {
+    pub async fn open(
+        &self,
+        state: &Arc<State>,
+        grant: &str,
+        client: IpAddr,
+    ) -> Result<Arc<Session>, OpenError> {
+        if let Some(session) = self.get(grant, client).await {
             return Ok(session);
         }
         let info = state
@@ -133,14 +152,22 @@ impl Sessions {
             .session(grant)
             .await
             .map_err(OpenError::Control)?;
-        let lifetime = OffsetDateTime::parse(&info.expires_at, &Rfc3339)
-            .ok()
-            .and_then(|expiry| Duration::try_from(expiry - OffsetDateTime::now_utc()).ok())
-            .ok_or(OpenError::Expired)?;
+        let now = OffsetDateTime::now_utc();
+        let expiry =
+            OffsetDateTime::parse(&info.expires_at, &Rfc3339).map_err(|_| OpenError::Expired)?;
+        let lifetime = Duration::try_from(expiry - now).map_err(|_| OpenError::Expired)?;
 
         let mut tables = self.tables.lock().await;
         if let Some(session) = tables.sessions.get(grant) {
-            return Ok(Arc::clone(session));
+            return if session.client == client {
+                Ok(Arc::clone(session))
+            } else {
+                Err(OpenError::NotReusable)
+            };
+        }
+        tables.closed.retain(|_, expiry| *expiry > now);
+        if tables.closed.contains_key(grant) {
+            return Err(OpenError::NotReusable);
         }
         if tables.sessions.len() >= state.config.max_sessions {
             return Err(OpenError::Full);
@@ -165,6 +192,8 @@ impl Sessions {
         };
         let session = Arc::new(Session {
             grant: grant.to_owned(),
+            client,
+            expiry,
             info,
             dns_port: sockets.as_ref().map(|sockets| sockets.port),
             counters: Counters::default(),
@@ -185,7 +214,7 @@ impl Sessions {
         tokio::spawn(async move {
             tokio::select! {
                 () = tokio::time::sleep(lifetime) => {
-                    state.sessions.close(&expiring.grant).await;
+                    state.sessions.close(&expiring.grant, client).await;
                 }
                 () = expiring.cancelled.cancelled() => {}
             }
@@ -193,8 +222,16 @@ impl Sessions {
         Ok(session)
     }
 
-    pub async fn close(&self, grant: &str) -> Option<SessionReport> {
-        let session = self.tables.lock().await.sessions.remove(grant)?;
+    pub async fn close(&self, grant: &str, client: IpAddr) -> Option<SessionReport> {
+        let session = {
+            let mut tables = self.tables.lock().await;
+            if tables.sessions.get(grant)?.client != client {
+                return None;
+            }
+            let session = tables.sessions.remove(grant)?;
+            tables.closed.insert(grant.to_owned(), session.expiry);
+            session
+        };
         Some(session.close().await)
     }
 }

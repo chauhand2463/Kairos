@@ -7,6 +7,8 @@ the raw request path; it never decides anything itself.
 from __future__ import annotations
 
 import posixpath
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 from urllib.parse import unquote_to_bytes
@@ -33,6 +35,28 @@ TOOL_CAPABILITIES: Final[dict[str, ToolCapability]] = {
     "dnsx": ToolCapability.DNS,
     "httpx": ToolCapability.WEB,
     "katana": ToolCapability.WEB,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolBuild:
+    """The one reviewed build of a tool. The runner image contains exactly this."""
+
+    version: str
+    image_digest: str
+
+
+# ``workers/tool-runner`` pins the same builds; a test keeps the two in step.
+TOOL_BUILDS: Final[dict[str, ToolBuild]] = {
+    "subfinder": ToolBuild(
+        "2.17.0", "sha256:2f5ddea311db2a8b848e40f1b669fc655d0eb78b74a74ead93d3850e372b12bf"
+    ),
+    "dnsx": ToolBuild(
+        "1.2.2", "sha256:8fced0bedf3655e06c9f1805f6277d60d4988a4b13209e24b3d7cde7baa656ec"
+    ),
+    "httpx": ToolBuild(
+        "1.13.1", "sha256:2dece1996bc88c191c0ec179c9fb4c8d04e3df5abb69584ee13a907ff0200360"
+    ),
 }
 
 # Public datasets that learn the root domain being mapped. They are not targets,
@@ -76,6 +100,34 @@ def tool_grant_violations(
     elif capability is ToolCapability.PASSIVE_SOURCE and rules.discovery is None:
         violations.append(_scope("engagement does not authorize hostname discovery"))
     return tuple(violations)
+
+
+def tool_input_violations(
+    rules: EngagementRules, tool_id: str, inputs: Sequence[str], *, now: datetime
+) -> tuple[Violation, ...]:
+    """Check a run's inputs before it starts; the gateway still checks its traffic."""
+
+    capability = TOOL_CAPABILITIES.get(tool_id)
+    if capability is None or tool_id not in TOOL_BUILDS:
+        return (_unauthorized(f"tool {tool_id!r} has no approved build"),)
+    violations: list[Violation] = []
+    for value in inputs:
+        if capability is ToolCapability.DNS:
+            violations.extend(
+                dns_violations(
+                    rules, capability, GatewayDnsQuery(name=value[:253], record_type="A"), now=now
+                )
+                if len(value) <= 253
+                else (_scope("hostname is too long"),)
+            )
+        elif capability is ToolCapability.PASSIVE_SOURCE:
+            violations.extend(discovery_host_violations(rules, value, now=now))
+        else:
+            violations.extend(origin_violations(rules, value))
+            host = (_origin_host(value) or "").lower()
+            if _is_excluded_host(rules, host):
+                violations.append(_scope(f"host {host!r} is excluded by the engagement"))
+    return tuple(dict.fromkeys(violations))
 
 
 def dns_violations(

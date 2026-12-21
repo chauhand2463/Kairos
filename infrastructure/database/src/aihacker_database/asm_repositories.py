@@ -18,7 +18,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select, text, update
+from sqlalchemy import ColumnElement, Select, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -35,6 +35,7 @@ from contracts.enums import (
     ToolCapability,
     ToolRunStatus,
 )
+from contracts.runner import ToolJob
 
 _BASIS_STRENGTH = {
     RelationshipBasis.HYPOTHESIS: 0,
@@ -66,6 +67,21 @@ class ToolGrantRecord:
     created_at: datetime
     expires_at: datetime
     revoked_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolJobRecord:
+    """A queued, claimed or finished job with the ids its ``ToolRun`` needs."""
+
+    job: ToolJob
+    engagement_id: str
+    assessment_id: str
+    task_id: str
+    status: str
+    created_at: datetime
+    claimed_at: datetime | None
+    grant_id: str | None
+    policy_decision_id: str | None
 
 
 class RecordConflict(RuntimeError):
@@ -207,6 +223,92 @@ class ToolGrantRepository:
             return None
         savepoint.commit()
         return wait
+
+
+class ToolJobRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(
+        self, job: ToolJob, *, engagement_id: str, assessment_id: str, task_id: str, now: datetime
+    ) -> None:
+        self._session.add(
+            models.ToolJob(
+                tool_run_id=job.tool_run_id,
+                engagement_id=engagement_id,
+                assessment_id=assessment_id,
+                task_id=task_id,
+                job=job.model_dump(mode="json"),
+                status="QUEUED",
+                created_at=now,
+            )
+        )
+        self._session.flush()
+
+    def next_queued(self) -> ToolJobRecord | None:
+        """Lock the oldest queued job; another runner skips it and takes the next."""
+
+        return self._one(
+            select(models.ToolJob)
+            .where(models.ToolJob.status == "QUEUED")
+            .order_by(models.ToolJob.created_at, models.ToolJob.tool_run_id)
+        )
+
+    def next_overdue(self, now: datetime) -> ToolJobRecord | None:
+        """Lock a claimed job whose runner should have reported by now."""
+
+        return self._one(
+            select(models.ToolJob)
+            .where(models.ToolJob.status == "CLAIMED", models.ToolJob.deadline_at <= now)
+            .order_by(models.ToolJob.deadline_at)
+        )
+
+    def claimed_by(self, grant_id: str) -> ToolJobRecord | None:
+        """Lock the job this grant was issued for, whatever its status."""
+
+        row = self._session.scalar(
+            select(models.ToolJob).where(models.ToolJob.grant_id == grant_id).with_for_update()
+        )
+        return None if row is None else _tool_job_record(row)
+
+    def claim(
+        self,
+        tool_run_id: str,
+        *,
+        grant_id: str,
+        policy_decision_id: str,
+        now: datetime,
+        deadline: datetime,
+    ) -> None:
+        row = self._session.get_one(models.ToolJob, tool_run_id)
+        row.status = "CLAIMED"
+        row.grant_id = grant_id
+        row.policy_decision_id = policy_decision_id
+        row.claimed_at = now
+        row.deadline_at = deadline
+        self._session.flush()
+
+    def finish(self, tool_run_id: str) -> None:
+        self._session.get_one(models.ToolJob, tool_run_id).status = "FINISHED"
+        self._session.flush()
+
+    def _one(self, statement: Select[models.ToolJob]) -> ToolJobRecord | None:
+        row = self._session.scalar(statement.limit(1).with_for_update(skip_locked=True))
+        return None if row is None else _tool_job_record(row)
+
+
+def _tool_job_record(row: models.ToolJob) -> ToolJobRecord:
+    return ToolJobRecord(
+        job=ToolJob.model_validate(row.job),
+        engagement_id=row.engagement_id,
+        assessment_id=row.assessment_id,
+        task_id=row.task_id,
+        status=row.status,
+        created_at=row.created_at,
+        claimed_at=row.claimed_at,
+        grant_id=row.grant_id,
+        policy_decision_id=row.policy_decision_id,
+    )
 
 
 class ToolRunRepository:

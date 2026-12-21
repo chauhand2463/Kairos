@@ -39,6 +39,15 @@ class GrantRejected(PermissionError):
     """The grant is unknown, expired or revoked, or policy refused to issue it."""
 
 
+@dataclass(frozen=True, slots=True)
+class GrantDecision:
+    """An audited answer to "may this tool run?". ``issued`` is None for no."""
+
+    decision_id: str
+    reasons: tuple[str, ...]
+    issued: IssuedGrant | None
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class IssuedGrant:
     """``token`` is returned once and never stored."""
@@ -52,7 +61,7 @@ class IssuedGrant:
         return f"IssuedGrant(grant_id={self.grant_id!r}, expires_at={self.expires_at!r})"
 
 
-def _digest(token: str) -> str:
+def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
@@ -71,47 +80,57 @@ class GatewayService:
     ) -> IssuedGrant:
         """Authorize one tool run. The decision id belongs on its ``ToolRun``."""
 
+        with self._uow_factory() as unit:
+            decision = self.decide_grant(
+                unit, assessment_id, task_id, tool_id, ttl_seconds=ttl_seconds
+            )
+        # Raised after commit so that the denial stays in the audit chain.
+        if decision.issued is None:
+            raise GrantRejected("; ".join(decision.reasons))
+        return decision.issued
+
+    def decide_grant(
+        self, unit: UnitOfWork, assessment_id: str, task_id: str, tool_id: str, *, ttl_seconds: int
+    ) -> GrantDecision:
+        """``issue_grant`` inside a caller's transaction, with refusals as a value."""
+
         if not 1 <= ttl_seconds <= MAX_GRANT_SECONDS:
             raise ValueError(f"ttl_seconds must be between 1 and {MAX_GRANT_SECONDS}")
         now = self._clock()
         decision_id = f"dec_{uuid.uuid4().hex}"
         issued: IssuedGrant | None = None
-        with self._uow_factory() as unit:
-            row = unit.assessments.get(assessment_id)
-            rules = unit.assessments.get_rules(assessment_id)
-            task = unit.tasks.get(task_id)
-            if row is None or rules is None or task is None or task.assessment_id != assessment_id:
-                raise RecordNotFound(f"assessment {assessment_id!r} or task {task_id!r} not found")
-            reasons = self._activity_reasons(unit, assessment_id, rules, now)
-            reasons += [
-                f"{item.code.value}: {item.message}"
-                for item in tool_grant_violations(rules, tool_id, now=now)
-            ]
-            self._audit(
-                unit, assessment_id, decision_id, reasons, now, {"tool_id": tool_id}, "tool_grant"
+        row = unit.assessments.get(assessment_id)
+        rules = unit.assessments.get_rules(assessment_id)
+        task = unit.tasks.get(task_id)
+        if row is None or rules is None or task is None or task.assessment_id != assessment_id:
+            raise RecordNotFound(f"assessment {assessment_id!r} or task {task_id!r} not found")
+        reasons = self._activity_reasons(unit, assessment_id, rules, now)
+        reasons += [
+            f"{item.code.value}: {item.message}"
+            for item in tool_grant_violations(rules, tool_id, now=now)
+        ]
+        self._audit(
+            unit, assessment_id, decision_id, reasons, now, {"tool_id": tool_id}, "tool_grant"
+        )
+        if not reasons:
+            token = secrets.token_urlsafe(32)
+            grant = ToolGrantRecord(
+                grant_id=f"grt_{uuid.uuid4().hex}",
+                engagement_id=row.assessment.engagement_id,
+                assessment_id=assessment_id,
+                task_id=task_id,
+                tool_id=tool_id,
+                capability=TOOL_CAPABILITIES[tool_id],
+                created_at=now,
+                # A grant never outlives the authorization behind it.
+                expires_at=min(
+                    now + timedelta(seconds=ttl_seconds), rules.authorization.expires_at
+                ),
+                revoked_at=None,
             )
-            if not reasons:
-                token = secrets.token_urlsafe(32)
-                grant = ToolGrantRecord(
-                    grant_id=f"grt_{uuid.uuid4().hex}",
-                    engagement_id=row.assessment.engagement_id,
-                    assessment_id=assessment_id,
-                    task_id=task_id,
-                    tool_id=tool_id,
-                    capability=TOOL_CAPABILITIES[tool_id],
-                    created_at=now,
-                    # A grant never outlives the authorization behind it.
-                    expires_at=min(
-                        now + timedelta(seconds=ttl_seconds), rules.authorization.expires_at
-                    ),
-                    revoked_at=None,
-                )
-                unit.tool_grants.create(grant, token_sha256=_digest(token))
-                issued = IssuedGrant(grant.grant_id, decision_id, token, grant.expires_at)
-        # Raised after commit so that the denial stays in the audit chain.
-        if issued is None:
-            raise GrantRejected("; ".join(reasons))
-        return issued
+            unit.tool_grants.create(grant, token_sha256=token_digest(token))
+            issued = IssuedGrant(grant.grant_id, decision_id, token, grant.expires_at)
+        return GrantDecision(decision_id, tuple(reasons), issued)
 
     def revoke_grant(self, grant_id: str) -> None:
         with self._uow_factory() as unit:
@@ -179,7 +198,7 @@ class GatewayService:
         """Audit what happened, even when the grant ended in the meantime."""
 
         with self._uow_factory() as unit:
-            grant = unit.tool_grants.find(_digest(token))
+            grant = unit.tool_grants.find(token_digest(token))
             if grant is None:
                 raise GrantRejected("unknown tool grant")
             unit.audit.append(
@@ -196,7 +215,7 @@ class GatewayService:
 
     @staticmethod
     def _live_grant(unit: UnitOfWork, token: str, now: datetime) -> ToolGrantRecord:
-        grant = unit.tool_grants.find(_digest(token))
+        grant = unit.tool_grants.find(token_digest(token))
         if grant is None or grant.revoked_at is not None or grant.expires_at <= now:
             raise GrantRejected("unknown, expired or revoked tool grant")
         return grant

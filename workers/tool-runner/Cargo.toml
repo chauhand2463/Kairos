@@ -1,0 +1,32 @@
+[package]
+name = "kairos-tool-runner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Runs one approved reconnaissance tool per container life (ADR 017)"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+landlock = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
