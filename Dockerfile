@@ -30,5 +30,9 @@ COPY . /app
 # The pdf extra pulls weasyprint so the API can render real PDF artifacts.
 RUN uv sync --frozen --no-dev --extra pdf
 
+# Dedicated non-root user for runtime. UID/GID 1000 is referenced by compose.
+RUN groupadd -r aihacker && useradd -r -g aihacker --uid 1000 --create-home aihacker
+
 # Source is bind-mounted over /app at runtime; entrypoints come from the venv.
+USER aihacker
 CMD ["python", "--version"]

@@ -31,9 +31,15 @@ name: kairos
 networks:
   control-net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.24.0.0/16
   worker-net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
 
 volumes:
   postgres_data:
@@ -87,7 +93,20 @@ services:
     <<: *platform
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command: ["kairos-api", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     environment:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
       PGPASSFILE: /run/secrets/pgpass
@@ -136,7 +155,20 @@ services:
     <<: *platform
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command: ["kairos-runner"]
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     environment:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
       PGPASSFILE: /run/secrets/pgpass
@@ -162,7 +194,20 @@ services:
     <<: *platform
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command: ["kairos-worker"]
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     environment:
       # The worker never writes PostgreSQL; the DSN is validated at startup.
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
@@ -201,11 +246,27 @@ services:
     <<: *platform
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command: ["kairos-egress-proxy"]
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     environment:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
       PGPASSFILE: /run/secrets/pgpass
       KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
+      KAIROS_PROXY_ALLOWED_SOURCE_CIDRS: "172.25.0.0/16,127.0.0.1/32"
+      KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS: "172.24.0.0/16,127.0.0.1/32"
       KAIROS_PROXY_HOST: 0.0.0.0
       KAIROS_PROXY_PORT: "8118"
     secrets:

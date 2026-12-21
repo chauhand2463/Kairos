@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from dataclasses import replace
@@ -25,7 +26,6 @@ from contracts.enums import ActionType, AssessmentState, Decision, ErrorCode, Ri
 from tests.fixtures.samples import LATER
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
-    FakeUnitOfWorkFactory,
     InMemoryWorkflowStore,
     RecordingTransport,
 )
@@ -232,7 +232,9 @@ def test_denials_happen_before_dns_or_any_connection() -> None:
         assert response.response_b64 is None
         assert transport.requests == []
         # Request budget incremented via API call
-        req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
+        req_calls = [
+            c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"
+        ]
         assert len(req_calls) == used
         # Audit event sent via API
         audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
@@ -583,3 +585,154 @@ def test_header_map_preserves_repeated_set_cookie_values() -> None:
     assert mapped["content-type"] == "application/json"
     assert "csrf=abc" in mapped["set-cookie"]
     assert "aegis_session=tok_123" in mapped["set-cookie"]
+
+
+def _make_request_scope(path: str, client_host: str) -> dict[str, Any]:
+    """Build an ASGI scope with a specific client address."""
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [],
+        "client": (client_host, 12345),
+        "server": ("testserver", 80),
+        "scheme": "http",
+        "root_path": "",
+        "state": {},
+    }
+
+
+async def _run_middleware(app: Any, scope: dict[str, Any]) -> int:
+    """Run the ASGI app against a scope and return the response status code."""
+    status_code: list[int] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]):
+        if message.get("type") == "http.response.start":
+            status_code.append(int(message["status"]))
+
+    await app(scope, receive, send)
+    return status_code[0] if status_code else 0
+
+
+def test_source_ip_acl_allows_permitted_cidr() -> None:
+    """Requests from an allowed source CIDR are permitted."""
+    settings = WorkerSettings(
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
+        worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
+        proxy_url="http://proxy.invalid:8118",
+        object_root=Path("unused-objects"),
+        timeout_seconds=5.0,
+        proxy_allowed_source_cidrs=["10.0.0.0/8"],
+        management_allowed_source_cidrs=["172.16.0.0/12"],
+    )
+    app = create_proxy_app(
+        settings,
+        resolver=lambda host, port: ["93.184.216.34"],
+        transport=RecordingTransport(),
+        clock=lambda: UNIT_TEST_NOW,
+        rules_fetch=lambda aid: _rules(),
+        assessment_fetch=lambda aid: None,
+    )
+    scope = _make_request_scope("/health", "172.16.0.1")
+    status_code = asyncio.run(_run_middleware(app, scope))
+    assert status_code == 200
+
+
+def test_source_ip_acl_denies_non_permitted_cidr() -> None:
+    """Requests from a non-permitted source CIDR are denied with 403."""
+    settings = WorkerSettings(
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
+        worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
+        proxy_url="http://proxy.invalid:8118",
+        object_root=Path("unused-objects"),
+        timeout_seconds=5.0,
+        proxy_allowed_source_cidrs=["10.0.0.0/8"],
+        management_allowed_source_cidrs=["172.16.0.0/12"],
+    )
+    app = create_proxy_app(
+        settings,
+        resolver=lambda host, port: ["93.184.216.34"],
+        transport=RecordingTransport(),
+        clock=lambda: UNIT_TEST_NOW,
+        rules_fetch=lambda aid: _rules(),
+        assessment_fetch=lambda aid: None,
+    )
+    scope = _make_request_scope("/health", "192.168.1.1")
+    status_code = asyncio.run(_run_middleware(app, scope))
+    assert status_code == 403
+
+
+def test_source_ip_acl_empty_lists_mean_no_enforcement() -> None:
+    """Empty ACL CIDR lists mean no enforcement (backward compatible)."""
+    settings = WorkerSettings(
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
+        worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
+        proxy_url="http://proxy.invalid:8118",
+        object_root=Path("unused-objects"),
+        timeout_seconds=5.0,
+        proxy_allowed_source_cidrs=[],
+        management_allowed_source_cidrs=[],
+    )
+    app = create_proxy_app(
+        settings,
+        resolver=lambda host, port: ["93.184.216.34"],
+        transport=RecordingTransport(),
+        clock=lambda: UNIT_TEST_NOW,
+        rules_fetch=lambda aid: _rules(),
+        assessment_fetch=lambda aid: None,
+    )
+    scope = _make_request_scope("/health", "192.168.1.1")
+    status_code = asyncio.run(_run_middleware(app, scope))
+    assert status_code == 200
+
+
+def test_source_ip_acl_route_group_separation() -> None:
+    """Proxy routes use proxy CIDRs; management routes use management CIDRs."""
+    settings = WorkerSettings(
+        api_url="http://proxy.invalid:8000",
+        api_token="test-api-token",
+        worker_token="unit-token",
+        token_signing_key="test-signing-key",
+        control_plane_deny_list=["172.29.0.0/16"],
+        proxy_url="http://proxy.invalid:8118",
+        object_root=Path("unused-objects"),
+        timeout_seconds=5.0,
+        proxy_allowed_source_cidrs=["10.0.0.0/8"],
+        management_allowed_source_cidrs=["172.16.0.0/12"],
+    )
+    app = create_proxy_app(
+        settings,
+        resolver=lambda host, port: ["93.184.216.34"],
+        transport=RecordingTransport(),
+        clock=lambda: UNIT_TEST_NOW,
+        rules_fetch=lambda aid: _rules(),
+        assessment_fetch=lambda aid: None,
+    )
+
+    # 10.0.0.1 is in proxy CIDR but NOT management CIDR:
+    # /health (management) should deny
+    scope = _make_request_scope("/health", "10.0.0.1")
+    status_code = asyncio.run(_run_middleware(app, scope))
+    assert status_code == 403
+
+    # 172.16.0.1 is in management CIDR but NOT proxy CIDR:
+    # /forward (proxy) should deny at ACL check
+    scope = _make_request_scope("/forward", "172.16.0.1")
+    status_code = asyncio.run(_run_middleware(app, scope))
+    assert status_code == 403

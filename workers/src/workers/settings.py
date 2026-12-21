@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -51,6 +51,27 @@ def _control_plane_deny_list_from_env() -> list[str]:
     return entries
 
 
+def _cidr_list_from_env(name: str) -> list[str]:
+    """Read a comma-separated list of CIDR/IP strings from an environment variable.
+
+    Each entry is validated as a parseable IP network. Empty or unset variables
+    yield an empty list, which means the ACL is not enforced for that route
+    group (operator must configure explicitly for production).
+    """
+    raw = os.environ.get(name, "")
+    entries: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            raise ValueError(f"invalid {name} entry: {item!r}") from None
+        entries.append(item)
+    return entries
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerSettings:
     """Runtime configuration for the worker and egress proxy.
@@ -76,6 +97,9 @@ class WorkerSettings:
     max_global_concurrent_requests: int = 20
     vault_path: Path = Path(".kairos/secrets.bin")
     vault_key_path: Path | None = None
+    # Source-IP ACLs (Finding 7). Comma-separated CIDR/IP lists read from env.
+    proxy_allowed_source_cidrs: list[str] = field(default_factory=list)
+    management_allowed_source_cidrs: list[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> WorkerSettings:
@@ -102,6 +126,10 @@ class WorkerSettings:
             vault_path=Path(os.environ.get("KAIROS_VAULT_PATH", ".kairos/secrets.bin")),
             vault_key_path=(
                 Path(env) if (env := os.environ.get("KAIROS_VAULT_KEY_PATH")) else None
+            ),
+            proxy_allowed_source_cidrs=_cidr_list_from_env("KAIROS_PROXY_ALLOWED_SOURCE_CIDRS"),
+            management_allowed_source_cidrs=_cidr_list_from_env(
+                "KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS"
             ),
         )
 
