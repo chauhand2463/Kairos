@@ -36,6 +36,9 @@ alembic.local.ini
 .docker-*.log
 .freebuff/
 
+# Rust
+target/
+
 # Node / lab frontend
 node_modules/
 labs/aegis-shop/frontend/dist/

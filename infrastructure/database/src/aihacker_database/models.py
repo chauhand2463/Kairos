@@ -221,6 +221,33 @@ class ToolRun(Base):
     limitation: Mapped[str | None] = mapped_column(String(1000))
 
 
+class ToolGrant(Base):
+    """Permission for one tool run to use the gateway. Holds no token value."""
+
+    __tablename__ = "tool_grants"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["assessment_id", "engagement_id"],
+            ["assessments.assessment_id", "assessments.engagement_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("expires_at > created_at", name="time_order"),
+    )
+
+    grant_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    assessment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tool_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    capability: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AssetObservation(Base):
     """One report about one asset; append-only via the migration trigger."""
 

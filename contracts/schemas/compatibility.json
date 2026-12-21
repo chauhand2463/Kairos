@@ -74,10 +74,10 @@
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016)."
       },
       "schema_version": "1.0",
-      "sha256": "e8e11d3644605c9613d5a30a429eaa570c845374c3fae00119244c3d310ea88f"
+      "sha256": "bb7690e2845f0be42e4c3c6d42bd17ba613b3475072dc8197bb7eb32e173fe4a"
     },
     "evidence": {
       "notes": {},
@@ -98,6 +98,34 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "3f7194d58aebbb836d512638686bd670e97157b415f9189fb1d7f7a6f563e5aa"
+    },
+    "gateway_question": {
+      "notes": {
+        "1.0": "New contract: one DNS lookup or web request put to policy (ADR 016)."
+      },
+      "schema_version": "1.0",
+      "sha256": "df9a14717d9138686fdb317b418485565707d5d1b2b7035823ef6e0321e351ac"
+    },
+    "gateway_result": {
+      "notes": {
+        "1.0": "New contract: how an allowed gateway request ended (ADR 016)."
+      },
+      "schema_version": "1.0",
+      "sha256": "d91dffd5ec73bc10e01a9de7d6a6823407e8509bcaecc1b867a80f8404cbfef3"
+    },
+    "gateway_session": {
+      "notes": {
+        "1.0": "New contract: what a tool grant lets the gateway open (ADR 016)."
+      },
+      "schema_version": "1.0",
+      "sha256": "84feebee0fe074e384315eab491ff2cc8a1a923b7d77a1e4e0df7e255e78b111"
+    },
+    "gateway_verdict": {
+      "notes": {
+        "1.0": "New contract: the policy answer and its rate-limit wait (ADR 016)."
+      },
+      "schema_version": "1.0",
+      "sha256": "b6bdae6d82745a16a0daa5b3d043467899c33fd202cc4ced16422240137f17a8"
     },
     "hypothesis": {
       "notes": {},

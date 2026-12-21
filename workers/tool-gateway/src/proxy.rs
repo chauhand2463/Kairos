@@ -1,0 +1,616 @@
+//! HTTP proxy for tools. TLS is opened here so that policy sees every path.
+//!
+//! A denied or failed request closes the connection instead of answering. An
+//! error page written by the gateway would look like the target's own answer.
+
+use std::error::Error;
+use std::fmt;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::http::uri::Authority;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::Serialize;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::{Instant, Sleep, timeout};
+
+use crate::contract::{Outcome, Question, Verdict, WebQuestion, version};
+use crate::control::{ControlError, GRANT_HEADER};
+use crate::session::{Exchange, OpenError, Session, count};
+use crate::{State, dns, tls};
+
+type BoxError = Box<dyn Error + Send + Sync>;
+type ProxyBody = BoxBody<Bytes, BoxError>;
+type ProxyResponse = Response<ProxyBody>;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Returned to hyper to close the connection without any response.
+#[derive(Debug)]
+struct Closed(String);
+
+impl fmt::Display for Closed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for Closed {}
+
+fn closed(reason: impl Into<String>) -> BoxError {
+    Box::new(Closed(reason.into()))
+}
+
+#[derive(Debug, Clone)]
+struct Destination {
+    scheme: &'static str,
+    host: String,
+    port: u16,
+}
+
+impl Destination {
+    fn new(scheme: &'static str, authority: &Authority, port: Option<u16>) -> Option<Self> {
+        let host = authority
+            .host()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        // Credentials in a URL would be sent to the target by mistake.
+        if host.is_empty() || authority.as_str().contains('@') {
+            return None;
+        }
+        Some(Self {
+            scheme,
+            host,
+            port: authority.port_u16().or(port)?,
+        })
+    }
+
+    fn host_header(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        match (self.scheme, self.port) {
+            ("http", 80) | ("https", 443) => host,
+            (_, port) => format!("{host}:{port}"),
+        }
+    }
+}
+
+pub async fn serve(state: Arc<State>, listener: TcpListener) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // Usually out of file descriptors; let running requests finish.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let Ok(permit) = Arc::clone(&state.connections).acquire_owned().await else {
+            return;
+        };
+        let permit = Arc::new(permit);
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let service =
+                service_fn(move |request| front(Arc::clone(&state), Arc::clone(&permit), request));
+            let _ = http_server()
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+        });
+    }
+}
+
+fn http_server() -> hyper::server::conn::http1::Builder {
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(HANDSHAKE_TIMEOUT);
+    builder
+}
+
+async fn front(
+    state: Arc<State>,
+    connection: Arc<OwnedSemaphorePermit>,
+    request: Request<Incoming>,
+) -> Result<ProxyResponse, BoxError> {
+    if request.method() != Method::CONNECT && request.uri().scheme().is_none() {
+        return local(&state, &request).await;
+    }
+    let session = match credentials(request.headers()) {
+        Some(grant) => state.sessions.get(&grant).await,
+        None => None,
+    };
+    let Some(session) = session else {
+        let mut response = text(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "no session\n");
+        response.headers_mut().insert(
+            header::PROXY_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"kairos\""),
+        );
+        return Ok(response);
+    };
+    if request.method() == Method::CONNECT {
+        return Ok(tunnel(&state, &session, connection, request));
+    }
+    let destination = request
+        .uri()
+        .authority()
+        .filter(|_| request.uri().scheme_str() == Some("http"))
+        .and_then(|authority| Destination::new("http", authority, Some(80)));
+    let Some(destination) = destination else {
+        count(&session.counters.denied);
+        return Err(closed("only http:// and CONNECT are proxied"));
+    };
+    guarded(state, session, destination, request).await
+}
+
+/// The gateway's own endpoints. A grant can only open and close its own session.
+async fn local(state: &Arc<State>, request: &Request<Incoming>) -> Result<ProxyResponse, BoxError> {
+    let grant = request
+        .headers()
+        .get(GRANT_HEADER)
+        .and_then(|value| value.to_str().ok());
+    Ok(match (request.method(), request.uri().path(), grant) {
+        (&Method::GET, "/health", _) => text(StatusCode::OK, "ok\n"),
+        (&Method::GET, "/ca.pem", _) => text(StatusCode::OK, &state.authority.certificate_pem),
+        (&Method::POST, "/session", Some(grant)) => match state.sessions.open(state, grant).await {
+            Ok(session) => json(&serde_json::json!({
+                "grant_id": session.info.grant_id,
+                "capability": session.info.capability,
+                "dns_port": session.dns_port,
+                "expires_at": session.info.expires_at,
+            }))?,
+            Err(error) => {
+                eprintln!("session refused: {error}");
+                match error {
+                    OpenError::Control(ControlError::Rejected) | OpenError::Expired => {
+                        text(StatusCode::FORBIDDEN, "grant rejected\n")
+                    }
+                    _ => text(StatusCode::SERVICE_UNAVAILABLE, "unavailable\n"),
+                }
+            }
+        },
+        (&Method::DELETE, "/session", Some(grant)) => match state.sessions.close(grant).await {
+            Some(report) => json(&report)?,
+            None => text(StatusCode::NOT_FOUND, "no session\n"),
+        },
+        _ => text(StatusCode::NOT_FOUND, "not found\n"),
+    })
+}
+
+fn credentials(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::PROXY_AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, encoded) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
+    decoded
+        .split_once(':')
+        .map(|(_, password)| password.to_owned())
+}
+
+/// Accepts CONNECT and serves the tunnel's requests. Nothing is contacted yet.
+fn tunnel(
+    state: &Arc<State>,
+    session: &Arc<Session>,
+    connection: Arc<OwnedSemaphorePermit>,
+    request: Request<Incoming>,
+) -> ProxyResponse {
+    let destination = request
+        .uri()
+        .authority()
+        .and_then(|authority| Destination::new("https", authority, None));
+    let Some(destination) = destination else {
+        count(&session.counters.denied);
+        return text(StatusCode::BAD_REQUEST, "bad authority\n");
+    };
+    let acceptor = match state.authority.acceptor(&destination.host) {
+        Ok(acceptor) => acceptor,
+        Err(error) => {
+            count(&session.counters.denied);
+            eprintln!("no certificate for {:?}: {error}", destination.host);
+            return text(StatusCode::BAD_REQUEST, "bad host\n");
+        }
+    };
+    let (state, session) = (Arc::clone(state), Arc::clone(session));
+    let tasks = session.tasks.clone();
+    tasks.spawn(async move {
+        let _connection = connection;
+        let cancelled = session.cancelled.clone();
+        let counters = Arc::clone(&session);
+        let serving = async move {
+            let accepted = timeout(HANDSHAKE_TIMEOUT, async {
+                let upgraded = hyper::upgrade::on(request).await?;
+                let stream = acceptor.accept(TokioIo::new(upgraded)).await?;
+                Ok::<_, BoxError>(stream)
+            })
+            .await;
+            let Ok(Ok(stream)) = accepted else {
+                // The tool asked for this host and got nothing.
+                count(&counters.counters.failed);
+                return;
+            };
+            let service = service_fn(move |request| {
+                inside(
+                    Arc::clone(&state),
+                    Arc::clone(&session),
+                    destination.clone(),
+                    request,
+                )
+            });
+            let _ = http_server()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        };
+        tokio::select! { () = cancelled.cancelled() => {}, () = serving => {} }
+    });
+    Response::new(empty())
+}
+
+async fn inside(
+    state: Arc<State>,
+    session: Arc<Session>,
+    destination: Destination,
+    request: Request<Incoming>,
+) -> Result<ProxyResponse, BoxError> {
+    // The tunnel was opened for one origin; another Host would be a bypass.
+    let same_origin = request.uri().authority().is_none()
+        && request
+            .headers()
+            .get(header::HOST)
+            .and_then(|value| Authority::try_from(value.as_bytes()).ok())
+            .and_then(|authority| Destination::new("https", &authority, Some(443)))
+            .is_some_and(|host| host.host == destination.host && host.port == destination.port);
+    if !same_origin {
+        count(&session.counters.denied);
+        return Err(closed("request does not match its tunnel"));
+    }
+    guarded(state, session, destination, request).await
+}
+
+async fn guarded(
+    state: Arc<State>,
+    session: Arc<Session>,
+    destination: Destination,
+    request: Request<Incoming>,
+) -> Result<ProxyResponse, BoxError> {
+    let cancelled = session.cancelled.clone();
+    tokio::select! {
+        () = cancelled.cancelled() => Err(closed("session ended")),
+        response = forward(state, session, destination, request) => response,
+    }
+}
+
+async fn forward(
+    state: Arc<State>,
+    session: Arc<Session>,
+    destination: Destination,
+    request: Request<Incoming>,
+) -> Result<ProxyResponse, BoxError> {
+    if !request.body().is_end_stream() {
+        count(&session.counters.denied);
+        return Err(closed("request bodies are not allowed"));
+    }
+    let slot = session
+        .slot()
+        .await
+        .ok_or_else(|| closed("session ended"))?;
+    let mut question = WebQuestion {
+        schema_version: version(),
+        method: request.method().as_str().to_owned(),
+        scheme: destination.scheme.to_owned(),
+        host: destination.host.clone(),
+        port: destination.port,
+        path: match request.uri().path() {
+            "" => "/".to_owned(),
+            path => path.to_owned(),
+        },
+        resolved_ips: Vec::new(),
+    };
+    question.resolved_ips = match destination.host.parse::<IpAddr>() {
+        Ok(address) => vec![address],
+        Err(_) => {
+            // Policy first: a forbidden name must never reach a resolver.
+            ask(&state, &session, &question).await?;
+            match dns::resolve(state.config.dns_upstream, &destination.host).await {
+                Ok(addresses) if addresses.is_empty() => {
+                    count(&session.counters.unresolved);
+                    return Err(closed("host has no address"));
+                }
+                Ok(addresses) => addresses,
+                Err(error) => {
+                    count(&session.counters.failed);
+                    return Err(closed(format!("host lookup failed: {error}")));
+                }
+            }
+        }
+    };
+    let verdict = ask(&state, &session, &question).await?;
+    let mut exchange = Exchange::new(
+        Arc::clone(&state),
+        Arc::clone(&session),
+        verdict.decision_id,
+        slot,
+    );
+    let addresses = question.resolved_ips;
+    if !addresses
+        .iter()
+        .all(|address| state.guard.permits(*address))
+    {
+        exchange.incomplete(Outcome::Failed, "address is on the gateway deny list");
+        return Err(closed("address is on the gateway deny list"));
+    }
+    tokio::time::sleep(Duration::from_millis(verdict.wait_ms)).await;
+
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let sent = tokio::time::timeout_at(
+        deadline,
+        send(&state, &destination, &addresses, &mut exchange, &request),
+    )
+    .await
+    .unwrap_or_else(|_| Err(closed("the target took too long to answer")));
+    let response = match sent {
+        Ok(response) => response,
+        Err(error) => {
+            exchange.incomplete(Outcome::Failed, &error.to_string());
+            return Err(error);
+        }
+    };
+    exchange.status(response.status().as_u16());
+    let (mut parts, body) = response.into_parts();
+    strip_connection_headers(&mut parts.headers);
+    let body = TrackedBody {
+        inner: body,
+        exchange: Some(exchange),
+        limit: state.config.max_response_bytes,
+        deadline: Box::pin(tokio::time::sleep_until(deadline)),
+    };
+    Ok(Response::from_parts(parts, body.boxed()))
+}
+
+/// Returns only allowing verdicts; everything else closes the connection.
+async fn ask(
+    state: &State,
+    session: &Session,
+    question: &WebQuestion,
+) -> Result<Verdict, BoxError> {
+    let question = Question {
+        schema_version: version(),
+        dns: None,
+        web: Some(question.clone()),
+    };
+    match state.control.decide(&session.grant, &question).await {
+        Ok(verdict) if verdict.allows() => Ok(verdict),
+        Ok(verdict) => {
+            count(&session.counters.denied);
+            Err(closed(format!("denied by {}", verdict.decision_id)))
+        }
+        Err(error) => {
+            count(&session.counters.failed);
+            eprintln!("no web decision: {error}");
+            Err(closed(error.to_string()))
+        }
+    }
+}
+
+/// Connects to an approved address only; the hostname is never resolved again.
+async fn send(
+    state: &State,
+    destination: &Destination,
+    addresses: &[IpAddr],
+    exchange: &mut Exchange,
+    request: &Request<Incoming>,
+) -> Result<Response<Incoming>, BoxError> {
+    let mut connected = Err(closed("no address"));
+    for address in addresses {
+        connected = match timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((*address, destination.port)),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => Ok((*address, stream)),
+            Ok(Err(error)) => Err(closed(format!("connection failed: {error}"))),
+            Err(_) => Err(closed("connection timed out")),
+        };
+        if connected.is_ok() {
+            break;
+        }
+    }
+    let (address, stream) = connected?;
+    exchange.connected(address, None);
+    if destination.scheme == "http" {
+        return exchange_http(stream, destination, request).await;
+    }
+    let name = tls::server_name(&destination.host)?;
+    let stream = timeout(HANDSHAKE_TIMEOUT, state.connector.connect(name, stream))
+        .await
+        .map_err(|_| closed("TLS handshake timed out"))?
+        .map_err(|error| closed(format!("TLS failed: {error}")))?;
+    let certificate = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(tls::fingerprint);
+    exchange.connected(address, certificate);
+    exchange_http(stream, destination, request).await
+}
+
+async fn exchange_http<S>(
+    stream: S,
+    destination: &Destination,
+    request: &Request<Incoming>,
+) -> Result<Response<Incoming>, BoxError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    // Ends when the response body is read or dropped.
+    tokio::spawn(connection);
+    let path = request
+        .uri()
+        .path_and_query()
+        .map_or("/", |path| path.as_str());
+    let mut outgoing = Request::new(Empty::<Bytes>::new());
+    *outgoing.method_mut() = request.method().clone();
+    *outgoing.uri_mut() = Uri::try_from(path)?;
+    let mut headers = request.headers().clone();
+    strip_connection_headers(&mut headers);
+    for name in [header::CONTENT_LENGTH, header::EXPECT] {
+        headers.remove(name);
+    }
+    headers.insert(
+        header::HOST,
+        HeaderValue::from_str(&destination.host_header())?,
+    );
+    *outgoing.headers_mut() = headers;
+    Ok(sender.send_request(outgoing).await?)
+}
+
+fn strip_connection_headers(headers: &mut HeaderMap) {
+    let listed: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|name| name.trim().parse().ok())
+        .collect();
+    let fixed = [
+        header::CONNECTION,
+        header::PROXY_AUTHENTICATE,
+        header::PROXY_AUTHORIZATION,
+        header::TE,
+        header::TRAILER,
+        header::TRANSFER_ENCODING,
+        header::UPGRADE,
+        // Would invite the tool to switch to a protocol the gateway cannot see.
+        header::ALT_SVC,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
+        HeaderName::from_static(GRANT_HEADER),
+    ];
+    for name in listed.into_iter().chain(fixed) {
+        headers.remove(name);
+    }
+}
+
+/// Streams the target's body and reports whether all of it arrived. Going over a
+/// limit is an error for the tool, never a shorter body that looks complete.
+struct TrackedBody {
+    inner: Incoming,
+    exchange: Option<Exchange>,
+    limit: u64,
+    deadline: Pin<Box<Sleep>>,
+}
+
+impl TrackedBody {
+    fn stop(
+        &mut self,
+        outcome: Outcome,
+        reason: &str,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if let Some(exchange) = self.exchange.take() {
+            exchange.incomplete(outcome, reason);
+        }
+        Poll::Ready(Some(Err(closed(reason))))
+    }
+}
+
+impl Body for TrackedBody {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if self.deadline.as_mut().poll(context).is_ready() {
+            return self.stop(Outcome::Truncated, "response took too long");
+        }
+        match Pin::new(&mut self.inner).poll_frame(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(frame))) => {
+                let size = frame.data_ref().map_or(0, Bytes::len);
+                let total = self
+                    .exchange
+                    .as_mut()
+                    .map_or(0, |exchange| exchange.received(size));
+                if total > self.limit {
+                    return self.stop(Outcome::Truncated, "response exceeded the size limit");
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                let reason = format!("response broke off: {error}");
+                self.stop(Outcome::Failed, &reason)
+            }
+            Poll::Ready(None) => {
+                if let Some(exchange) = self.exchange.take() {
+                    exchange.complete();
+                }
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        // hyper does not poll again once a body with a known length has ended.
+        // Otherwise the exchange reports itself as interrupted.
+        if self.inner.is_end_stream()
+            && let Some(exchange) = self.exchange.take()
+        {
+            exchange.complete();
+        }
+    }
+}
+
+fn empty() -> ProxyBody {
+    Empty::new().map_err(|never| match never {}).boxed()
+}
+
+fn text(status: StatusCode, message: &str) -> ProxyResponse {
+    let body = Full::new(Bytes::copy_from_slice(message.as_bytes()));
+    let mut response = Response::new(body.map_err(|never| match never {}).boxed());
+    *response.status_mut() = status;
+    response
+}
+
+fn json<T: Serialize>(value: &T) -> Result<ProxyResponse, BoxError> {
+    let mut response = text(StatusCode::OK, &serde_json::to_string(value)?);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
+}

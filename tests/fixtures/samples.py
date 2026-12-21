@@ -38,6 +38,7 @@ from contracts.enums import (
     Decision,
     EvidenceType,
     ExecutionStatus,
+    GatewayOutcome,
     LoginType,
     ModelOutcome,
     ParameterLocation,
@@ -54,6 +55,7 @@ from contracts.enums import (
     SourceType,
     StepOp,
     TaskStatus,
+    ToolCapability,
     ToolRunStatus,
     VerificationLevel,
 )
@@ -70,6 +72,13 @@ from contracts.finding import (
     FindingSeverity,
     Hypothesis,
     ValidationResult,
+)
+from contracts.gateway import (
+    GatewayQuestion,
+    GatewayResult,
+    GatewaySession,
+    GatewayVerdict,
+    GatewayWebRequest,
 )
 from contracts.inventory import (
     InventoryForm,
@@ -708,6 +717,52 @@ def sample_asset_relationship() -> AssetRelationship:
     )
 
 
+def sample_gateway_session() -> GatewaySession:
+    return GatewaySession(
+        grant_id="grt_001",
+        assessment_id="asmt_001",
+        tool_id="httpx",
+        capability=ToolCapability.WEB,
+        max_concurrent_requests=5,
+        expires_at=NOW,
+    )
+
+
+def sample_gateway_question() -> GatewayQuestion:
+    return GatewayQuestion(
+        web=GatewayWebRequest(
+            method="GET",
+            scheme="https",
+            host="app.example.test",
+            port=443,
+            path="/login",
+            resolved_ips=["203.0.113.10"],
+        )
+    )
+
+
+def sample_gateway_verdict() -> GatewayVerdict:
+    return GatewayVerdict(
+        decision_id="dec_001",
+        decision=Decision.ALLOW,
+        reasons=["WITHIN_SCOPE: destination and limits verified"],
+        wait_ms=250,
+    )
+
+
+def sample_gateway_result() -> GatewayResult:
+    return GatewayResult(
+        decision_id="dec_001",
+        outcome=GatewayOutcome.TRUNCATED,
+        http_status=200,
+        bytes_received=1024,
+        connected_ip="203.0.113.10",
+        tls_certificate_sha256=HASH_A,
+        duration_ms=12,
+        detail="response exceeded the size limit",
+    )
+
+
 def sample_contracts() -> dict[str, ContractModel]:
     return {
         "assessment": sample_assessment(),
@@ -746,4 +801,8 @@ def sample_contracts() -> dict[str, ContractModel]:
         "asset_observation": sample_asset_observation(),
         "asset_relationship": sample_asset_relationship(),
         "tool_run": sample_tool_run(),
+        "gateway_session": sample_gateway_session(),
+        "gateway_question": sample_gateway_question(),
+        "gateway_verdict": sample_gateway_verdict(),
+        "gateway_result": sample_gateway_result(),
     }

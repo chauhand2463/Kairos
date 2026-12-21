@@ -104,6 +104,11 @@
       "BLOCKED",
       "CANCELLED"
     ],
+    "GatewayOutcome": [
+      "COMPLETED",
+      "FAILED",
+      "TRUNCATED"
+    ],
     "LoginType": [
       "UI_FORM",
       "API_JSON",
@@ -235,6 +240,11 @@
       "FAILED",
       "BLOCKED",
       "CANCELLED"
+    ],
+    "ToolCapability": [
+      "PASSIVE_SOURCE",
+      "DNS",
+      "WEB"
     ],
     "ToolRunStatus": [
       "SUCCEEDED",

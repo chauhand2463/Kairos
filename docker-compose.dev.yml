@@ -36,6 +36,19 @@ networks:
     ipam:
       config:
         - subnet: 172.23.0.0/16
+  # Tool gateway only (ADR 016). It shares no network with Postgres, and it is
+  # told never to connect to either of these two subnets.
+  gateway-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+  tool-net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.251.0/24
 
 volumes:
   postgres_data:
@@ -163,6 +176,7 @@ services:
       # Token comes from .kairos/api-token so host TUI and API share one value;
       # env KAIROS_API_TOKEN here would silently override the bind-mounted file.
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
+      KAIROS_GATEWAY_TOKEN: ${KAIROS_GATEWAY_TOKEN:-aihacker_dev_only_gateway_token}
       KAIROS_API_HOST: 0.0.0.0
       KAIROS_API_PORT: "8000"
       # /health reports egress_proxy_ok; the proxy health route is open on control-net.
@@ -199,7 +213,10 @@ services:
       - kairos_vault:/app/.kairos/vault
     networks:
       - control-net
+      - gateway-net
     depends_on:
+      postgres:
+        condition: service_healthy
       egress-proxy:
         condition: service_started
       temporal:
@@ -396,6 +413,36 @@ services:
       timeout: 5s
       retries: 60
       start_period: 300s
+    restart: unless-stopped
+
+  # Opt-in until ASM step 4 runs tools through it:
+  #   docker compose -f docker-compose.dev.yml --profile asm up -d --build
+  tool-gateway:
+    profiles: ["asm"]
+    build:
+      context: workers/tool-gateway
+    environment:
+      KAIROS_GATEWAY_LISTEN: 0.0.0.0:8130
+      KAIROS_GATEWAY_CONTROL_URL: http://api:8000
+      KAIROS_GATEWAY_TOKEN: ${KAIROS_GATEWAY_TOKEN:-aihacker_dev_only_gateway_token}
+      # Docker's resolver: knows the lab names and forwards everything else.
+      KAIROS_GATEWAY_DNS_UPSTREAM: 127.0.0.11:53
+      KAIROS_GATEWAY_DENY_CIDRS: 172.31.250.0/24,172.31.251.0/24
+    networks:
+      - gateway-net
+      - tool-net
+      - lab-net
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8130"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
