@@ -62,7 +62,7 @@ number for a Temporal decision that has not been written.
 
 - Step 2 (done, ADR 015): tables, append-only observations and repositories for
   these contracts.
-- Step 3: the tool gateway ADR; deny loopback and link-local addresses even with
+- Step 3 (done, ADR 016): the tool gateway ADR; deny loopback and link-local addresses even with
   a private-range opt-in (ADR 009) before any DNS answer feeds a connection.
 - Before discovery can run: check root domains against the Public Suffix List.
 - Step 6: accept `discovery` through the API and TUI.

@@ -15,6 +15,7 @@ from contracts.interfaces import ObjectStore
 if TYPE_CHECKING:
     from api.event_hub import EventHub
     from api.services.assessment_service import AssessmentService
+    from api.services.gateway_service import GatewayService
     from api.services.report_service import ReportService
 
 
@@ -50,11 +51,16 @@ def get_report_service(connection: HTTPConnection) -> ReportService:
     return cast("ReportService", connection.app.state.report_service)
 
 
+def get_gateway_service(connection: HTTPConnection) -> GatewayService:
+    return cast("GatewayService", connection.app.state.gateway_service)
+
+
 def build_runtime(settings: Settings) -> dict[str, object]:
     """Create shared runtime resources once, when the app starts."""
 
     from api.event_hub import EventHub
     from api.services.assessment_service import AssessmentService
+    from api.services.gateway_service import GatewayService
     from api.services.report_service import ReportService
     from contracts.interfaces import WorkflowEngine
 
@@ -91,4 +97,5 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         "workflow_engine": workflow_engine,
         "assessment_service": service,
         "report_service": report_service,
+        "gateway_service": GatewayService(uow_factory),
     }

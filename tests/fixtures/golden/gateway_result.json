@@ -1,0 +1,11 @@
+{
+  "bytes_received": 1024,
+  "connected_ip": "203.0.113.10",
+  "decision_id": "dec_001",
+  "detail": "response exceeded the size limit",
+  "duration_ms": 12,
+  "http_status": 200,
+  "outcome": "TRUNCATED",
+  "schema_version": "1.0",
+  "tls_certificate_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

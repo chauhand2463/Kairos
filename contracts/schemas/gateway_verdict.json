@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "Decision": {
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "NEEDS_APPROVAL"
+      ],
+      "title": "Decision",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The policy answer. ``wait_ms`` is the reserved rate-limit slot.",
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/Decision"
+    },
+    "decision_id": {
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "reasons": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Reasons",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "wait_ms": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Wait Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "decision_id",
+    "decision",
+    "reasons"
+  ],
+  "title": "GatewayVerdict",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

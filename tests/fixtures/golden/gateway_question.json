@@ -1,0 +1,15 @@
+{
+  "dns": null,
+  "schema_version": "1.0",
+  "web": {
+    "host": "app.example.test",
+    "method": "GET",
+    "path": "/login",
+    "port": 443,
+    "resolved_ips": [
+      "203.0.113.10"
+    ],
+    "schema_version": "1.0",
+    "scheme": "https"
+  }
+}

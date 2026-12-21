@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -31,6 +32,7 @@ from contracts.enums import (
     RelationshipBasis,
     RelationshipType,
     ScopeStatus,
+    ToolCapability,
     ToolRunStatus,
 )
 
@@ -49,6 +51,21 @@ def _columns(contract: ContractModel, *exclude: str) -> dict[str, Any]:
     return {
         key: value.value if isinstance(value, StrEnum) else value for key, value in values.items()
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolGrantRecord:
+    """Permission for one tool run to use the gateway."""
+
+    grant_id: str
+    engagement_id: str
+    assessment_id: str
+    task_id: str
+    tool_id: str
+    capability: ToolCapability
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
 
 
 class RecordConflict(RuntimeError):
@@ -105,6 +122,91 @@ def _observation_contract(row: models.AssetObservation) -> AssetObservation:
         attributes=dict(row.attributes),
         confidence=row.confidence,
     )
+
+
+class ToolGrantRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, grant: ToolGrantRecord, *, token_sha256: str) -> None:
+        self._session.add(
+            models.ToolGrant(
+                grant_id=grant.grant_id,
+                token_sha256=token_sha256,
+                engagement_id=grant.engagement_id,
+                assessment_id=grant.assessment_id,
+                task_id=grant.task_id,
+                tool_id=grant.tool_id,
+                capability=grant.capability.value,
+                created_at=grant.created_at,
+                expires_at=grant.expires_at,
+            )
+        )
+        self._session.flush()
+
+    def find(self, token_sha256: str) -> ToolGrantRecord | None:
+        row = self._session.scalar(
+            select(models.ToolGrant).where(models.ToolGrant.token_sha256 == token_sha256)
+        )
+        if row is None:
+            return None
+        return ToolGrantRecord(
+            grant_id=row.grant_id,
+            engagement_id=row.engagement_id,
+            assessment_id=row.assessment_id,
+            task_id=row.task_id,
+            tool_id=row.tool_id,
+            capability=ToolCapability(row.capability),
+            created_at=row.created_at,
+            expires_at=row.expires_at,
+            revoked_at=row.revoked_at,
+        )
+
+    def revoke(self, grant_id: str, *, now: datetime) -> None:
+        self._session.execute(
+            update(models.ToolGrant)
+            .where(models.ToolGrant.grant_id == grant_id, models.ToolGrant.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+
+    def reserve_rate(self, assessment_id: str, *, rate: float, max_wait: float) -> float | None:
+        """Reserve the next request slot and return how long to wait for it.
+
+        The token bucket may go negative; the debt is the queue. ``None`` means
+        the queue is longer than ``max_wait`` and nothing was reserved.
+        """
+
+        savepoint = self._session.begin_nested()
+        tokens = float(
+            self._session.execute(
+                text(
+                    """
+                    INSERT INTO proxy_rate_tokens AS bucket (bucket_key, tokens, updated_at)
+                    VALUES (
+                        :key,
+                        CAST(:capacity AS double precision) - 1,
+                        clock_timestamp()
+                    )
+                    ON CONFLICT (bucket_key) DO UPDATE SET
+                        tokens = LEAST(
+                            CAST(:capacity AS double precision),
+                            bucket.tokens + GREATEST(0, EXTRACT(EPOCH FROM
+                                clock_timestamp() - bucket.updated_at))
+                                * CAST(:rate AS double precision)
+                        ) - 1,
+                        updated_at = clock_timestamp()
+                    RETURNING tokens
+                    """
+                ),
+                {"key": f"gateway:{assessment_id}", "capacity": max(1.0, rate), "rate": rate},
+            ).scalar_one()
+        )
+        wait = max(0.0, -tokens) / rate
+        if wait > max_wait:
+            savepoint.rollback()
+            return None
+        savepoint.commit()
+        return wait
 
 
 class ToolRunRepository:

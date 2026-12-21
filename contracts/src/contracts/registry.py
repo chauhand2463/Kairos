@@ -17,6 +17,7 @@ from contracts.base import ContractModel
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import DifferentialControl, Finding, Hypothesis, ValidationResult
+from contracts.gateway import GatewayQuestion, GatewayResult, GatewaySession, GatewayVerdict
 from contracts.inventory import (
     InventoryForm,
     InventoryObject,
@@ -75,4 +76,8 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "AssetObservation": AssetObservation,
     "AssetRelationship": AssetRelationship,
     "ToolRun": ToolRun,
+    "GatewaySession": GatewaySession,
+    "GatewayQuestion": GatewayQuestion,
+    "GatewayVerdict": GatewayVerdict,
+    "GatewayResult": GatewayResult,
 }

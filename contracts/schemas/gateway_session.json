@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "ToolCapability": {
+      "description": "The one kind of network use a reconnaissance tool is allowed.",
+      "enum": [
+        "PASSIVE_SOURCE",
+        "DNS",
+        "WEB"
+      ],
+      "title": "ToolCapability",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a valid grant lets the gateway open for one tool run.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "capability": {
+      "$ref": "#/$defs/ToolCapability"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "grant_id": {
+      "title": "Grant Id",
+      "type": "string"
+    },
+    "max_concurrent_requests": {
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Max Concurrent Requests",
+      "type": "integer"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tool_id": {
+      "title": "Tool Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "grant_id",
+    "assessment_id",
+    "tool_id",
+    "capability",
+    "max_concurrent_requests",
+    "expires_at"
+  ],
+  "title": "GatewaySession",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

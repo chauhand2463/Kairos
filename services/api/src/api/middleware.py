@@ -8,6 +8,7 @@ policy engine; they only make abuse cheaper to reject.
 
 from __future__ import annotations
 
+import hmac
 import math
 import threading
 import time
@@ -22,6 +23,18 @@ from contracts.api_models import ApiError
 EXEMPT_PATHS = frozenset(
     {"/health", "/healthz", "/readyz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
 )
+
+GATEWAY_TOKEN_HEADER = "x-kairos-gateway-token"  # noqa: S105 - a header name
+
+
+def is_gateway_token(value: str | None, settings: Settings) -> bool:
+    """Constant-time check; False when no gateway credential is configured."""
+
+    expected = settings.gateway_token
+    if not expected or value is None:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), value.encode("utf-8"))
+
 
 SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("x-content-type-options", "nosniff"),
@@ -199,6 +212,13 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
         if scope["method"] == "OPTIONS" or scope["path"] in EXEMPT_PATHS:
+            await self.app(scope, receive, send)
+            return
+        # The gateway asks once per tool request, and the engagement's own rate
+        # limit governs those. Only the authenticated gateway skips this one.
+        if scope["path"].startswith("/gateway/") and is_gateway_token(
+            Headers(scope=scope).get(GATEWAY_TOKEN_HEADER), self.settings
+        ):
             await self.app(scope, receive, send)
             return
 

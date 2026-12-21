@@ -389,6 +389,22 @@ class ToolRunStatus(StrEnum):
     BLOCKED = "BLOCKED"
 
 
+class ToolCapability(StrEnum):
+    """The one kind of network use a reconnaissance tool is allowed."""
+
+    PASSIVE_SOURCE = "PASSIVE_SOURCE"
+    DNS = "DNS"
+    WEB = "WEB"
+
+
+class GatewayOutcome(StrEnum):
+    """How an allowed gateway request ended. Only COMPLETED is a full answer."""
+
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    TRUNCATED = "TRUNCATED"
+
+
 ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ActionType": ActionType,
     "RiskLevel": RiskLevel,
@@ -421,4 +437,6 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "RelationshipType": RelationshipType,
     "RelationshipBasis": RelationshipBasis,
     "ToolRunStatus": ToolRunStatus,
+    "ToolCapability": ToolCapability,
+    "GatewayOutcome": GatewayOutcome,
 }

@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "GatewayDnsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "record_type": {
+          "pattern": "^[A-Z0-9]{1,16}$",
+          "title": "Record Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "record_type"
+      ],
+      "title": "GatewayDnsQuery",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "GatewayWebRequest": {
+      "additionalProperties": false,
+      "description": "One proposed request.\n\nThe gateway asks twice. Without ``resolved_ips`` it asks whether it may look\nthe host up, so a forbidden name never reaches a resolver. With them it asks\nwhether it may connect; only that answer reserves a request.",
+      "properties": {
+        "host": {
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Host",
+          "type": "string"
+        },
+        "method": {
+          "pattern": "^[A-Z]{1,16}$",
+          "title": "Method",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "pattern": "^/[^?#]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "resolved_ips": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Resolved Ips",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "scheme": {
+          "enum": [
+            "http",
+            "https"
+          ],
+          "title": "Scheme",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "scheme",
+        "host",
+        "port",
+        "path"
+      ],
+      "title": "GatewayWebRequest",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Exactly one proposed lookup or web request.",
+  "properties": {
+    "dns": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GatewayDnsQuery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "web": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GatewayWebRequest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "title": "GatewayQuestion",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

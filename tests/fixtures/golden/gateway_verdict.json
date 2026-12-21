@@ -1,0 +1,9 @@
+{
+  "decision": "ALLOW",
+  "decision_id": "dec_001",
+  "reasons": [
+    "WITHIN_SCOPE: destination and limits verified"
+  ],
+  "schema_version": "1.0",
+  "wait_ms": 250
+}

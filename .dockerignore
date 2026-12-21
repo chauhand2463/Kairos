@@ -7,6 +7,7 @@
 .mypy_cache
 .ruff_cache
 htmlcov
+workers/tool-gateway/target
 dist
 build
 *.egg-info
