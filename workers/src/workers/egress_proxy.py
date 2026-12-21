@@ -914,7 +914,7 @@ def create_proxy_app(
     ]
 
     @app.middleware("http")
-    async def source_ip_acl(request: Request, call_next: Callable) -> Any:
+    async def source_ip_acl(request: Request, call_next: Callable[[Request], Any]) -> Any:
         path = request.url.path
         if path == "/health" or path.startswith("/proxy/"):
             allowed_networks = management_allowed_networks
