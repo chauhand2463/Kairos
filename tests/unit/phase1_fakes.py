@@ -681,12 +681,32 @@ class FakeProxyExchangeRepository:
         self._store.proxy_exchanges[exchange_id] = row
         return row
 
-    def list(self, assessment_id: str) -> list[ProxyExchangeRow]:
-        return [
+    def list(
+        self,
+        *,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[ProxyExchangeRow], int]:
+        rows = [
             row
             for row in self._store.proxy_exchanges.values()
-            if row.assessment_id == assessment_id
+            if (assessment_id is None or row.assessment_id == assessment_id)
+            and (method is None or row.method == method.upper())
+            and (status_code is None or row.status_code == status_code)
+            and (decision is None or row.decision == decision)
+            and (
+                search is None
+                or search.lower() in row.url.lower()
+                or search.lower() in row.method.lower()
+            )
         ]
+        rows.sort(key=lambda row: row.created_at, reverse=True)
+        return rows[offset : offset + limit], len(rows)
 
     def get(self, exchange_id: str) -> ProxyExchangeRow | None:
         return self._store.proxy_exchanges.get(exchange_id)

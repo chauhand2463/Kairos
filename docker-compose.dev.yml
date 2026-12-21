@@ -17,6 +17,8 @@
 name: ai-hacker-dev
 
 networks:
+  # Subnets are pinned so the proxy deny list can target exactly the
+  # control-plane and worker networks without blocking the lab subnet.
   control-net:
     driver: bridge
     ipam:
@@ -85,7 +87,7 @@ services:
     networks:
       - control-net
     depends_on:
-      api:
+      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "tctl", "--address", "temporal:7233", "cluster", "health"]
@@ -157,10 +159,8 @@ services:
       - --port
       - "8000"
     environment:
-      KAIROS_API_URL: http://api:8000
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
-      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_API_HOST: 0.0.0.0
       KAIROS_API_PORT: "8000"
@@ -200,7 +200,7 @@ services:
       - control-net
     depends_on:
       egress-proxy:
-        condition: service_healthy
+        condition: service_started
       temporal:
         condition: service_healthy
     healthcheck:
@@ -227,11 +227,9 @@ services:
     command:
       - kairos-workflow-worker
     environment:
-      KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
-      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_URL: http://worker:8120
+      KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       # The runner reads evidence artifacts to build the inventory and to
       # validate differential test/control pairs. It must see the same object
       # volume the API and worker write.
@@ -291,12 +289,9 @@ services:
     command:
       - kairos-worker
     environment:
-      # WorkerSettings requires a DSN but the worker never writes PostgreSQL.
-      KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       KAIROS_PROXY_URL: http://egress-proxy:8118
+      KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
       KAIROS_WORKER_HOST: 0.0.0.0
       KAIROS_WORKER_PORT: "8120"
@@ -384,9 +379,9 @@ services:
     networks:
       - control-net
       - worker-net
-    depends_on:
-      api:
-        condition: service_healthy
+    # No depends_on: the egress proxy connects to the API lazily and retries,
+    # so it does not need to block on api's health check (which would create
+    # a dependency cycle: api -> egress-proxy -> api).
     healthcheck:
       test:
         - "CMD"
@@ -526,7 +521,7 @@ services:
       TLS_KEY_PASSWORD: passw0rd
       TLS_KEY_ALIAS: identity
     depends_on:
-      api:
+      crapi-postgres:
         condition: service_healthy
       crapi-mongodb:
         condition: service_healthy
@@ -566,7 +561,7 @@ services:
       FILES_LIMIT: "1000"
       TLS_ENABLED: "false"
     depends_on:
-      api:
+      crapi-postgres:
         condition: service_healthy
       crapi-mongodb:
         condition: service_healthy

@@ -726,3 +726,114 @@ def test_finding_replay_reads_persisted_validations_and_provenance(
     assert replay["model_id"] == "glm-4-plus"
     assert replay["validations"][0]["markers_matched"] == ["marker:<kx0123456789abcdef>"]
     assert replay["validations"][0]["reasons"] == ["the signal appears only in the test exchange"]
+
+
+def test_proxy_router_persists_traffic_and_serves_proxy_state(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    assessment_id = _create(client, auth)
+
+    # Proxy endpoints require the bearer API token (not the old custom header).
+    assert client.get("/proxy/traffic").status_code == 401
+    assert client.get(f"/proxy/rules/{assessment_id}").status_code == 401
+    old_header = {"X-Kairos-Proxy-Token": "test-token"}
+    assert client.get("/proxy/traffic", headers=old_header).status_code == 401
+
+    rules = client.get(f"/proxy/rules/{assessment_id}", headers=auth)
+    assert rules.status_code == 200, rules.text
+    assert rules.json()["target"]["origins"] == ["http://aegis-shop:8000"]
+
+    state = client.get(f"/proxy/assessments/{assessment_id}/state", headers=auth)
+    assert state.status_code == 200, state.text
+    assert state.json()["state"] == "CREATED"
+    assert state.json()["requests_used"] == 0
+
+    now = datetime.now(UTC).isoformat()
+    exchange_id = "px_integration_001"
+    traffic = {
+        "exchange_id": exchange_id,
+        "assessment_id": assessment_id,
+        "action_id": "action_integration_001",
+        "method": "GET",
+        "url": "http://aegis-shop:8000/api/me",
+        "status_code": 200,
+        "response_time_ms": 17,
+        "request_headers": {"accept": "application/json"},
+        "request_body_b64": None,
+        "response_headers": {"content-type": "application/json"},
+        "response_body_b64": "eyJvayI6dHJ1ZX0=",
+        "resolved_ips": ["93.184.216.34"],
+        "decision": "ALLOW",
+        "error_code": None,
+        "created_at": now,
+    }
+    posted = client.post("/proxy/traffic", headers=auth, json=traffic)
+    assert posted.status_code == 200, posted.text
+
+    listed = client.get("/proxy/traffic", headers=auth, params={"assessment_id": assessment_id})
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["total"] == 1
+    assert body["items"][0]["exchange_id"] == exchange_id
+    assert body["items"][0]["response_time_ms"] == 17
+
+    detail = client.get(f"/proxy/traffic/{exchange_id}", headers=auth)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["response_body_b64"] == "eyJvayI6dHJ1ZX0="
+
+    har_response = client.get("/proxy/traffic/export.har", headers=auth)
+    assert har_response.status_code == 200
+    assert har_response.headers["content-encoding"] == "gzip"
+    assert har_response.headers["x-kairos-har-format"] == "1.2"
+    har = json.loads(har_response.content)
+    assert har["log"]["version"] == "1.2"
+    assert har["log"]["entries"][0]["request"]["url"] == "http://aegis-shop:8000/api/me"
+    assert har["log"]["entries"][0]["response"]["status"] == 200
+
+    audit = client.post(
+        "/proxy/audit",
+        headers=auth,
+        json={
+            "event_type": "POLICY_DECISION",
+            "actor": "egress-proxy",
+            "action": "forward",
+            "timestamp": now,
+            "assessment_id": assessment_id,
+            "decision": "ALLOW",
+            "policy_version": "policy-1.0.0",
+            "payload": {"reasons": ["WITHIN_SCOPE"]},
+        },
+    )
+    assert audit.status_code == 200, audit.text
+    outbox = client.post(
+        "/proxy/outbox",
+        headers=auth,
+        json={
+            "assessment_id": assessment_id,
+            "event_type": "policy.evaluated",
+            "payload": {"decision": "ALLOW"},
+            "created_at": now,
+        },
+    )
+    assert outbox.status_code == 200, outbox.text
+    events = client.get(f"/assessments/{assessment_id}/events", headers=auth).json()
+    assert "policy.evaluated" in [event["event_type"] for event in events["items"]]
+
+    increment = client.post(
+        f"/proxy/assessments/{assessment_id}/requests",
+        headers=auth,
+        json={"action_id": "action_integration_001", "max_total": 5},
+    )
+    assert increment.status_code == 200, increment.text
+    assert increment.json()["consumed"] == 1
+
+    exhausted = client.post(
+        f"/proxy/assessments/{assessment_id}/requests",
+        headers=auth,
+        json={"action_id": "action_integration_002", "max_total": 1},
+    )
+    assert exhausted.status_code == 429
+
+    after = client.get(f"/proxy/assessments/{assessment_id}/state", headers=auth).json()
+    assert after["requests_used"] == 1

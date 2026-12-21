@@ -23,6 +23,7 @@ from tests.unit.phase1_fakes import UNIT_TEST_NOW, InMemoryObjectStore, Recordin
 from workers.control import ProxyClient, Worker, create_worker_app
 from workers.models import ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
+from workers.token import verify_token
 
 ASSESSMENT_ID = "asmt_001"
 ORIGIN = "http://shop.example.test:8000"
@@ -126,7 +127,11 @@ def test_proxy_client_sends_auth_and_typed_payloads() -> None:
     sent = transport.requests[0]
     assert sent.method == "POST"
     assert str(sent.url) == "http://proxy.invalid:8118/forward"
-    assert sent.headers["Proxy-Authorization"] == "Bearer unit-token"
+    scheme, _, signed = sent.headers["Proxy-Authorization"].partition(" ")
+    assert scheme == "Bearer"
+    claims = verify_token(signing_key="unit-token", token=signed)
+    assert claims["job_id"] == ASSESSMENT_ID
+    assert claims["scope"] == ORIGIN
     assert json.loads(sent.content)["assessment_id"] == ASSESSMENT_ID
 
     report = PreflightReport(
@@ -263,13 +268,13 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
         invalid = client.post(
             "/execute",
             json={"intent": {"action_id": 42}},
-            headers={"Proxy-Authorization": "Bearer unit-token"},
+            headers={"X-Kairos-Worker-Token": "unit-token"},
         )
         assert invalid.status_code == 422
         accepted = client.post(
             "/execute",
             json=payload,
-            headers={"Proxy-Authorization": "Bearer unit-token"},
+            headers={"X-Kairos-Worker-Token": "unit-token"},
         )
         assert accepted.status_code == 200
         assert accepted.json()["execution"]["status"] == "SUCCEEDED"
@@ -314,7 +319,7 @@ def test_worker_preflight_exposes_exactly_one_report_wrapper() -> None:
         response = client.post(
             "/preflight",
             json={"assessment_id": ASSESSMENT_ID, "origin": ORIGIN},
-            headers={"Proxy-Authorization": "Bearer unit-token"},
+            headers={"X-Kairos-Worker-Token": "unit-token"},
         )
 
     assert response.status_code == 200

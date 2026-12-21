@@ -14,13 +14,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def _token_signing_key_from_env() -> str | None:
-    """Read the token signing key from an env var or a mounted secret file."""
+def _secret_from_env(env_var: str, file_env_var: str) -> str | None:
+    """Read a secret from an env var or a mounted secret file."""
 
-    direct = os.environ.get("KAIROS_TOKEN_SIGNING_KEY")
+    direct = os.environ.get(env_var)
     if direct:
         return direct
-    path = os.environ.get("KAIROS_TOKEN_SIGNING_KEY_FILE")
+    path = os.environ.get(file_env_var)
     if path:
         value = Path(path).read_text(encoding="utf-8").strip()
         return value or None
@@ -51,14 +51,20 @@ def _control_plane_deny_list_from_env() -> list[str]:
     return entries
 
 
-def _cidr_list_from_env(name: str) -> list[str]:
+def _cidr_list_from_env(name: str) -> tuple[list[str], bool]:
     """Read a comma-separated list of CIDR/IP strings from an environment variable.
 
-    Each entry is validated as a parseable IP network. Empty or unset variables
-    yield an empty list, which means the ACL is not enforced for that route
-    group (operator must configure explicitly for production).
+    Returns ``(entries, configured)`` where ``configured`` is True when the
+    environment variable was explicitly set (even to an empty string).
+    Each entry is validated as a parseable IP network. An unset variable
+    yields ``([], False)`` (no enforcement, backward compatible). An explicitly
+    empty variable yields ``([], True)`` which means fail-closed: deny all.
+    Invalid CIDRs raise ``ValueError`` so a bad config cannot silently open
+    access.
     """
-    raw = os.environ.get(name, "")
+    raw = os.environ.get(name)
+    if raw is None:
+        return [], False
     entries: list[str] = []
     for item in raw.split(","):
         item = item.strip()
@@ -69,7 +75,7 @@ def _cidr_list_from_env(name: str) -> list[str]:
         except ValueError:
             raise ValueError(f"invalid {name} entry: {item!r}") from None
         entries.append(item)
-    return entries
+    return entries, True
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,14 +106,26 @@ class WorkerSettings:
     # Source-IP ACLs (Finding 7). Comma-separated CIDR/IP lists read from env.
     proxy_allowed_source_cidrs: list[str] = field(default_factory=list)
     management_allowed_source_cidrs: list[str] = field(default_factory=list)
+    # Whether the corresponding ACL env var was explicitly configured.
+    # When True and the CIDR list is empty, the middleware denies all requests
+    # for that route group (fail-closed). When False, no enforcement happens
+    # (backward compatible for development).
+    _proxy_acl_configured: bool = field(default=False)
+    _management_acl_configured: bool = field(default=False)
 
     @classmethod
     def from_env(cls) -> WorkerSettings:
+        proxy_cidrs, proxy_configured = _cidr_list_from_env("KAIROS_PROXY_ALLOWED_SOURCE_CIDRS")
+        management_cidrs, management_configured = _cidr_list_from_env(
+            "KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS"
+        )
         return cls(
             api_url=os.environ.get("KAIROS_API_URL", "http://127.0.0.1:8000"),
-            api_token=os.environ.get("KAIROS_API_TOKEN"),
-            worker_token=os.environ.get("KAIROS_WORKER_TOKEN"),
-            token_signing_key=_token_signing_key_from_env(),
+            api_token=_secret_from_env("KAIROS_API_TOKEN", "KAIROS_API_TOKEN_FILE"),
+            worker_token=_secret_from_env("KAIROS_WORKER_TOKEN", "KAIROS_WORKER_TOKEN_FILE"),
+            token_signing_key=_secret_from_env(
+                "KAIROS_TOKEN_SIGNING_KEY", "KAIROS_TOKEN_SIGNING_KEY_FILE"
+            ),
             control_plane_deny_list=_control_plane_deny_list_from_env(),
             proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
@@ -127,10 +145,10 @@ class WorkerSettings:
             vault_key_path=(
                 Path(env) if (env := os.environ.get("KAIROS_VAULT_KEY_PATH")) else None
             ),
-            proxy_allowed_source_cidrs=_cidr_list_from_env("KAIROS_PROXY_ALLOWED_SOURCE_CIDRS"),
-            management_allowed_source_cidrs=_cidr_list_from_env(
-                "KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS"
-            ),
+            proxy_allowed_source_cidrs=proxy_cidrs,
+            management_allowed_source_cidrs=management_cidrs,
+            _proxy_acl_configured=proxy_configured,
+            _management_acl_configured=management_configured,
         )
 
     def __repr__(self) -> str:
