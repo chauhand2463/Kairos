@@ -8,6 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from contracts.api_models import AuthProfileDraft, CreateAssessmentRequest
+from contracts.assessment import EngagementConstraints
+from contracts.enums import ScanProfile
 
 
 def _request(**overrides: object) -> CreateAssessmentRequest:
@@ -26,6 +28,44 @@ def test_create_request_accepts_explicit_origin() -> None:
     request = _request()
     assert request.target_origins == ["http://aegis-shop:8000"]
     assert request.permitted_profiles == ["anonymous"]
+
+
+def test_create_request_defaults_allow_every_active_probe_category() -> None:
+    request = _request(scan_profile="ACTIVE")
+    assert {"injection", "access_control"} <= set(request.constraints.allowed_categories)
+    assert not {"injection", "access_control"} & set(request.constraints.prohibited_categories)
+
+
+@pytest.mark.parametrize("profile", ["ACTIVE", "DEEP", "WEAPONIZED"])
+def test_create_request_rejects_deep_profiles_without_matching_active_categories(
+    profile: str,
+) -> None:
+    overrides: dict[str, object] = {
+        "scan_profile": profile,
+        "constraints": EngagementConstraints(
+            allowed_categories=["reconnaissance", "authorization"],
+            prohibited_categories=["denial_of_service", "persistence"],
+        ),
+    }
+    if profile == "WEAPONIZED":
+        overrides["allow_weaponized"] = True
+    with pytest.raises(ValueError, match="matching its active checks"):
+        _request(**overrides)
+
+
+def test_create_request_rejects_active_profile_when_matching_category_is_prohibited() -> None:
+    constraints = EngagementConstraints(
+        allowed_categories=["injection", "access_control"],
+        prohibited_categories=["injection", "access_control"],
+    )
+    with pytest.raises(ValueError, match="matching its active checks"):
+        _request(scan_profile="ACTIVE", constraints=constraints)
+
+
+def test_passive_profile_does_not_require_active_categories() -> None:
+    constraints = EngagementConstraints(allowed_categories=["reconnaissance"])
+    request = _request(scan_profile="PASSIVE", constraints=constraints)
+    assert request.scan_profile is ScanProfile.PASSIVE
 
 
 def test_create_request_rejects_wildcard_without_opt_in() -> None:

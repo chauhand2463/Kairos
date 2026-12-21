@@ -121,6 +121,13 @@ The policy engine is the authority. A client cannot raise the ceiling by
 sending a higher `scan_profile` value alone, and `WEAPONIZED` additionally
 requires the explicit authorization opt-in.
 
+Profiles deeper than `PASSIVE` only run deterministic active probes whose
+category is both allowed and not prohibited. The default constraints include
+both active-probe categories (`injection` and `access_control`). Creating a
+non-`PASSIVE` assessment whose constraints leave neither category effectively
+allowed is rejected, and start is blocked if a previously stored rule set has
+the same mismatch, so an active profile can never silently degrade to passive.
+
 ## 4. Scope, auth profiles and dry-run policy checks
 
 ```bash

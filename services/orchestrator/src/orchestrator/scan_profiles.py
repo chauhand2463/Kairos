@@ -16,6 +16,7 @@ route/parameter inventory that is itself backed by verified evidence.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,7 +27,11 @@ from evidence.hashing import canonical_json_bytes, sha256_hex
 from policy_engine.validators import intent_violations, path_allowed
 
 from contracts.action import ActionIntent, Target
-from contracts.assessment import EngagementRules
+from contracts.assessment import (
+    ACTIVE_CHECK_CATEGORIES,
+    EngagementRules,
+    has_active_check_category,
+)
 from contracts.enums import (
     ActionType,
     ParameterLocation,
@@ -41,6 +46,8 @@ from orchestrator.analysis import (
     CHECK_SQL_ERROR,
 )
 from orchestrator.discovery import template_segment
+
+logger = logging.getLogger(__name__)
 
 PROFILE_MAX_PROBES: dict[ScanProfile, int] = {
     ScanProfile.PASSIVE: 0,
@@ -357,6 +364,15 @@ def plan_active_probes(
     requested = limit if limit is not None else PROFILE_MAX_PROBES[profile]
     cap = min(requested, PROFILE_MAX_PROBES[profile])
     if cap < 1:
+        return []
+    if not has_active_check_category(rules.constraints):
+        logger.warning(
+            "scan profile %s has no allowed category matching its active checks (%s); "
+            "no active probes will be planned for %s",
+            profile.value,
+            ", ".join(sorted(ACTIVE_CHECK_CATEGORIES)),
+            assessment_id,
+        )
         return []
 
     # Destructive testing is outside this planner regardless of profile. A
