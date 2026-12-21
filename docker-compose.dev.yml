@@ -160,7 +160,8 @@ services:
       - "8000"
     environment:
       AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
+      # Token comes from .kairos/api-token so host TUI and API share one value;
+      # env KAIROS_API_TOKEN here would silently override the bind-mounted file.
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_API_HOST: 0.0.0.0
       KAIROS_API_PORT: "8000"
@@ -346,7 +347,8 @@ services:
       - kairos-egress-proxy
     environment:
       KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
+      # Same token file as the API and host TUI (read-only bind mount below).
+      KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
       KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
