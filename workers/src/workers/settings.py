@@ -14,13 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-def _token_signing_key_from_env() -> str | None:
-    """Read the token signing key from an env var or a mounted secret file."""
+def _secret_from_env(env_var: str, file_env_var: str) -> str | None:
+    """Read a secret from an env var or a mounted secret file."""
 
-    direct = os.environ.get("KAIROS_TOKEN_SIGNING_KEY")
+    direct = os.environ.get(env_var)
     if direct:
         return direct
-    path = os.environ.get("KAIROS_TOKEN_SIGNING_KEY_FILE")
+    path = os.environ.get(file_env_var)
     if path:
         value = Path(path).read_text(encoding="utf-8").strip()
         return value or None
@@ -81,9 +81,11 @@ class WorkerSettings:
     def from_env(cls) -> WorkerSettings:
         return cls(
             api_url=os.environ.get("KAIROS_API_URL", "http://127.0.0.1:8000"),
-            api_token=os.environ.get("KAIROS_API_TOKEN"),
-            worker_token=os.environ.get("KAIROS_WORKER_TOKEN"),
-            token_signing_key=_token_signing_key_from_env(),
+            api_token=_secret_from_env("KAIROS_API_TOKEN", "KAIROS_API_TOKEN_FILE"),
+            worker_token=_secret_from_env("KAIROS_WORKER_TOKEN", "KAIROS_WORKER_TOKEN_FILE"),
+            token_signing_key=_secret_from_env(
+                "KAIROS_TOKEN_SIGNING_KEY", "KAIROS_TOKEN_SIGNING_KEY_FILE"
+            ),
             control_plane_deny_list=_control_plane_deny_list_from_env(),
             proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),

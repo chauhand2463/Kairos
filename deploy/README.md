@@ -12,8 +12,9 @@ manager) before `docker compose -f docker-compose.prod.yml up`:
 |---|---|
 | `secrets/postgres_password` | Password for the `aihacker` database role. |
 | `secrets/pgpass` | `postgres:5432:aihacker:aihacker:<same password>` (libpq passfile). |
-| `secrets/api_token` | Operator bearer token for `api.<domain>`. |
-| `secrets/worker_token` | Shared control token for runner/api and worker/proxy. |
+| `secrets/api_token` | Operator bearer token for `api.<domain>` and egress-proxy control-plane calls. |
+| `secrets/worker_token` | Control token for runner-to-worker requests. |
+| `secrets/token_signing_key` | HMAC key for short-lived signed worker-to-proxy tokens. |
 | `secrets/tunnel_token` | Cloudflare Tunnel token (only for `--profile tunnel`). |
 
 On Linux:
@@ -22,6 +23,7 @@ On Linux:
 install -d -m 700 deploy/secrets
 printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/api_token
 printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/worker_token
+printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/token_signing_key
 printf '%s\n' "$(openssl rand -base64 32 | tr -d '/+=' | cut -c1-32)" > deploy/secrets/postgres_password
 printf 'postgres:5432:aihacker:aihacker:%s\n' "$(cat deploy/secrets/postgres_password)" > deploy/secrets/pgpass
 chmod 600 deploy/secrets/*

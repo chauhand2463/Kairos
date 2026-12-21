@@ -25,7 +25,6 @@ from contracts.enums import ActionType, AssessmentState, Decision, ErrorCode, Ri
 from tests.fixtures.samples import LATER
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
-    FakeUnitOfWorkFactory,
     InMemoryWorkflowStore,
     RecordingTransport,
 )
@@ -93,6 +92,17 @@ def _settings() -> WorkerSettings:
     )
 
 
+def _assessment_state(store: InMemoryWorkflowStore) -> dict[str, Any]:
+    row = store.row
+    return {
+        "state": row.assessment.state.value,
+        "paused": row.paused,
+        "requests_used": row.requests_used,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "created_at": row.assessment.created_at.isoformat(),
+    }
+
+
 def _proxy(
     store: InMemoryWorkflowStore,
     transport: RecordingTransport | None,
@@ -108,7 +118,7 @@ def _proxy(
         clock=lambda: UNIT_TEST_NOW,
         limiter=limiter,
         rules_fetch=lambda aid: store.rules,
-        assessment_fetch=lambda aid: store.assessment,
+        assessment_fetch=lambda aid: _assessment_state(store),
     )
 
 
@@ -231,9 +241,11 @@ def test_denials_happen_before_dns_or_any_connection() -> None:
         assert response.status is None
         assert response.response_b64 is None
         assert transport.requests == []
-        # Request budget incremented via API call
-        req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
-        assert len(req_calls) == used
+        # Denied requests never consume the request budget.
+        req_calls = [
+            c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"
+        ]
+        assert req_calls == []
         # Audit event sent via API
         audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
         assert len(audit_calls) == 1
@@ -318,7 +330,7 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
         transport=transport,
         clock=lambda: UNIT_TEST_NOW,
         rules_fetch=lambda aid: store.rules,
-        assessment_fetch=lambda aid: store.assessment,
+        assessment_fetch=lambda aid: _assessment_state(store),
     )
     payload = {"assessment_id": ASSESSMENT_ID, "origin": ORIGIN}
     with TestClient(app) as client:
@@ -558,15 +570,17 @@ def test_response_size_cap_denies_oversized_body() -> None:
     settings = replace(_settings(), max_response_bytes=3)
     store = InMemoryWorkflowStore(rules=_rules())
     transport = RecordingTransport(status_code=200, content=b"abcd")
-    response = _proxy(store, transport, settings=settings).forward(_forward(transport))
+    proxy = _proxy(store, transport, settings=settings)
+    response = proxy.forward(_forward(transport))
 
     assert response.decision.decision is Decision.DENY
     assert response.status == 200
     assert response.body_b64 is None
     assert response.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
-    exchange = next(iter(store.proxy_exchanges.values()))
-    assert exchange.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
-    assert exchange.response_body_b64 is None
+    traffic = [c[1] for c in proxy._api_pending if c[0] == "/proxy/traffic"]
+    assert len(traffic) == 1
+    assert traffic[0]["error_code"] == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    assert traffic[0]["response_body_b64"] is None
 
 
 def test_header_map_preserves_repeated_set_cookie_values() -> None:

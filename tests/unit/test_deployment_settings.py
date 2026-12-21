@@ -11,8 +11,15 @@ from workers.settings import WorkerSettings
 
 
 def _clear_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("KAIROS_TOKEN_SIGNING_KEY", raising=False)
-    monkeypatch.delenv("KAIROS_TOKEN_SIGNING_KEY_FILE", raising=False)
+    for name in (
+        "KAIROS_TOKEN_SIGNING_KEY",
+        "KAIROS_TOKEN_SIGNING_KEY_FILE",
+        "KAIROS_API_TOKEN",
+        "KAIROS_API_TOKEN_FILE",
+        "KAIROS_WORKER_TOKEN",
+        "KAIROS_WORKER_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_worker_settings_read_control_token_from_file(
@@ -39,6 +46,44 @@ def test_worker_settings_prefer_an_explicit_env_token(
     monkeypatch.setenv("KAIROS_TOKEN_SIGNING_KEY", "direct-token")
 
     assert WorkerSettings.from_env().token_signing_key == "direct-token"
+
+
+def test_worker_settings_read_api_and_worker_tokens_from_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_token_env(monkeypatch)
+    api_file = tmp_path / "api-token"
+    api_file.write_text("api-file-token\n", encoding="utf-8")
+    worker_file = tmp_path / "worker-token"
+    worker_file.write_text("worker-file-token\n", encoding="utf-8")
+    monkeypatch.setenv("KAIROS_API_TOKEN_FILE", str(api_file))
+    monkeypatch.setenv("KAIROS_WORKER_TOKEN_FILE", str(worker_file))
+
+    settings = WorkerSettings.from_env()
+
+    assert settings.api_token == "api-file-token"
+    assert settings.worker_token == "worker-file-token"
+    assert "api-file-token" not in repr(settings)
+    assert "worker-file-token" not in repr(settings)
+
+
+def test_worker_settings_prefer_explicit_api_and_worker_tokens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_token_env(monkeypatch)
+    api_file = tmp_path / "api-token"
+    api_file.write_text("api-file-token", encoding="utf-8")
+    worker_file = tmp_path / "worker-token"
+    worker_file.write_text("worker-file-token", encoding="utf-8")
+    monkeypatch.setenv("KAIROS_API_TOKEN_FILE", str(api_file))
+    monkeypatch.setenv("KAIROS_WORKER_TOKEN_FILE", str(worker_file))
+    monkeypatch.setenv("KAIROS_API_TOKEN", "direct-api-token")
+    monkeypatch.setenv("KAIROS_WORKER_TOKEN", "direct-worker-token")
+
+    settings = WorkerSettings.from_env()
+
+    assert settings.api_token == "direct-api-token"
+    assert settings.worker_token == "direct-worker-token"
 
 
 def test_runner_settings_read_control_token_and_object_root_from_env(

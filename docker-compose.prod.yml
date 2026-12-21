@@ -19,8 +19,9 @@
 # Required secret files (override KAIROS_SECRETS_DIR if not ./deploy/secrets):
 #   postgres_password  password for the `aihacker` database role
 #   pgpass             libpq password file: postgres:5432:aihacker:aihacker:<password>
-#   api_token          operator bearer token for the public API
-#   worker_token       control token shared by runner/api and the worker/proxy
+#   api_token          operator bearer token for the public API and proxy control calls
+#   worker_token       control token for runner-to-worker requests
+#   token_signing_key  HMAC key for short-lived worker-to-proxy signed tokens
 #   tunnel_token       Cloudflare Tunnel token (only for the `tunnel` profile)
 #
 # Every file must be readable by the container user and must never be committed.
@@ -29,11 +30,19 @@
 name: kairos
 
 networks:
+  # Subnets are pinned so the proxy deny list can target exactly the
+  # control-plane and worker networks.
   control-net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
   worker-net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.3.0/24
 
 volumes:
   postgres_data:
@@ -49,6 +58,8 @@ secrets:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/api_token
   worker_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/worker_token
+  token_signing_key:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/token_signing_key
   tunnel_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/tunnel_token
 
@@ -164,10 +175,8 @@ services:
     working_dir: /app
     command: ["kairos-worker"]
     environment:
-      # The worker never writes PostgreSQL; the DSN is validated at startup.
-      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
-      PGPASSFILE: /run/secrets/pgpass
       KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       KAIROS_PROXY_URL: http://egress-proxy:8118
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_WORKER_HOST: 0.0.0.0
@@ -176,8 +185,8 @@ services:
       KAIROS_VAULT_PATH: /data/vault/secrets.bin
       KAIROS_VAULT_KEY_PATH: /data/vault/secrets.key
     secrets:
-      - pgpass
       - worker_token
+      - token_signing_key
     volumes:
       - kairos_objects:/data/objects
       - kairos_vault:/data/vault
@@ -203,14 +212,15 @@ services:
     working_dir: /app
     command: ["kairos-egress-proxy"]
     environment:
-      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
-      PGPASSFILE: /run/secrets/pgpass
-      KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      KAIROS_API_URL: http://api:8000
+      KAIROS_API_TOKEN_FILE: /run/secrets/api_token
+      KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
+      KAIROS_PROXY_DENY_LIST: "172.30.1.0/24,172.30.3.0/24"
       KAIROS_PROXY_HOST: 0.0.0.0
       KAIROS_PROXY_PORT: "8118"
     secrets:
-      - pgpass
-      - worker_token
+      - api_token
+      - token_signing_key
     # Reachable only from control-net/worker-net. No host port is published:
     # the proxy is a control point, not a public service.
     networks:
