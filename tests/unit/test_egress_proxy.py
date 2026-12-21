@@ -243,11 +243,11 @@ def test_denials_happen_before_dns_or_any_connection() -> None:
         assert response.status is None
         assert response.response_b64 is None
         assert transport.requests == []
-        # Request budget incremented via API call
+        # Denied requests never consume the request budget.
         req_calls = [
             c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"
         ]
-        assert len(req_calls) == used
+        assert req_calls == []
         # Audit event sent via API
         audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
         assert len(audit_calls) == 1
