@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -51,6 +51,33 @@ def _control_plane_deny_list_from_env() -> list[str]:
     return entries
 
 
+def _cidr_list_from_env(name: str) -> tuple[list[str], bool]:
+    """Read a comma-separated list of CIDR/IP strings from an environment variable.
+
+    Returns ``(entries, configured)`` where ``configured`` is True when the
+    environment variable was explicitly set (even to an empty string).
+    Each entry is validated as a parseable IP network. An unset variable
+    yields ``([], False)`` (no enforcement, backward compatible). An explicitly
+    empty variable yields ``([], True)`` which means fail-closed: deny all.
+    Invalid CIDRs raise ``ValueError`` so a bad config cannot silently open
+    access.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return [], False
+    entries: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            raise ValueError(f"invalid {name} entry: {item!r}") from None
+        entries.append(item)
+    return entries, True
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerSettings:
     """Runtime configuration for the worker and egress proxy.
@@ -76,9 +103,22 @@ class WorkerSettings:
     max_global_concurrent_requests: int = 20
     vault_path: Path = Path(".kairos/secrets.bin")
     vault_key_path: Path | None = None
+    # Source-IP ACLs (Finding 7). Comma-separated CIDR/IP lists read from env.
+    proxy_allowed_source_cidrs: list[str] = field(default_factory=list)
+    management_allowed_source_cidrs: list[str] = field(default_factory=list)
+    # Whether the corresponding ACL env var was explicitly configured.
+    # When True and the CIDR list is empty, the middleware denies all requests
+    # for that route group (fail-closed). When False, no enforcement happens
+    # (backward compatible for development).
+    _proxy_acl_configured: bool = field(default=False)
+    _management_acl_configured: bool = field(default=False)
 
     @classmethod
     def from_env(cls) -> WorkerSettings:
+        proxy_cidrs, proxy_configured = _cidr_list_from_env("KAIROS_PROXY_ALLOWED_SOURCE_CIDRS")
+        management_cidrs, management_configured = _cidr_list_from_env(
+            "KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS"
+        )
         return cls(
             api_url=os.environ.get("KAIROS_API_URL", "http://127.0.0.1:8000"),
             api_token=_secret_from_env("KAIROS_API_TOKEN", "KAIROS_API_TOKEN_FILE"),
@@ -105,6 +145,10 @@ class WorkerSettings:
             vault_key_path=(
                 Path(env) if (env := os.environ.get("KAIROS_VAULT_KEY_PATH")) else None
             ),
+            proxy_allowed_source_cidrs=proxy_cidrs,
+            management_allowed_source_cidrs=management_cidrs,
+            _proxy_acl_configured=proxy_configured,
+            _management_acl_configured=management_configured,
         )
 
     def __repr__(self) -> str:

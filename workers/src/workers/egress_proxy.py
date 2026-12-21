@@ -33,7 +33,8 @@ from urllib.parse import urlsplit
 import httpcore
 import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.validators import (
     address_allowed,
@@ -886,6 +887,77 @@ def create_proxy_app(
     app = FastAPI(title="KAIROS egress proxy", version="0.1.0")
     app.state.proxy = proxy
     app.state.settings = resolved_settings
+
+    # ---- Source-IP ACL middleware (Finding 7) ----
+    # Enforces network-level access control at the application layer:
+    #   - Proxy routes (/forward, /preflight) accept worker-net sources.
+    #   - Management routes (/health, /proxy/*) accept control-net sources.
+    # Fail-closed semantics:
+    #   - ACL env var unset → no enforcement (backward compatible for dev).
+    #   - ACL env var set but empty CIDR list → deny all (fail-closed).
+    #   - ACL env var set with valid CIDRs → enforce allowlist.
+    #   - Invalid CIDR → ValueError at WorkerSettings.from_env() startup.
+    # The middleware uses request.client.host (the actual TCP peer address),
+    # never X-Forwarded-For, so a spoofed X-Forwarded-For header cannot bypass
+    # the ACL.
+    proxy_cidrs, proxy_configured = (
+        resolved_settings.proxy_allowed_source_cidrs,
+        resolved_settings._proxy_acl_configured,
+    )
+    management_cidrs, management_configured = (
+        resolved_settings.management_allowed_source_cidrs,
+        resolved_settings._management_acl_configured,
+    )
+    proxy_allowed_networks = [ipaddress.ip_network(cidr, strict=False) for cidr in proxy_cidrs]
+    management_allowed_networks = [
+        ipaddress.ip_network(cidr, strict=False) for cidr in management_cidrs
+    ]
+
+    @app.middleware("http")
+    async def source_ip_acl(request: Request, call_next: Callable[[Request], Any]) -> Any:
+        path = request.url.path
+        if path == "/health" or path.startswith("/proxy/"):
+            allowed_networks = management_allowed_networks
+            acl_configured = management_configured
+        elif path in ("/forward", "/preflight"):
+            allowed_networks = proxy_allowed_networks
+            acl_configured = proxy_configured
+        else:
+            # Unknown routes: no ACL enforcement (should not happen with current router).
+            allowed_networks = []
+            acl_configured = False
+
+        # Fail-closed: ACL is configured but the CIDR list is empty → deny all.
+        if acl_configured and not allowed_networks:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"ACL configured but no sources permitted for {path}"},
+            )
+        # Backward compatible: ACL not configured → no enforcement.
+        if not allowed_networks:
+            return await call_next(request)
+
+        client_host = request.client.host if request.client else None
+        if client_host is None:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "client address unavailable"},
+            )
+        try:
+            client_ip = ipaddress.ip_address(client_host)
+        except ValueError:
+            # Client host is not a parseable IP address; deny when ACLs are configured.
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"source {client_host} is not a valid IP address"},
+            )
+
+        if not any(client_ip in net for net in allowed_networks):
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"source {client_host} not permitted for {path}"},
+            )
+        return await call_next(request)
 
     async def get_worker_token_payload(
         proxy_authorization: str | None = Header(default=None, alias="Proxy-Authorization"),
