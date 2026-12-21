@@ -17,14 +17,25 @@
 name: ai-hacker-dev
 
 networks:
+  # Subnets are pinned so the proxy deny list can target exactly the
+  # control-plane and worker networks without blocking the lab subnet.
   control-net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.24.0.0/16
   worker-net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
   lab-net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.23.0.0/16
   # Tool gateway only (ADR 016). It shares no network with Postgres, and it is
   # told never to connect to either of these two subnets.
   gateway-net:
@@ -152,6 +163,7 @@ services:
       dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command:
       - kairos-api
       - serve
@@ -160,10 +172,9 @@ services:
       - --port
       - "8000"
     environment:
-      KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
-      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
+      # Token comes from .kairos/api-token so host TUI and API share one value;
+      # env KAIROS_API_TOKEN here would silently override the bind-mounted file.
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_GATEWAY_TOKEN: ${KAIROS_GATEWAY_TOKEN:-aihacker_dev_only_gateway_token}
       KAIROS_API_HOST: 0.0.0.0
@@ -179,10 +190,24 @@ services:
       # drafts, the worker resolves them locally. Both are secret:// refs outside.
       KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
       KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - .:/app
+      - .:/app:ro
       - ./.kairos:/app/.kairos
       - kairos_objects:/app/.kairos/objects
       - kairos_vault:/app/.kairos/vault
@@ -192,8 +217,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      # Not on egress-proxy: that service waits for this one, and a cycle stops
-      # Compose from starting anything. /health still reports the proxy's state.
+      egress-proxy:
+        condition: service_started
       temporal:
         condition: service_healthy
     healthcheck:
@@ -216,14 +241,13 @@ services:
       dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command:
       - kairos-workflow-worker
     environment:
-      KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
-      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
       KAIROS_WORKER_URL: http://worker:8120
+      KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       # The runner reads evidence artifacts to build the inventory and to
       # validate differential test/control pairs. It must see the same object
       # volume the API and worker write.
@@ -244,8 +268,22 @@ services:
       KAIROS_LANGFUSE_HOST: ${KAIROS_LANGFUSE_HOST:-}
       KAIROS_LANGFUSE_PUBLIC_KEY: ${KAIROS_LANGFUSE_PUBLIC_KEY:-}
       KAIROS_LANGFUSE_SECRET_KEY: ${KAIROS_LANGFUSE_SECRET_KEY:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     volumes:
-      - .:/app
+      - .:/app:ro
       - kairos_objects:/app/.kairos/objects
     networks:
       - control-net
@@ -265,25 +303,37 @@ services:
       dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command:
       - kairos-worker
     environment:
-      # WorkerSettings requires a DSN but the worker never writes PostgreSQL.
-      KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       KAIROS_PROXY_URL: http://egress-proxy:8118
+      KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
       KAIROS_WORKER_HOST: 0.0.0.0
       KAIROS_WORKER_PORT: "8120"
       KAIROS_WORKER_ID: worker-compose-1
       KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
       KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     volumes:
-      - .:/app
+      - .:/app:ro
       - kairos_objects:/app/.kairos/objects
-      - kairos_vault:/app/.kairos/vault
+      - kairos_vault:/app/.kairos/vault:rw
     networks:
       - worker-net
     depends_on:
@@ -309,26 +359,48 @@ services:
       dockerfile: Dockerfile
     entrypoint: []
     working_dir: /app
+    user: "1000:1000"
     command:
       - kairos-egress-proxy
     environment:
       KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN: ${KAIROS_API_TOKEN:-aihacker_dev_only_api_token}
+      # Same token file as the API and host TUI (read-only bind mount below).
+      KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
       KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
+      # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
+      # Proxy routes (/forward, /preflight) accept worker-net + localhost.
+      # Management routes (/health) accept control-net + localhost.
+      KAIROS_PROXY_ALLOWED_SOURCE_CIDRS: "172.25.0.0/16,127.0.0.1/32"
+      KAIROS_MANAGEMENT_ALLOWED_SOURCE_CIDRS: "172.24.0.0/16,127.0.0.1/32"
       KAIROS_PROXY_HOST: 0.0.0.0
       KAIROS_PROXY_PORT: "8118"
     ports:
       - "127.0.0.1:8118:8118"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
     volumes:
-      - .:/app
+      - .:/app:ro
+      - kairos_objects:/app/.kairos/objects:rw
+      - kairos_vault:/app/.kairos/vault:rw
     networks:
       - control-net
       - worker-net
-      - lab-net
-    depends_on:
-      api:
-        condition: service_healthy
+    # No depends_on: the egress proxy connects to the API lazily and retries,
+    # so it does not need to block on api's health check (which would create
+    # a dependency cycle: api -> egress-proxy -> api).
     healthcheck:
       test:
         - "CMD"
@@ -498,7 +570,7 @@ services:
       TLS_KEY_PASSWORD: passw0rd
       TLS_KEY_ALIAS: identity
     depends_on:
-      api:
+      crapi-postgres:
         condition: service_healthy
       crapi-mongodb:
         condition: service_healthy
@@ -538,7 +610,7 @@ services:
       FILES_LIMIT: "1000"
       TLS_ENABLED: "false"
     depends_on:
-      api:
+      crapi-postgres:
         condition: service_healthy
       crapi-mongodb:
         condition: service_healthy

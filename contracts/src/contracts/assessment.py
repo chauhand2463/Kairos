@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import datetime
-from typing import Self
+from typing import Final, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -108,6 +108,25 @@ class EngagementConstraints(ContractModel):
     @classmethod
     def _validate_categories(cls, values: list[str]) -> list[str]:
         return [validate_token(value) for value in values]
+
+
+# Categories used by the deterministic active probes. A scan profile deeper
+# than PASSIVE can only plan active checks whose category is effectively
+# allowed; otherwise it would silently behave like PASSIVE.
+ACTIVE_CHECK_CATEGORIES: Final[frozenset[str]] = frozenset({"injection", "access_control"})
+DEFAULT_ALLOWED_CATEGORIES: Final[tuple[str, ...]] = (
+    "reconnaissance",
+    "authorization",
+    "injection",
+    "access_control",
+)
+
+
+def has_active_check_category(constraints: EngagementConstraints) -> bool:
+    """True when at least one deterministic active check category is allowed."""
+
+    effective = set(constraints.allowed_categories) - set(constraints.prohibited_categories)
+    return bool(effective & ACTIVE_CHECK_CATEGORIES)
 
 
 class DiscoveryScope(ContractModel):

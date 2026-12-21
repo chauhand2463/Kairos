@@ -36,23 +36,31 @@ from workers.authentication import (
 )
 from workers.models import AuthenticateRequest, ExecuteRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
+from workers.token import sign_token
 
 PROXY_AUTH_HEADER = "Proxy-Authorization"
+WORKER_AUTH_HEADER = "X-Kairos-Worker-Token"
 
 
 class ProxyClient:
-    """HTTP client for the scope-aware proxy; it never targets a lab directly."""
+    """HTTP client for the scope-aware proxy; it never targets a lab directly.
+
+    Each call presents a short-lived signed token (job_id + destination scope)
+    in ``Proxy-Authorization``; the proxy verifies it before forwarding.
+    """
 
     def __init__(
         self,
         base_url: str,
-        token: str | None,
+        signing_key: str | None,
         *,
+        token_ttl_seconds: float = 120.0,
         timeout: float = 15.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._token = token
+        self._signing_key = signing_key
+        self._token_ttl_seconds = token_ttl_seconds
         self._timeout = timeout
         self._transport = transport
 
@@ -60,17 +68,44 @@ class ProxyClient:
         # The proxy wraps its report as {"report": ...}. Return the report
         # itself so the worker control API exposes exactly one wrapper and
         # the runner can validate the payload as a PreflightReport.
-        payload = self._post("/preflight", request.model_dump(mode="json"))
+        payload = self._post(
+            "/preflight",
+            request.model_dump(mode="json"),
+            job_id=request.assessment_id,
+            scope=request.origin,
+        )
         report = payload.get("report")
         if not isinstance(report, dict):
             raise RuntimeError("proxy preflight response is missing the report")
         return report
 
     def forward(self, payload: dict[str, Any]) -> ForwardResponse:
-        return ForwardResponse.model_validate(self._post("/forward", payload))
+        intent = payload.get("intent")
+        target = intent.get("target", {}) if isinstance(intent, dict) else {}
+        return ForwardResponse.model_validate(
+            self._post(
+                "/forward",
+                payload,
+                job_id=str(payload.get("assessment_id", "")),
+                scope=str(target.get("origin", "")) if isinstance(target, dict) else "",
+            )
+        )
 
-    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        headers = {PROXY_AUTH_HEADER: f"Bearer {self._token}" if self._token else ""}
+    def _proxy_token(self, job_id: str, scope: str) -> str | None:
+        if not self._signing_key:
+            return None
+        return sign_token(
+            signing_key=self._signing_key,
+            job_id=job_id,
+            scope=scope,
+            ttl_seconds=self._token_ttl_seconds,
+        )
+
+    def _post(
+        self, path: str, payload: dict[str, Any], *, job_id: str, scope: str
+    ) -> dict[str, Any]:
+        token = self._proxy_token(job_id, scope)
+        headers = {PROXY_AUTH_HEADER: f"Bearer {token}" if token else ""}
         try:
             if self._transport is None:
                 response = httpx.post(
@@ -270,7 +305,11 @@ def create_worker_app(
     )
     worker = Worker(
         proxy
-        or ProxyClient(resolved.proxy_url, resolved.worker_token, timeout=resolved.timeout_seconds),
+        or ProxyClient(
+            resolved.proxy_url,
+            resolved.token_signing_key,
+            timeout=resolved.timeout_seconds,
+        ),
         object_store or LocalContentObjectStore(resolved.object_root),
         resolved,
         secrets=secret_store,
@@ -283,13 +322,8 @@ def create_worker_app(
         request: Request,
     ) -> None:
         expected = resolved.worker_token
-        auth_header = request.headers.get(PROXY_AUTH_HEADER)
-        if not expected or auth_header is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-        token = auth_header
-        if token.lower().startswith("bearer "):
-            token = token[7:].strip()
-        if not hmac.compare_digest(expected, token):
+        candidate = request.headers.get(WORKER_AUTH_HEADER)
+        if not expected or candidate is None or not hmac.compare_digest(expected, candidate):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
     router = APIRouter()

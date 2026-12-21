@@ -9,12 +9,15 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 
 from contracts.action import ActionIntent
 from contracts.assessment import (
+    ACTIVE_CHECK_CATEGORIES,
+    DEFAULT_ALLOWED_CATEGORIES,
     Assessment,
     AuthProfile,
     EngagementConstraints,
     EngagementRules,
     EngagementTarget,
     ScopeEntry,
+    has_active_check_category,
 )
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
@@ -197,7 +200,7 @@ class CreateAssessmentRequest(ContractModel):
     allowed_private_cidrs: list[str] = Field(default_factory=list)
     constraints: EngagementConstraints = Field(
         default_factory=lambda: EngagementConstraints(
-            allowed_categories=["reconnaissance", "authorization"],
+            allowed_categories=list(DEFAULT_ALLOWED_CATEGORIES),
             prohibited_categories=["denial_of_service", "persistence"],
         )
     )
@@ -238,6 +241,18 @@ class CreateAssessmentRequest(ContractModel):
             raise ValueError("wildcard origins require allow_wildcard_origins=true")
         if self.scan_profile is ScanProfile.WEAPONIZED and not self.allow_weaponized:
             raise ValueError("WEAPONIZED scan profile requires allow_weaponized=true")
+        return self
+
+    @model_validator(mode="after")
+    def _check_active_scan_categories(self) -> Self:
+        if self.scan_profile is ScanProfile.PASSIVE:
+            return self
+        if not has_active_check_category(self.constraints):
+            required = ", ".join(sorted(ACTIVE_CHECK_CATEGORIES))
+            raise ValueError(
+                f"{self.scan_profile.value} scan profile requires at least one allowed "
+                f"category matching its active checks ({required})"
+            )
         return self
 
 

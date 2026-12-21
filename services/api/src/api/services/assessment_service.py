@@ -42,12 +42,14 @@ from contracts.api_models import (
     TaskListResponse,
 )
 from contracts.assessment import (
+    ACTIVE_CHECK_CATEGORIES,
     Assessment,
     AuthorizationGrant,
     AuthProfile,
     EngagementRules,
     EngagementTarget,
     ScopeEntry,
+    has_active_check_category,
 )
 from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
@@ -55,6 +57,7 @@ from contracts.enums import (
     ActionType,
     AssessmentState,
     LoginType,
+    ScanProfile,
 )
 from contracts.interfaces import ObjectStore, WorkflowEngine
 
@@ -346,6 +349,14 @@ class AssessmentService:
                 violations_text = ["at least one explicit scheme://host:port origin is required"]
             else:
                 violations_text = []
+            if rules.scan_profile is not ScanProfile.PASSIVE and not has_active_check_category(
+                rules.constraints
+            ):
+                violations_text.append(
+                    f"{rules.scan_profile.value} scan profile requires at least one allowed "
+                    "category matching its active checks "
+                    f"({', '.join(sorted(ACTIVE_CHECK_CATEGORIES))})"
+                )
             if violations:
                 violations_text.extend(item.message for item in violations)
             if violations_text:

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import hmac
 import ipaddress
 import socket
 import time
@@ -34,7 +33,8 @@ from urllib.parse import urlsplit
 import httpcore
 import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.validators import (
     address_allowed,
@@ -46,6 +46,7 @@ from contracts.action import ActionIntent
 from contracts.api_models import PreflightCheck, PreflightReport
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
+    AssessmentState,
     Decision,
     ErrorCode,
 )
@@ -194,7 +195,7 @@ class EgressProxy:
         self._api_client = api_client or httpx.Client(timeout=settings.timeout_seconds)
         self._rules_fetch = rules_fetch
         self._assessment_fetch = assessment_fetch
-        self._api_pending: list[tuple[str, dict]] = []
+        self._api_pending: list[tuple[str, dict[str, Any]]] = []
 
     # ------------------------------------------------------------------ auth
 
@@ -244,18 +245,18 @@ class EgressProxy:
 
     # ------------------------------------------------------------------ API event forwarding
 
+    def _api_headers(self) -> dict[str, str]:
+        token = self._settings.api_token
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
     def _api_post(self, path: str, payload: dict[str, Any]) -> None:
         """Forward an event to the control-plane API. Best-effort; stores locally
         if the API is unreachable so tests can verify events were dispatched."""
-        api_token = self._settings.api_token
-        headers: dict[str, str] = {}
-        if api_token:
-            headers["Authorization"] = f"Bearer {api_token}"
         try:
             resp = self._api_client.post(
                 f"{self._settings.api_url.rstrip('/')}{path}",
                 json=payload,
-                headers=headers,
+                headers=self._api_headers(),
             )
         except httpx.HTTPError:
             # API unreachable in tests or production outage; store locally
@@ -420,12 +421,9 @@ class EgressProxy:
         if self._rules_fetch is not None:
             return self._rules_fetch(assessment_id)
         try:
-            headers: dict[str, str] = {}
-            if self._settings.api_token:
-                headers["Authorization"] = f"Bearer {self._settings.api_token}"
             resp = self._api_client.get(
                 f"{self._settings.api_url.rstrip('/')}/proxy/rules/{assessment_id}",
-                headers=headers,
+                headers=self._api_headers(),
             )
         except httpx.HTTPError:
             return None
@@ -441,6 +439,25 @@ class EgressProxy:
         from contracts.assessment import EngagementRules
 
         return EngagementRules.model_validate(data)
+
+    def _fetch_assessment_state(self, assessment_id: str) -> dict[str, Any] | None:
+        """Fetch assessment state and usage counters from the control-plane API."""
+        if self._assessment_fetch is not None:
+            return self._assessment_fetch(assessment_id)
+        try:
+            resp = self._api_client.get(
+                f"{self._settings.api_url.rstrip('/')}/proxy/assessments/{assessment_id}/state",
+                headers=self._api_headers(),
+            )
+        except httpx.HTTPError:
+            return None
+        if resp.status_code >= 400:
+            return None
+        try:
+            data = resp.json()
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
 
     # ------------------------------------------------------------------ forward
 
@@ -474,53 +491,28 @@ class EgressProxy:
             if rules is None:
                 raise KeyError(f"assessment {intent.assessment_id!r} does not exist")
 
-            # Check assessment state before DNS resolution to avoid resolving
-            # cancelled or terminal assessments.
-            if self._assessment_fetch is not None:
-                assessment = self._assessment_fetch(intent.assessment_id)
-                if assessment is not None and (
-                    getattr(assessment, "paused", False)
-                    or assessment.state in TERMINAL_ASSESSMENT_STATES
-                ):
-                    denied = self._make_decision(
-                        intent.assessment_id,
-                        f"{ErrorCode.ASSESSMENT_INTERRUPTED.value}: assessment is not active",
-                        now,
-                    )
-                    self._record_audit(
-                        assessment_id=intent.assessment_id,
-                        event_type="POLICY_DECISION",
-                        actor="egress-proxy",
-                        action="forward",
-                        timestamp=now,
-                        decision=denied.decision.value,
-                        policy_version=denied.policy_version,
-                        payload={
-                            "reasons": list(denied.reasons),
-                            "intent_id": denied.intent_id,
-                        },
-                    )
-                    response = self._denied(denied)
-                    self._persist_traffic(
-                        exchange_id=(
-                            f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                        ),
-                        assessment_id=intent.assessment_id,
-                        action_id=intent.action_id,
-                        method=intent.target.method,
-                        url=f"{intent.target.origin}{intent.target.path}",
-                        status_code=None,
-                        response_time_ms=None,
-                        request_headers=dict(request.headers),
-                        request_body_b64=request.body_b64,
-                        response_headers={},
-                        response_body_b64=None,
-                        resolved_ips=[],
-                        decision=denied.decision.value,
-                        error_code=ErrorCode.ASSESSMENT_INTERRUPTED.value,
-                        created_at=now,
-                    )
-                    return response
+            # Check assessment state, duration, and usage before DNS resolution.
+            state = self._fetch_assessment_state(intent.assessment_id)
+            if state is None:
+                raise KeyError(f"assessment {intent.assessment_id!r} does not exist")
+            if state["paused"] or AssessmentState(state["state"]) in TERMINAL_ASSESSMENT_STATES:
+                denied = self._make_decision(
+                    intent.assessment_id,
+                    f"{ErrorCode.ASSESSMENT_INTERRUPTED.value}: assessment is not active",
+                    now,
+                )
+                return self._deny(intent, request, denied, now=now)
+
+            started_at = datetime.fromisoformat(state["started_at"] or state["created_at"])
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=UTC)
+            if (now - started_at).total_seconds() >= rules.constraints.max_total_duration_seconds:
+                denied = self._make_decision(
+                    intent.assessment_id,
+                    f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: total duration exceeded",
+                    now,
+                )
+                return self._deny(intent, request, denied, now=now)
 
             # Check origin against allowed origins before DNS resolution.
             origin = intent.target.origin
@@ -530,81 +522,15 @@ class EgressProxy:
                     f"{ErrorCode.SCOPE_VIOLATION.value}: origin {origin} not in allowed origins",
                     now,
                 )
-                self._record_audit(
-                    assessment_id=intent.assessment_id,
-                    event_type="POLICY_DECISION",
-                    actor="egress-proxy",
-                    action="forward",
-                    timestamp=now,
-                    decision=denied.decision.value,
-                    policy_version=denied.policy_version,
-                    payload={
-                        "reasons": list(denied.reasons),
-                        "intent_id": denied.intent_id,
-                    },
-                )
-                response = self._denied(denied)
-                self._persist_traffic(
-                    exchange_id=(
-                        f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                    ),
-                    assessment_id=intent.assessment_id,
-                    action_id=intent.action_id,
-                    method=intent.target.method,
-                    url=f"{intent.target.origin}{intent.target.path}",
-                    status_code=None,
-                    response_time_ms=None,
-                    request_headers=dict(request.headers),
-                    request_body_b64=request.body_b64,
-                    response_headers={},
-                    response_body_b64=None,
-                    resolved_ips=[],
-                    decision=denied.decision.value,
-                    error_code=ErrorCode.SCOPE_VIOLATION.value,
-                    created_at=now,
-                )
-                return response
+                return self._deny(intent, request, denied, now=now)
 
-            usage = UsageState(requests_used=0)  # API tracks true usage
+            usage = UsageState(requests_used=state["requests_used"])
             decision_id = (
                 f"dec_{sha256_hex(canonical_json_bytes(['phase1-forward', intent.action_id]))[:16]}"
             )
             initial = evaluate(intent, rules, usage, NetFacts(), now, decision_id=decision_id)
             if initial.decision is not Decision.ALLOW:
-                self._record_audit(
-                    assessment_id=intent.assessment_id,
-                    event_type="POLICY_DECISION",
-                    actor="egress-proxy",
-                    action="forward",
-                    timestamp=now,
-                    decision=initial.decision.value,
-                    policy_version=initial.policy_version,
-                    payload={
-                        "reasons": list(initial.reasons),
-                        "intent_id": initial.intent_id,
-                    },
-                )
-                response = self._denied(initial)
-                self._persist_traffic(
-                    exchange_id=(
-                        f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                    ),
-                    assessment_id=intent.assessment_id,
-                    action_id=intent.action_id,
-                    method=intent.target.method,
-                    url=f"{intent.target.origin}{intent.target.path}",
-                    status_code=None,
-                    response_time_ms=None,
-                    request_headers=dict(request.headers),
-                    request_body_b64=request.body_b64,
-                    response_headers={},
-                    response_body_b64=None,
-                    resolved_ips=[],
-                    decision=initial.decision.value,
-                    error_code=_error_code(list(initial.reasons)).value,
-                    created_at=now,
-                )
-                return response
+                return self._deny(intent, request, initial, now=now)
 
             parts = urlsplit(intent.target.origin)
             host = parts.hostname or ""
@@ -621,40 +547,7 @@ class EgressProxy:
                 decision_id=decision_id,
             )
             if resolved.decision is not Decision.ALLOW:
-                self._record_audit(
-                    assessment_id=intent.assessment_id,
-                    event_type="POLICY_DECISION",
-                    actor="egress-proxy",
-                    action="forward",
-                    timestamp=now,
-                    decision=resolved.decision.value,
-                    policy_version=resolved.policy_version,
-                    payload={
-                        "reasons": list(resolved.reasons),
-                        "intent_id": resolved.intent_id,
-                    },
-                )
-                response = self._denied(resolved, resolved_ips=addresses)
-                self._persist_traffic(
-                    exchange_id=(
-                        f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                    ),
-                    assessment_id=intent.assessment_id,
-                    action_id=intent.action_id,
-                    method=intent.target.method,
-                    url=f"{intent.target.origin}{intent.target.path}",
-                    status_code=None,
-                    response_time_ms=None,
-                    request_headers=dict(request.headers),
-                    request_body_b64=request.body_b64,
-                    response_headers={},
-                    response_body_b64=None,
-                    resolved_ips=addresses,
-                    decision=resolved.decision.value,
-                    error_code=_error_code(list(resolved.reasons)).value,
-                    created_at=now,
-                )
-                return response
+                return self._deny(intent, request, resolved, now=now, resolved_ips=addresses)
 
             permitted = [a for a in permitted_ips if address_allowed(rules, a)]
             if not permitted:
@@ -663,40 +556,7 @@ class EgressProxy:
                     f"{ErrorCode.SCOPE_VIOLATION.value}: no permitted resolved address",
                     now,
                 )
-                self._record_audit(
-                    assessment_id=intent.assessment_id,
-                    event_type="POLICY_DECISION",
-                    actor="egress-proxy",
-                    action="forward",
-                    timestamp=now,
-                    decision=denied.decision.value,
-                    policy_version=denied.policy_version,
-                    payload={
-                        "reasons": list(denied.reasons),
-                        "intent_id": denied.intent_id,
-                    },
-                )
-                response = self._denied(denied, resolved_ips=addresses)
-                self._persist_traffic(
-                    exchange_id=(
-                        f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                    ),
-                    assessment_id=intent.assessment_id,
-                    action_id=intent.action_id,
-                    method=intent.target.method,
-                    url=f"{intent.target.origin}{intent.target.path}",
-                    status_code=None,
-                    response_time_ms=None,
-                    request_headers=dict(request.headers),
-                    request_body_b64=request.body_b64,
-                    response_headers={},
-                    response_body_b64=None,
-                    resolved_ips=addresses,
-                    decision=denied.decision.value,
-                    error_code=ErrorCode.SCOPE_VIOLATION.value,
-                    created_at=now,
-                )
-                return response
+                return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
 
             # Rate limiting.
             try:
@@ -713,40 +573,7 @@ class EgressProxy:
                     f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: {exc}",
                     now,
                 )
-                self._record_audit(
-                    assessment_id=intent.assessment_id,
-                    event_type="POLICY_DECISION",
-                    actor="egress-proxy",
-                    action="forward",
-                    timestamp=now,
-                    decision=denied.decision.value,
-                    policy_version=denied.policy_version,
-                    payload={
-                        "reasons": list(denied.reasons),
-                        "intent_id": denied.intent_id,
-                    },
-                )
-                response = self._denied(denied, resolved_ips=addresses)
-                self._persist_traffic(
-                    exchange_id=(
-                        f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
-                    ),
-                    assessment_id=intent.assessment_id,
-                    action_id=intent.action_id,
-                    method=intent.target.method,
-                    url=f"{intent.target.origin}{intent.target.path}",
-                    status_code=None,
-                    response_time_ms=None,
-                    request_headers=dict(request.headers),
-                    request_body_b64=request.body_b64,
-                    response_headers={},
-                    response_body_b64=None,
-                    resolved_ips=addresses,
-                    decision=denied.decision.value,
-                    error_code=ErrorCode.RESOURCE_LIMIT_EXCEEDED.value,
-                    created_at=now,
-                )
-                return response
+                return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
 
             # Increment request budget via the API.
             self._api_post(
@@ -979,6 +806,49 @@ class EgressProxy:
             error_code=_error_code(list(decision.reasons)).value,
         )
 
+    def _deny(
+        self,
+        intent: ActionIntent,
+        request: ForwardRequest,
+        decision: PolicyDecision,
+        *,
+        now: datetime,
+        resolved_ips: list[str] | None = None,
+    ) -> ForwardResponse:
+        """Record the denial (audit + traffic) and build the proxy response."""
+        ips = list(resolved_ips or [])
+        self._record_audit(
+            assessment_id=intent.assessment_id,
+            event_type="POLICY_DECISION",
+            actor="egress-proxy",
+            action="forward",
+            timestamp=now,
+            decision=decision.decision.value,
+            policy_version=decision.policy_version,
+            payload={"reasons": list(decision.reasons), "intent_id": decision.intent_id},
+        )
+        response = self._denied(decision, resolved_ips=ips)
+        self._persist_traffic(
+            exchange_id=(
+                f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
+            ),
+            assessment_id=intent.assessment_id,
+            action_id=intent.action_id,
+            method=intent.target.method,
+            url=f"{intent.target.origin}{intent.target.path}",
+            status_code=None,
+            response_time_ms=None,
+            request_headers=dict(request.headers),
+            request_body_b64=request.body_b64,
+            response_headers={},
+            response_body_b64=None,
+            resolved_ips=ips,
+            decision=decision.decision.value,
+            error_code=response.error_code,
+            created_at=now,
+        )
+        return response
+
     @staticmethod
     def _make_decision(assessment_id: str, reason: str, now: datetime) -> PolicyDecision:
         from policy_engine.evaluator import POLICY_VERSION
@@ -1018,6 +888,77 @@ def create_proxy_app(
     app.state.proxy = proxy
     app.state.settings = resolved_settings
 
+    # ---- Source-IP ACL middleware (Finding 7) ----
+    # Enforces network-level access control at the application layer:
+    #   - Proxy routes (/forward, /preflight) accept worker-net sources.
+    #   - Management routes (/health, /proxy/*) accept control-net sources.
+    # Fail-closed semantics:
+    #   - ACL env var unset → no enforcement (backward compatible for dev).
+    #   - ACL env var set but empty CIDR list → deny all (fail-closed).
+    #   - ACL env var set with valid CIDRs → enforce allowlist.
+    #   - Invalid CIDR → ValueError at WorkerSettings.from_env() startup.
+    # The middleware uses request.client.host (the actual TCP peer address),
+    # never X-Forwarded-For, so a spoofed X-Forwarded-For header cannot bypass
+    # the ACL.
+    proxy_cidrs, proxy_configured = (
+        resolved_settings.proxy_allowed_source_cidrs,
+        resolved_settings._proxy_acl_configured,
+    )
+    management_cidrs, management_configured = (
+        resolved_settings.management_allowed_source_cidrs,
+        resolved_settings._management_acl_configured,
+    )
+    proxy_allowed_networks = [ipaddress.ip_network(cidr, strict=False) for cidr in proxy_cidrs]
+    management_allowed_networks = [
+        ipaddress.ip_network(cidr, strict=False) for cidr in management_cidrs
+    ]
+
+    @app.middleware("http")
+    async def source_ip_acl(request: Request, call_next: Callable[[Request], Any]) -> Any:
+        path = request.url.path
+        if path == "/health" or path.startswith("/proxy/"):
+            allowed_networks = management_allowed_networks
+            acl_configured = management_configured
+        elif path in ("/forward", "/preflight"):
+            allowed_networks = proxy_allowed_networks
+            acl_configured = proxy_configured
+        else:
+            # Unknown routes: no ACL enforcement (should not happen with current router).
+            allowed_networks = []
+            acl_configured = False
+
+        # Fail-closed: ACL is configured but the CIDR list is empty → deny all.
+        if acl_configured and not allowed_networks:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"ACL configured but no sources permitted for {path}"},
+            )
+        # Backward compatible: ACL not configured → no enforcement.
+        if not allowed_networks:
+            return await call_next(request)
+
+        client_host = request.client.host if request.client else None
+        if client_host is None:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "client address unavailable"},
+            )
+        try:
+            client_ip = ipaddress.ip_address(client_host)
+        except ValueError:
+            # Client host is not a parseable IP address; deny when ACLs are configured.
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"source {client_host} is not a valid IP address"},
+            )
+
+        if not any(client_ip in net for net in allowed_networks):
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": f"source {client_host} not permitted for {path}"},
+            )
+        return await call_next(request)
+
     async def get_worker_token_payload(
         proxy_authorization: str | None = Header(default=None, alias="Proxy-Authorization"),
     ) -> dict[str, Any]:
@@ -1029,22 +970,6 @@ def create_proxy_app(
             )
         token = proxy_authorization[7:].strip()
         return proxy.verify_worker_token(token)
-
-    def proxy_api_authorized(
-        x_kairos_proxy_token: str | None = Header(default=None, alias="X-Kairos-Proxy-Token"),
-    ) -> None:
-        """Authenticate proxy-to-API calls with the API token."""
-        expected = resolved_settings.api_token
-        if not expected or x_kairos_proxy_token is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="unauthorized",
-            )
-        if not hmac.compare_digest(expected, x_kairos_proxy_token):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="unauthorized",
-            )
 
     router = APIRouter()
 
@@ -1076,23 +1001,6 @@ def create_proxy_app(
             ) from exc
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    # Proxy-to-API event endpoints (authenticated with API token).
-    @router.post("/proxy/audit", dependencies=[Depends(proxy_api_authorized)])
-    def proxy_audit(event: dict[str, Any]) -> dict[str, str]:
-        return {"status": "accepted"}
-
-    @router.post("/proxy/outbox", dependencies=[Depends(proxy_api_authorized)])
-    def proxy_outbox(event: dict[str, Any]) -> dict[str, str]:
-        return {"status": "accepted"}
-
-    @router.post("/proxy/traffic", dependencies=[Depends(proxy_api_authorized)])
-    def proxy_traffic(event: dict[str, Any]) -> dict[str, str]:
-        return {"status": "accepted"}
-
-    @router.get("/proxy/rules/{assessment_id}", dependencies=[Depends(proxy_api_authorized)])
-    def proxy_rules(assessment_id: str) -> dict[str, Any]:
-        return {"assessment_id": assessment_id}
 
     app.include_router(router)
     return app

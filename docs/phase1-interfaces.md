@@ -129,15 +129,21 @@ returning. It never writes PostgreSQL. It calls the proxy for every request.
 
 ## Egress proxy API (`workers.egress_proxy`)
 
-Authenticated with `X-Kairos-Worker-Token`.
+Authenticated with a short-lived signed token in
+`Proxy-Authorization: Bearer <token>`. The worker signs the token with
+`KAIROS_TOKEN_SIGNING_KEY`, binding `job_id`, destination `scope`, `iat` and
+`exp`; the proxy verifies the HMAC-SHA256 signature and expiry before forwarding.
+The proxy never connects to PostgreSQL: it reads rules/state and writes
+audit, outbox and traffic records through the control-plane API.
 
 ```json
 POST /preflight
 {"assessment_id": "asmt_...", "origin": "http://aegis-shop:8000"}
 ```
 
-Loads `EngagementRules` from PostgreSQL, validates the origin and resolved
-addresses, and returns a `PreflightReport`-shaped result. It does not forward.
+Loads `EngagementRules` through `GET /proxy/rules/{assessment_id}`, validates the
+origin and resolved addresses, and returns a `PreflightReport`-shaped result. It
+does not forward.
 
 ```json
 POST /forward
@@ -162,13 +168,19 @@ POST /forward
 
 - Every request and every redirect hop is evaluated by
   `policy_engine.evaluate` with `NetFacts(resolved_ips=..., redirect_depth=...)`.
-- The proxy atomically consumes one request slot from
-  `assessments.requests_used` before connecting. Exhaustion returns
-  `RESOURCE_LIMIT_EXCEEDED`.
-- The proxy pins the connection to an allowed resolved address for HTTP and
-  preserves the original `Host` header. HTTPS uses the original hostname and
-  records that fact in metadata; DNS pinning for TLS is a Phase 2 hardening item.
-- The proxy writes a `POLICY_DECISION` audit event for every allow/deny.
+- A control-plane deny list (environment CIDRs plus hard-coded loopback,
+  link-local, multicast and reserved ranges) is enforced before forwarding, so
+  the proxy can never reach PostgreSQL, the API or worker/internal services even
+  if an engagement rule lists their addresses.
+- The proxy consumes one request slot through
+  `POST /proxy/assessments/{assessment_id}/requests` before connecting.
+  Exhaustion returns `RESOURCE_LIMIT_EXCEEDED`.
+- TCP is pinned to the approved resolved address for HTTP and HTTPS while
+  preserving the original `Host` header, TLS SNI and certificate validation.
+- The proxy writes `POLICY_DECISION` audit events via `POST /proxy/audit`, outbox
+  events via `POST /proxy/outbox`, and each exchange via `POST /proxy/traffic`.
+  The API persists them; traffic history is exposed through `GET /proxy/traffic`,
+  `GET /proxy/traffic/{exchange_id}` and `GET /proxy/traffic/export.har`.
 
 ## Database repository boundary
 
@@ -223,13 +235,15 @@ client and must never contact the API.
 
 | Variable | Used by | Default |
 |---|---|---|
-| `AIHACKER_DATABASE_URL` | API, runner, proxy | `postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker` |
-| `KAIROS_API_TOKEN` | API, TUI | required; dev file `.kairos/api-token` |
-| `KAIROS_WORKER_TOKEN` | worker, proxy | required in compose |
+| `AIHACKER_DATABASE_URL` | API, runner | `postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker` |
+| `KAIROS_API_TOKEN` | API, TUI, egress proxy (also `_FILE` variants) | required; dev file `.kairos/api-token` |
+| `KAIROS_WORKER_TOKEN` | runner, worker (also `_FILE` variants) | required in compose |
+| `KAIROS_TOKEN_SIGNING_KEY` | worker, egress proxy (also `_FILE` variants) | required in compose |
+| `KAIROS_PROXY_DENY_LIST` | egress proxy | control-net + worker-net CIDRs in compose |
 | `KAIROS_WORKER_URL` | runner, API health | `http://127.0.0.1:8120` |
 | `KAIROS_PROXY_URL` | worker | `http://127.0.0.1:8118` |
-| `KAIROS_OBJECT_ROOT` | API, worker | `.kairos/objects` |
-| `KAIROS_API_URL` | TUI | `http://127.0.0.1:8000` |
+| `KAIROS_OBJECT_ROOT` | API, worker, runner | `.kairos/objects` |
+| `KAIROS_API_URL` | TUI, egress proxy | `http://127.0.0.1:8000` |
 
 No secret value is ever written to logs, API responses, outbox payloads or audit
 payloads. Only `secret://...` references cross those boundaries.

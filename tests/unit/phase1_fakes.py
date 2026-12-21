@@ -22,7 +22,7 @@ from aihacker_database import (
     ValidationRecord,
 )
 from aihacker_database.repositories import ParameterRecord, ProxyExchangeRow
-from contracts.assessment import Assessment, AuthProfile, EngagementRules
+from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.auth import AuthenticationResult
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
 from contracts.evidence import Evidence
@@ -123,6 +123,7 @@ class InMemoryWorkflowStore:
         self.hypotheses_by_id: dict[str, Hypothesis] = {}
         self.auth_profiles: dict[tuple[str, str], AuthProfile] = {}
         self.auth_sessions: dict[str, AuthenticationResult] = {}
+        self.scope_entries: list[ScopeEntry] = []
         self.routes: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.parameters: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.forms: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -246,6 +247,23 @@ class FakeAssessmentRepository:
         return self._store.requests_used
 
 
+class FakeScopeRepository:
+    def __init__(self, store: InMemoryWorkflowStore) -> None:
+        self._store = store
+
+    def replace(self, assessment_id: str, entries: list[ScopeEntry]) -> list[ScopeEntry]:
+        self._store.scope_entries = [
+            entry.model_copy(update={"assessment_id": assessment_id}) for entry in entries
+        ]
+        return self.list(assessment_id)
+
+    def list(self, assessment_id: str) -> list[ScopeEntry]:
+        return sorted(
+            (entry for entry in self._store.scope_entries if entry.assessment_id == assessment_id),
+            key=lambda entry: (entry.origin, entry.path),
+        )
+
+
 class FakeTaskRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
         self._store = store
@@ -276,6 +294,11 @@ class FakeExecutionRepository:
             (item for item in self._store.executions.values() if item.action_id == action_id),
             None,
         )
+
+    def list(self, assessment_id: str) -> list[ExecutionResult]:
+        return [
+            item for item in self._store.executions.values() if item.assessment_id == assessment_id
+        ]
 
     def create(self, result: ExecutionResult) -> ExecutionResult:
         self._store.executions[result.execution_id] = result
@@ -681,12 +704,32 @@ class FakeProxyExchangeRepository:
         self._store.proxy_exchanges[exchange_id] = row
         return row
 
-    def list(self, assessment_id: str) -> list[ProxyExchangeRow]:
-        return [
+    def list(
+        self,
+        *,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[ProxyExchangeRow], int]:
+        rows = [
             row
             for row in self._store.proxy_exchanges.values()
-            if row.assessment_id == assessment_id
+            if (assessment_id is None or row.assessment_id == assessment_id)
+            and (method is None or row.method == method.upper())
+            and (status_code is None or row.status_code == status_code)
+            and (decision is None or row.decision == decision)
+            and (
+                search is None
+                or search.lower() in row.url.lower()
+                or search.lower() in row.method.lower()
+            )
         ]
+        rows.sort(key=lambda row: row.created_at, reverse=True)
+        return rows[offset : offset + limit], len(rows)
 
     def get(self, exchange_id: str) -> ProxyExchangeRow | None:
         return self._store.proxy_exchanges.get(exchange_id)
@@ -699,6 +742,7 @@ class FakeUnitOfWork:
         self.store = store
         self.session = FakeSession(store)
         self.assessments = FakeAssessmentRepository(store)
+        self.scope = FakeScopeRepository(store)
         self.auth_profiles = FakeAuthProfileRepository(store)
         self.auth_sessions = FakeAuthSessionRepository(store)
         self.tasks = FakeTaskRepository(store)

@@ -1575,15 +1575,13 @@ class KairosApp(App[None]):
             async for message in self._client.stream_events(
                 assessment_id, since_seq=self._last_seq
             ):
-                self.call_from_thread(self._append_stream_event, message)
+                self._append_stream_event(message)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # pragma: no cover - live transport is best-effort
             self._stream_state = "error"
             error_message = f"Event stream interrupted: {exc}"
-            self.call_from_thread(
-                lambda: self.notify(error_message, severity="warning", markup=False)
-            )
+            self.notify(error_message, severity="warning", markup=False)
 
     def _append_stream_event(self, message: OutboxMessage) -> None:
         if message.seq <= self._last_seq:
