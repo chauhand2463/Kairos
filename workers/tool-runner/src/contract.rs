@@ -26,6 +26,49 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct FoundHost {
+    pub schema_version: String,
+    pub host: String,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsAnswer {
+    pub schema_version: String,
+    pub host: String,
+    pub status: String,
+    pub ttl: Option<u32>,
+    pub addresses: Vec<String>,
+    pub aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAnswer {
+    pub schema_version: String,
+    pub origin: String,
+    pub status_code: u16,
+    pub title: Option<String>,
+    pub web_server: Option<String>,
+    pub content_type: Option<String>,
+    pub location: Option<String>,
+    pub technologies: Vec<String>,
+}
+
+/// One line of output. Exactly one of the three parts is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub schema_version: String,
+    pub line: usize,
+    pub found: Option<FoundHost>,
+    pub dns: Option<DnsAnswer>,
+    pub web: Option<WebAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GatewayReport {
     pub schema_version: String,
     pub grant_id: String,
@@ -51,8 +94,14 @@ pub struct JobResult {
     pub finished_at: String,
     pub output_base64: String,
     pub output_sha256: String,
+    pub records: Vec<Record>,
+    pub records_rejected: u64,
     pub gateway_report: Option<GatewayReport>,
     pub detail: Option<String>,
+}
+
+pub fn version() -> String {
+    "1.0".to_owned()
 }
 
 #[cfg(test)]

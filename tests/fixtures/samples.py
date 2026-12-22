@@ -98,7 +98,14 @@ from contracts.reporting import (
     ReportBundle,
     ReportLimitation,
 )
-from contracts.runner import GatewayReport, ToolJob, ToolJobResult
+from contracts.runner import (
+    DnsAnswer,
+    GatewayReport,
+    ToolJob,
+    ToolJobResult,
+    ToolRecord,
+    WebAnswer,
+)
 from contracts.skill import (
     SkillAccounts,
     SkillManifest,
@@ -787,6 +794,28 @@ def sample_tool_job_result() -> ToolJobResult:
         finished_at=NOW,
         output_base64="e30K",
         output_sha256="ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+        records=[
+            ToolRecord(
+                line=1,
+                dns=DnsAnswer(
+                    host="www.example.test",
+                    status="NOERROR",
+                    ttl=300,
+                    addresses=["203.0.113.10"],
+                    aliases=["edge.cdn.test"],
+                ),
+            ),
+            ToolRecord(
+                line=3,
+                web=WebAnswer(
+                    origin="https://app.example.test:443",
+                    status_code=302,
+                    location="/login",
+                    technologies=["Nginx:1.25.3"],
+                ),
+            ),
+        ],
+        records_rejected=1,
         gateway_report=GatewayReport(
             grant_id="grt_001",
             complete=False,

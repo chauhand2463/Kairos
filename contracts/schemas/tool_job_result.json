@@ -1,5 +1,95 @@
 {
   "$defs": {
+    "DnsAnswer": {
+      "additionalProperties": false,
+      "description": "What DNS said about one name.\n\n``status`` belongs to the tool's last query only, so a name with addresses\ncan still carry a failure. ``aliases`` is the CNAME chain, nearest first.",
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Addresses",
+          "type": "array"
+        },
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Aliases",
+          "type": "array"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status": {
+          "pattern": "^[A-Z0-9]{1,20}$",
+          "title": "Status",
+          "type": "string"
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ttl"
+        }
+      },
+      "required": [
+        "host",
+        "status"
+      ],
+      "title": "DnsAnswer",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "FoundHost": {
+      "additionalProperties": false,
+      "description": "A passive source knows this name. That does not prove that it exists.",
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "title": "FoundHost",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
     "GatewayReport": {
       "additionalProperties": false,
       "description": "The gateway's closing count for one session.",
@@ -74,6 +164,158 @@
       ],
       "title": "RunnerOutcome",
       "type": "string"
+    },
+    "ToolRecord": {
+      "additionalProperties": false,
+      "description": "One line of a tool's output, read by the runner. Exactly one part is set.",
+      "properties": {
+        "dns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DnsAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "found": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FoundHost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "line": {
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "web": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "title": "ToolRecord",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "WebAnswer": {
+      "additionalProperties": false,
+      "description": "An HTTP answer. Every text field was written by the target.",
+      "properties": {
+        "content_type": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Type"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "pattern": "^[^?#]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status_code": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Status Code",
+          "type": "integer"
+        },
+        "technologies": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Technologies",
+          "type": "array"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "web_server": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Server"
+        }
+      },
+      "required": [
+        "origin",
+        "status_code"
+      ],
+      "title": "WebAnswer",
+      "type": "object",
+      "x-schema-version": "1.0"
     }
   },
   "additionalProperties": false,
@@ -139,6 +381,20 @@
       "pattern": "^[0-9a-f]{64}$",
       "title": "Output Sha256",
       "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/$defs/ToolRecord"
+      },
+      "maxItems": 20000,
+      "title": "Records",
+      "type": "array"
+    },
+    "records_rejected": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Records Rejected",
+      "type": "integer"
     },
     "schema_version": {
       "default": "1.0",

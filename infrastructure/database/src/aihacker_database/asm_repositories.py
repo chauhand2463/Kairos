@@ -5,22 +5,23 @@ a no-op and replaying a different one under the same id is an error. Assets and
 relationships hold current state, merged so that a late or uninformative report
 never erases something better known.
 
-A writer that upserts many assets or relationships in one transaction must do
-so in id order: every upsert locks its row, and a shared order avoids deadlocks.
+Every upsert locks its row until the transaction ends, and the shared id order of
+``upsert_many`` avoids deadlocks. A writer with many assets or relationships must
+therefore pass them in one call.
 """
 
 from __future__ import annotations
 
 import builtins
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, func, select, text, update
+from sqlalchemy import ColumnElement, Select, case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from aihacker_database import models
 from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun
@@ -37,6 +38,8 @@ from contracts.enums import (
 )
 from contracts.runner import ToolJob
 
+# Below PostgreSQL's limit of 65535 parameters per statement.
+_BATCH = 1000
 _BASIS_STRENGTH = {
     RelationshipBasis.HYPOTHESIS: 0,
     RelationshipBasis.INFERRED: 1,
@@ -347,44 +350,63 @@ class AssetRepository:
         self._session = session
 
     def upsert(self, asset: Asset) -> Asset:
-        """Create the asset or merge a new sighting into it.
+        """Create the asset or merge a new sighting into it."""
+
+        self.upsert_many([asset])
+        row = self._session.get_one(models.Asset, asset.asset_id, populate_existing=True)
+        return _asset_contract(row)
+
+    def upsert_many(self, assets: Iterable[Asset]) -> None:
+        """Create assets or merge new sightings into them, in id order.
 
         ``CANDIDATE`` and ``UNKNOWN`` mean "this report does not say", so they
         never replace a known value. State and scope each remember when they were
         last reported, and a report older than that does not replace them.
         """
 
-        state_known = asset.state is not AssetState.CANDIDATE
-        scope_known = asset.scope_status is not ScopeStatus.UNKNOWN
-        inserted = self._session.scalar(
-            insert(models.Asset)
-            .values(
-                **_columns(asset),
-                state_observed_at=asset.last_seen_at if state_known else None,
-                scope_checked_at=asset.last_seen_at if scope_known else None,
+        table = models.Asset
+        for batch in _batches({asset.asset_id: asset for asset in assets}):
+            statement = insert(table).values(
+                [
+                    {
+                        **_columns(asset),
+                        "state_observed_at": None
+                        if asset.state is AssetState.CANDIDATE
+                        else asset.last_seen_at,
+                        "scope_checked_at": None
+                        if asset.scope_status is ScopeStatus.UNKNOWN
+                        else asset.last_seen_at,
+                    }
+                    for asset in batch
+                ]
             )
-            .on_conflict_do_nothing(index_elements=[models.Asset.asset_id])
-            .returning(models.Asset.asset_id)
-        )
-        if inserted is not None:
-            return asset
-
-        row = self._session.scalars(
-            select(models.Asset)
-            .where(models.Asset.asset_id == asset.asset_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).one()
-        row.first_seen_at = min(row.first_seen_at, asset.first_seen_at)
-        row.last_seen_at = max(row.last_seen_at, asset.last_seen_at)
-        if state_known and _not_older(asset.last_seen_at, row.state_observed_at):
-            row.state = asset.state.value
-            row.state_observed_at = asset.last_seen_at
-        if scope_known and _not_older(asset.last_seen_at, row.scope_checked_at):
-            row.scope_status = asset.scope_status.value
-            row.scope_checked_at = asset.last_seen_at
-        self._session.flush()
-        return _asset_contract(row)
+            new = statement.excluded
+            # A null time in the new report means "does not say" and compares as false.
+            state_wins = new.state_observed_at >= func.coalesce(
+                table.state_observed_at, new.state_observed_at
+            )
+            scope_wins = new.scope_checked_at >= func.coalesce(
+                table.scope_checked_at, new.scope_checked_at
+            )
+            self._session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[table.asset_id],
+                    set_={
+                        "first_seen_at": func.least(table.first_seen_at, new.first_seen_at),
+                        "last_seen_at": func.greatest(table.last_seen_at, new.last_seen_at),
+                        "state": case((state_wins, new.state), else_=table.state),
+                        "state_observed_at": case(
+                            (state_wins, new.state_observed_at), else_=table.state_observed_at
+                        ),
+                        "scope_status": case(
+                            (scope_wins, new.scope_status), else_=table.scope_status
+                        ),
+                        "scope_checked_at": case(
+                            (scope_wins, new.scope_checked_at), else_=table.scope_checked_at
+                        ),
+                    },
+                )
+            )
 
     def get(self, engagement_id: str, asset_id: str) -> Asset | None:
         row = self._session.get(models.Asset, asset_id)
@@ -425,8 +447,18 @@ class AssetRepository:
         return int(self._session.scalar(statement) or 0)
 
 
-def _not_older(reported_at: datetime, known_at: datetime | None) -> bool:
-    return known_at is None or reported_at >= known_at
+def _strength(
+    basis: ColumnElement[str] | InstrumentedAttribute[str],
+) -> ColumnElement[int]:
+    return case({key.value: value for key, value in _BASIS_STRENGTH.items()}, value=basis)
+
+
+def _batches[T](items: dict[str, T]) -> Iterator[builtins.list[T]]:
+    """Split into statements, in id order so that writers cannot deadlock."""
+
+    ordered = [items[key] for key in sorted(items)]
+    for start in range(0, len(ordered), _BATCH):
+        yield ordered[start : start + _BATCH]
 
 
 def _asset_filters(
@@ -447,11 +479,7 @@ class AssetObservationRepository:
     def record(self, observation: AssetObservation) -> AssetObservation:
         """Append one observation. Its tool run must have stored, hashed output."""
 
-        run = self._session.get(models.ToolRun, observation.tool_run_id)
-        if run is not None and run.output_ref is None:
-            raise ValueError(
-                f"tool run {observation.tool_run_id!r} stored no output to observe from"
-            )
+        self._require_output(observation.tool_run_id)
         # A missing or foreign-engagement run is rejected by the foreign key.
         self._session.execute(
             insert(models.AssetObservation)
@@ -465,6 +493,30 @@ class AssetObservationRepository:
                 f"observation {observation.observation_id!r} already has different content"
             )
         return stored
+
+    def record_many(self, observations: Iterable[AssetObservation]) -> None:
+        """``record`` for all observations of a run, in a few statements."""
+
+        for batch in _batches({item.observation_id: item for item in observations}):
+            for tool_run_id in {item.tool_run_id for item in batch}:
+                self._require_output(tool_run_id)
+            inserted = set(
+                self._session.scalars(
+                    insert(models.AssetObservation)
+                    .values([_columns(item) for item in batch])
+                    .on_conflict_do_nothing(index_elements=[models.AssetObservation.observation_id])
+                    .returning(models.AssetObservation.observation_id)
+                )
+            )
+            for item in batch:
+                if item.observation_id not in inserted:
+                    # Already there: ``record`` checks that the stored one is the same.
+                    self.record(item)
+
+    def _require_output(self, tool_run_id: str) -> None:
+        run = self._session.get(models.ToolRun, tool_run_id)
+        if run is not None and run.output_ref is None:
+            raise ValueError(f"tool run {tool_run_id!r} stored no output to observe from")
 
     def list(
         self, engagement_id: str, asset_id: str, *, limit: int = 100, offset: int = 0
@@ -492,58 +544,67 @@ class AssetRelationshipRepository:
         self._session = session
 
     def upsert(self, relationship: AssetRelationship) -> AssetRelationship:
-        """Create the relationship or merge a new report into it.
+        """Create the relationship or merge a new report into it."""
+
+        self.upsert_many([relationship])
+        row = self._session.get_one(
+            models.AssetRelationship, relationship.relationship_id, populate_existing=True
+        )
+        return self._contracts([row])[0]
+
+    def upsert_many(self, relationships: Iterable[AssetRelationship]) -> None:
+        """Create relationships or merge new reports into them, in id order.
 
         A stronger basis replaces a weaker one. A weaker report changes nothing,
         so a guess can never refresh or relabel an observed fact.
         """
 
-        relationship_id = relationship.relationship_id
-        inserted = self._session.scalar(
-            insert(models.AssetRelationship)
-            .values(**_columns(relationship, "observation_refs"))
-            .on_conflict_do_nothing(index_elements=[models.AssetRelationship.relationship_id])
-            .returning(models.AssetRelationship.relationship_id)
-        )
-        row = self._session.scalars(
-            select(models.AssetRelationship)
-            .where(models.AssetRelationship.relationship_id == relationship_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).one()
-        if inserted is None:
-            new = _BASIS_STRENGTH[relationship.basis]
-            known = _BASIS_STRENGTH[RelationshipBasis(row.basis)]
-            if new < known:
-                return self._contracts([row])[0]
-            if new > known:
-                row.basis = relationship.basis.value
-                row.confidence = relationship.confidence
-                row.first_seen_at = relationship.first_seen_at
-                row.last_seen_at = relationship.last_seen_at
-            else:
-                if relationship.last_seen_at >= row.last_seen_at:
-                    row.confidence = relationship.confidence
-                row.first_seen_at = min(row.first_seen_at, relationship.first_seen_at)
-                row.last_seen_at = max(row.last_seen_at, relationship.last_seen_at)
-            self._session.flush()
-
-        if relationship.observation_refs:
-            self._session.execute(
-                insert(models.AssetRelationshipObservation)
-                .values(
-                    [
-                        {
-                            "relationship_id": relationship_id,
-                            "observation_id": reference,
-                            "engagement_id": relationship.engagement_id,
-                        }
-                        for reference in sorted(set(relationship.observation_refs))
-                    ]
+        table = models.AssetRelationship
+        link = models.AssetRelationshipObservation
+        for batch in _batches({item.relationship_id: item for item in relationships}):
+            statement = insert(table).values([_columns(item, "observation_refs") for item in batch])
+            new = statement.excluded
+            stronger = _strength(new.basis) > _strength(table.basis)
+            accepted = set(
+                self._session.scalars(
+                    statement.on_conflict_do_update(
+                        index_elements=[table.relationship_id],
+                        set_={
+                            "basis": new.basis,
+                            "confidence": case(
+                                (
+                                    or_(stronger, new.last_seen_at >= table.last_seen_at),
+                                    new.confidence,
+                                ),
+                                else_=table.confidence,
+                            ),
+                            "first_seen_at": case(
+                                (stronger, new.first_seen_at),
+                                else_=func.least(table.first_seen_at, new.first_seen_at),
+                            ),
+                            "last_seen_at": case(
+                                (stronger, new.last_seen_at),
+                                else_=func.greatest(table.last_seen_at, new.last_seen_at),
+                            ),
+                        },
+                        where=_strength(new.basis) >= _strength(table.basis),
+                    ).returning(table.relationship_id)
                 )
-                .on_conflict_do_nothing()
             )
-        return self._contracts([row])[0]
+            references = [
+                {
+                    "relationship_id": item.relationship_id,
+                    "observation_id": reference,
+                    "engagement_id": item.engagement_id,
+                }
+                for item in batch
+                if item.relationship_id in accepted
+                for reference in sorted(set(item.observation_refs))
+            ]
+            for start in range(0, len(references), _BATCH):
+                self._session.execute(
+                    insert(link).values(references[start : start + _BATCH]).on_conflict_do_nothing()
+                )
 
     def list(
         self,

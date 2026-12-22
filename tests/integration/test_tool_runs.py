@@ -25,7 +25,14 @@ from sqlalchemy import Engine
 from aihacker_database import UnitOfWorkFactory
 from contracts.asm import ToolRun
 from contracts.enums import AssessmentState, ErrorCode, RunnerOutcome, ToolRunStatus
-from contracts.runner import GatewayReport, ToolJob, ToolJobResult
+from contracts.runner import (
+    DnsAnswer,
+    FoundHost,
+    GatewayReport,
+    ToolJob,
+    ToolJobResult,
+    ToolRecord,
+)
 from tests.integration.test_tool_gateway import (
     GATEWAY_TOKEN,
     RUNNER_TOKEN,
@@ -44,6 +51,12 @@ pytestmark = pytest.mark.integration
 OUTPUT = b'{"host":"app.example.test"}\n'
 
 
+def _dns(line: int, host: str = "app.example.test") -> ToolRecord:
+    return ToolRecord(
+        line=line, dns=DnsAnswer(host=host, status="NOERROR", addresses=["203.0.113.10"])
+    )
+
+
 @pytest.fixture
 def runs(factory: UnitOfWorkFactory, tmp_path: Path) -> ToolRunService:
     return ToolRunService(factory, GatewayService(factory), LocalContentObjectStore(tmp_path))
@@ -55,7 +68,10 @@ def _run(factory: UnitOfWorkFactory, tool_run_id: str) -> ToolRun | None:
 
 
 def _result(
-    factory: UnitOfWorkFactory, claimed: ClaimedJob, output: bytes = OUTPUT
+    factory: UnitOfWorkFactory,
+    claimed: ClaimedJob,
+    output: bytes = OUTPUT,
+    records: list[ToolRecord] | None = None,
 ) -> ToolJobResult:
     grant_id = GatewayService(factory).session(claimed.token).grant_id
     build = TOOL_BUILDS[claimed.job.tool_id]
@@ -70,6 +86,7 @@ def _result(
         finished_at=now,
         output_base64=base64.b64encode(output).decode(),
         output_sha256=hashlib.sha256(output).hexdigest(),
+        records=[_dns(1)] if records is None else records,
         gateway_report=GatewayReport(
             grant_id=grant_id,
             complete=True,
@@ -110,6 +127,75 @@ def test_a_finished_run_is_stored_once(
         ("POLICY_DECISION", "ALLOW", "tool_grant"),
         ("TOOL_RUN_FINISHED", None, "tool_run"),
     ]
+
+
+def _assets(factory: UnitOfWorkFactory) -> dict[str, tuple[str, str]]:
+    with factory() as unit:
+        return {
+            asset.canonical_key: (asset.state.value, asset.scope_status.value)
+            for asset in unit.assets.list("eng_1")
+        }
+
+
+def test_a_run_saves_what_it_found(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
+    _create(factory)
+    found = FoundHost(host="app.example.test", sources=["crtsh"])
+    for tool_id, target, records in (
+        ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
+        ("dnsx", "app.example.test", [_dns(1)]),
+        # Seen again by a weaker source: the resolved state stays.
+        ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
+    ):
+        runs.submit("asmt_1", "task_1", tool_id, [target])
+        claimed = runs.claim()
+        assert claimed is not None
+        runs.finish(claimed.token, _result(factory, claimed, records=records))
+    assert _assets(factory) == {
+        "app.example.test": ("RESOLVED", "IN_SCOPE"),
+        "example.test": ("CANDIDATE", "IN_SCOPE"),
+        "203.0.113.10": ("CANDIDATE", "UNKNOWN"),
+    }
+    with factory() as unit:
+        host = next(a for a in unit.assets.list("eng_1") if a.canonical_key == "app.example.test")
+        history = unit.asset_observations.list("eng_1", host.asset_id)
+        assert [item.source for item in history].count("subfinder") == 2
+        links = unit.asset_relationships.list("eng_1", asset_id=host.asset_id)
+        assert {link.type.value: len(link.observation_refs) for link in links} == {
+            "SUBDOMAIN_OF": 3,
+            "RESOLVES_TO": 1,
+        }
+
+
+def test_a_failed_tool_adds_no_assets(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
+    _create(factory)
+    tool_run_id = runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+    claimed = runs.claim()
+    assert claimed is not None
+    failed = _result(factory, claimed).model_copy(update={"exit_code": 1, "detail": "broken"})
+    runs.finish(claimed.token, failed)
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    assert (run.status, run.output_ref is not None) == (ToolRunStatus.FAILED, True)
+    assert _assets(factory) == {}
+
+
+def test_every_output_line_must_be_accounted_for(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    _create(factory)
+    tool_run_id = runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+    claimed = runs.claim()
+    assert claimed is not None
+    for output, records in (
+        (OUTPUT * 2, [_dns(1)]),
+        (OUTPUT, []),
+        (OUTPUT, [_dns(9)]),
+        (b"\n \r\n", [_dns(1)]),
+    ):
+        with pytest.raises(ValueError, match="every output line"):
+            runs.finish(claimed.token, _result(factory, claimed, output, records))
+    assert _run(factory, tool_run_id) is None
+    assert _assets(factory) == {}
 
 
 def test_a_run_out_of_scope_is_never_queued(
@@ -209,7 +295,7 @@ def test_the_endpoints_need_both_credentials(
     token = answer.headers["X-Kairos-Tool-Grant"]
     assert token not in answer.text
     # Larger than the API accepts from anybody else.
-    output = OUTPUT * 60_000
+    output = b"{}" + b"\n" * 1_500_000
     result = _result(
         factory, ClaimedJob(ToolJob.model_validate(answer.json()), token), output
     ).model_dump_json()
@@ -236,7 +322,7 @@ for my $path ("/", @EXTRA@) {
   my $s = IO::Socket::INET->new($gateway) or die "no gateway";
   print $s "GET $origin$path HTTP/1.1\\r\\nHost: x\\r\\nProxy-Authorization: Basic $auth\\r\\nConnection: close\\r\\n\\r\\n";
   my $answer = join("", <$s>);
-  print "{\\"path\\":\\"$path\\"}\\n" if $answer =~ /hello$/;
+  print "{\\"url\\":\\"$origin\\",\\"status_code\\":200}\\n" if $answer =~ /hello$/;
 }
 """
 
@@ -273,3 +359,8 @@ for my $path ("/", @EXTRA@) {
     assert (curious.status, curious.records_parsed) == (ToolRunStatus.PARTIAL, 1)
     assert "1 denied" in str(curious.limitation)
     assert stack.paths == ["/", "/"], "the excluded path was never requested"
+    assert _assets(stack.factory) == {
+        origin: ("HTTP_LIVE", "IN_SCOPE"),
+        "app.example.test": ("CANDIDATE", "IN_SCOPE"),
+        "example.test": ("CANDIDATE", "IN_SCOPE"),
+    }

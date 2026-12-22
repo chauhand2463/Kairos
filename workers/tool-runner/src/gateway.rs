@@ -10,6 +10,8 @@ use crate::contract::{GatewayReport, Job, JobResult};
 const RUNNER_HEADER: &str = "x-kairos-runner-token";
 const GRANT_HEADER: &str = "x-kairos-tool-grant";
 const ATTEMPTS: u32 = 6;
+/// Saving thousands of records takes the control plane longer than other calls.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(150);
 
 #[derive(Deserialize)]
 pub struct Session {
@@ -114,6 +116,7 @@ impl Gateway {
                 .request(Method::POST, "/runner/results")
                 .header(RUNNER_HEADER, &self.token)
                 .header(GRANT_HEADER, grant)
+                .timeout(REPORT_TIMEOUT)
                 .json(result)
                 .send()
                 .await;

@@ -19,7 +19,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.settings import Settings
 from contracts.api_models import ApiError
-from contracts.runner import MAX_TOOL_OUTPUT_BYTES
 
 EXEMPT_PATHS = frozenset(
     {"/health", "/healthz", "/readyz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
@@ -28,8 +27,9 @@ EXEMPT_PATHS = frozenset(
 GATEWAY_TOKEN_HEADER = "x-kairos-gateway-token"  # noqa: S105 - a header name
 
 RUNNER_RESULTS_PATH = "/gateway/runner/results"
-# A full tool output in base64, plus room for the fields around it.
-MAX_RUNNER_RESULT_BYTES = MAX_TOOL_OUTPUT_BYTES * 4 // 3 + 65_536
+# A full tool output in base64, the records read from it, and about 400 bytes of
+# field names for each. The tool gateway has the same limit.
+MAX_RUNNER_RESULT_BYTES = 27_000_000
 
 
 def is_gateway_token(value: str | None, settings: Settings) -> bool:

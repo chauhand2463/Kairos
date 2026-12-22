@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from api.services.tool_run_service import count_records, judge
+from api.services.tool_run_service import judge
 from policy_engine.gateway import TOOL_BUILDS, tool_input_violations
 from pydantic import ValidationError
 
@@ -98,24 +98,22 @@ def _result(**changes: object) -> ToolJobResult:
 def test_every_doubt_lowers_the_status(
     changes: dict[str, object], status: ToolRunStatus, limitation: str | None
 ) -> None:
-    outcome = judge(_job(), _result(**changes), grant_id="grt_1", rejected=0, active=True)
+    outcome = judge(_job(), _result(**changes), grant_id="grt_1", active=True)
     assert outcome.status is status
     assert (limitation is None) == (outcome.limitation is None)
     assert limitation is None or limitation in str(outcome.limitation)
 
 
 def test_unreadable_lines_make_a_run_partial() -> None:
-    assert count_records(b'{"a":1}\n\n[1]\nnot json\n\xff\n{"b":2}') == (2, 3)
-    outcome = judge(_job(), _result(), grant_id="grt_1", rejected=3, active=True)
+    outcome = judge(_job(), _result(records_rejected=3), grant_id="grt_1", active=True)
     assert outcome.status is ToolRunStatus.PARTIAL
+    assert "3 output lines" in str(outcome.limitation)
 
 
 def test_a_stopped_assessment_cancels_only_unfinished_work() -> None:
     cut = _result(gateway_report=_report(complete=False, denied=1))
-    assert judge(_job(), cut, grant_id="grt_1", rejected=0, active=False).status is (
-        ToolRunStatus.CANCELLED
-    )
-    assert judge(_job(), _result(), grant_id="grt_1", rejected=0, active=False).status is (
+    assert judge(_job(), cut, grant_id="grt_1", active=False).status is (ToolRunStatus.CANCELLED)
+    assert judge(_job(), _result(), grant_id="grt_1", active=False).status is (
         ToolRunStatus.SUCCEEDED
     )
 

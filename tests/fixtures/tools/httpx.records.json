@@ -1,0 +1,87 @@
+[
+  {
+    "schema_version": "1.0",
+    "line": 1,
+    "found": null,
+    "dns": null,
+    "web": {
+      "schema_version": "1.0",
+      "origin": "http://app.example.test:80",
+      "status_code": 200,
+      "title": "Shop ☃ \"one\"",
+      "web_server": "BaseHTTP/0.6 Python/3.12.16 nginx/1.25.3",
+      "content_type": "text/html",
+      "location": null,
+      "technologies": [
+        "MySQL",
+        "Nginx:1.25.3",
+        "PHP",
+        "Python:3.12.16",
+        "WordPress:6.4.2"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 2,
+    "found": null,
+    "dns": null,
+    "web": {
+      "schema_version": "1.0",
+      "origin": "http://app.example.test:8000",
+      "status_code": 200,
+      "title": "Shop ☃ \"one\"",
+      "web_server": "BaseHTTP/0.6 Python/3.12.16 nginx/1.25.3",
+      "content_type": "text/html",
+      "location": null,
+      "technologies": [
+        "MySQL",
+        "Nginx:1.25.3",
+        "PHP",
+        "Python:3.12.16",
+        "WordPress:6.4.2"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 3,
+    "found": null,
+    "dns": null,
+    "web": {
+      "schema_version": "1.0",
+      "origin": "http://app.example.test:8001",
+      "status_code": 302,
+      "title": null,
+      "web_server": "BaseHTTP/0.6 Python/3.12.16 nginx/1.25.3",
+      "content_type": "text/html",
+      "location": "/login",
+      "technologies": [
+        "Nginx:1.25.3",
+        "Python:3.12.16"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 4,
+    "found": null,
+    "dns": null,
+    "web": {
+      "schema_version": "1.0",
+      "origin": "https://app.example.test:443",
+      "status_code": 200,
+      "title": "Shop ☃ \"one\"",
+      "web_server": "BaseHTTP/0.6 Python/3.12.16 nginx/1.25.3",
+      "content_type": "text/html",
+      "location": null,
+      "technologies": [
+        "MySQL",
+        "Nginx:1.25.3",
+        "PHP",
+        "Python:3.12.16",
+        "WordPress:6.4.2"
+      ]
+    }
+  }
+]
