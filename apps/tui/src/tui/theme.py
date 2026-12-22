@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
+from urllib.parse import urlsplit, urlunsplit
+
 from rich.markup import escape
 from rich.text import Text
 from textual.theme import Theme
@@ -318,3 +322,47 @@ def format_http_preview(raw_preview: str) -> str:
         else:
             output.append(escaped)
     return "\n".join(output)
+
+
+_VISIBLE_PROXY_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "cache-control",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "pragma",
+        "user-agent",
+    }
+)
+
+
+def redact_proxy_url(value: str) -> str:
+    """Hide URL credentials, query values, and fragments in proxy history views."""
+
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return "[invalid URL hidden]"
+    if not parts.scheme or not parts.netloc:
+        return "[invalid URL hidden]"
+    authority = parts.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parts.scheme, authority, parts.path, "", ""))
+
+
+def format_proxy_headers(headers: Mapping[str, str]) -> str:
+    """Show only low-risk header values; mask unknown and credential-like headers."""
+
+    visible = {
+        name: value if name.casefold() in _VISIBLE_PROXY_HEADERS else "[redacted]"
+        for name, value in headers.items()
+    }
+    return json.dumps(visible, indent=2, sort_keys=True)
+
+
+def proxy_body_summary(body_b64: str) -> str:
+    """Describe captured content without rendering potentially sensitive body bytes."""
+
+    return f"Captured body hidden by default ({len(body_b64)} encoded characters)."

@@ -724,8 +724,12 @@ class FakeKairosClient:
 
     def cancel(self, assessment_id: str) -> AssessmentDetail:
         self._require(assessment_id)
+        reason = "Cancelled in Kairos TUI"
         detail = self._update(assessment_id, state=AssessmentState.CANCELLED, paused=False)
-        self._emit(assessment_id, "ASSESSMENT_CANCELLED", {"reason": "Cancelled in Kairos TUI"})
+        assessment = detail.assessment.model_copy(update={"terminal_reason": reason})
+        detail = detail.model_copy(update={"assessment": assessment})
+        self._details[assessment_id] = detail
+        self._emit(assessment_id, "ASSESSMENT_CANCELLED", {"reason": reason})
         return detail
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:

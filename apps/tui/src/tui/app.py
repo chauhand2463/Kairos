@@ -54,6 +54,7 @@ from tui.client import (
     KairosClientError,
 )
 from tui.screens import (
+    ConfirmCancelScreen,
     ConfirmStartScreen,
     DetailScreen,
     KairosSplash,
@@ -76,9 +77,12 @@ from tui.theme import (
     decision_text,
     event_type_text,
     format_http_preview,
+    format_proxy_headers,
     markup,
     method_text,
     pill_markup,
+    proxy_body_summary,
+    redact_proxy_url,
     render_budget_bar,
     risk_text,
     short_timestamp,
@@ -87,6 +91,7 @@ from tui.theme import (
 
 __all__ = [
     "TAB_IDS",
+    "ConfirmCancelScreen",
     "ConfirmStartScreen",
     "DetailScreen",
     "KairosApp",
@@ -124,7 +129,7 @@ No lab target is contacted from this process.
 | `/` | Focus the live event filter (on Events screen) |
 | `r` | Refresh all views from the Application API |
 | `s` | Start selected assessment *(requires typed hostname confirmation)* |
-| `p` / `u` / `c` | Pause / resume / cancel selected assessment |
+| `p` / `u` / `c` | Pause / resume / cancel selected assessment (confirmation required) |
 | `k` | Run a dry-run passive policy check for the selected assessment |
 | `Enter` | Inspect the selected table row in a scrollable detail modal |
 | `Esc` / `q` | Close active modal (`q` quits from the main shell) |
@@ -766,7 +771,21 @@ class KairosApp(App[None]):
         self._mutate(self._client.resume, "resumed")
 
     def action_cancel(self) -> None:
-        self._mutate(self._client.cancel, "cancelled")
+        assessment_id = self._selected_id
+        if assessment_id is None:
+            self.notify("Select an assessment first", severity="warning")
+            return
+        try:
+            detail = self._client.get_assessment(assessment_id)
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+
+        def _after_confirm(confirmed: bool | None) -> None:
+            if confirmed:
+                self._mutate(self._client.cancel, "cancelled")
+
+        self.push_screen(ConfirmCancelScreen(detail.assessment.name), _after_confirm)
 
     def action_policy_check(self) -> None:
         assessment_id = self._selected_id
@@ -1015,15 +1034,15 @@ class KairosApp(App[None]):
         exchange_id = str(event.row_key.value)
         try:
             exchange = self._client.get_proxy_traffic(exchange_id)
-        except Exception:
-            self.notify("Proxy exchange unavailable. Refresh and try again.", severity="warning")
+        except KairosClientError as exc:
+            self.notify(str(exc), severity="error", markup=False)
             return
         fields: list[tuple[str, object]] = [
             ("Exchange ID", exchange.exchange_id),
             ("Assessment", exchange.assessment_id),
             ("Action", exchange.action_id or "—"),
             ("Method", exchange.method),
-            ("URL", exchange.url),
+            ("URL", redact_proxy_url(exchange.url)),
             ("Status Code", exchange.status_code or "—"),
             ("Decision", exchange.decision.value),
             ("Error Code", exchange.error_code or "—"),
@@ -1031,17 +1050,17 @@ class KairosApp(App[None]):
             ("Created At", short_timestamp(exchange.created_at.isoformat())),
         ]
         if exchange.request_headers:
-            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+            fields.append(("Request Headers", format_proxy_headers(exchange.request_headers)))
         if exchange.request_body_b64:
-            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+            fields.append(("Request Body", proxy_body_summary(exchange.request_body_b64)))
         if exchange.response_headers:
-            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+            fields.append(("Response Headers", format_proxy_headers(exchange.response_headers)))
         if exchange.response_body_b64:
-            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+            fields.append(("Response Body", proxy_body_summary(exchange.response_body_b64)))
         self._open_detail(
             f"Proxy Exchange {exchange.exchange_id[:12]}",
             fields,
-            subtitle="captured by egress proxy · raw proxy log",
+            subtitle="captured by egress proxy · sensitive values masked",
         )
 
     @on(Input.Changed, "#events-filter")
@@ -1915,7 +1934,7 @@ class KairosApp(App[None]):
             table.add_row(
                 Text(time_str, style=TEXT_SECONDARY),
                 Text(entry.method, style=ACCENT_CYAN),
-                Text(entry.url, style=TEXT_PRIMARY, no_wrap=False),
+                Text(redact_proxy_url(entry.url), style=TEXT_PRIMARY, no_wrap=False),
                 Text(status_str, style=TEXT_SECONDARY),
                 Text(entry.assessment_id[:16], style=TEXT_MUTED),
                 Text(entry.decision.value, style=decision_color),

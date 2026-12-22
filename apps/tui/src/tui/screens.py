@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
@@ -21,6 +20,7 @@ from textual.widgets import Button, DataTable, Input, Label, Static
 from contracts.api_models import ProbeActionRequest
 from contracts.enums import Decision
 from contracts.proxy import ProxyExchange
+from tui.client import KairosClientError
 from tui.theme import (
     ACCENT_CYAN,
     ACCENT_TEAL,
@@ -33,7 +33,10 @@ from tui.theme import (
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
+    format_proxy_headers,
     markup,
+    proxy_body_summary,
+    redact_proxy_url,
     render_gradient_logo,
     render_progress_bar,
     short_timestamp,
@@ -342,6 +345,59 @@ class ConfirmStartScreen(ModalScreen[bool]):
         self._confirm()
 
 
+class ConfirmCancelScreen(ModalScreen[bool]):
+    """Require a deliberate confirmation before cancelling an assessment."""
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("escape", "cancel", "Keep assessment", show=True),
+    ]
+
+    def __init__(self, assessment_name: str) -> None:
+        super().__init__()
+        self._assessment_name = assessment_name
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Center(), Vertical(id="confirm-cancel-dialog", classes="modal-dialog"):
+            yield Static(
+                f"[bold {COLOR_DANGER}]▲ CONFIRM CANCELLATION[/]",
+                classes="modal-title",
+            )
+            yield Static(
+                "This changes the assessment state to CANCELLED.",
+                classes="modal-copy",
+            )
+            yield Static(
+                f"[{TEXT_SECONDARY}]Assessment:[/] [bold]{markup(self._assessment_name)}[/]",
+                classes="modal-meta",
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button("Keep assessment", id="confirm-cancel-dismiss")
+                yield Button(
+                    "Cancel assessment",
+                    id="confirm-cancel-action",
+                    variant="error",
+                )
+
+    def on_mount(self) -> None:
+        sync_screen_classes(self, self.app.size.width, self.app.size.height)
+        _animate_modal_in(self.query_one("#confirm-cancel-dialog", Vertical))
+        self.query_one("#confirm-cancel-dismiss", Button).focus()
+
+    def on_resize(self, event: Resize) -> None:
+        sync_screen_classes(self, event.size.width, event.size.height)
+
+    @on(Button.Pressed, "#confirm-cancel-dismiss")
+    def _dismiss(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#confirm-cancel-action")
+    def _confirm(self) -> None:
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
 class PolicyCheckScreen(ModalScreen[ProbeActionRequest | None]):
     """Dry-run policy check; the operator may propose an out-of-scope target."""
 
@@ -479,7 +535,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
             )
             yield Static(
                 "Every request/response captured by the egress proxy. "
-                "Press Enter on a row to inspect full request and response details.",
+                "Press Enter to inspect an exchange; sensitive values are masked.",
                 classes="modal-copy",
             )
             yield Static(id="proxy-traffic-note", classes="footnote")
@@ -522,14 +578,15 @@ class ProxyTrafficScreen(ModalScreen[None]):
     def _load_traffic(self) -> None:
         try:
             result = self.app._client.list_proxy_traffic()  # type: ignore[attr-defined]
-        except Exception:
+        except KairosClientError as exc:
             self.query_one("#proxy-traffic-note", Static).update(
                 f"[{COLOR_DANGER}]▲ Proxy traffic unavailable[/]"
             )
-            self.query_one("#proxy-table", DataTable).clear(columns=True)
+            self.query_one("#proxy-traffic-table", DataTable).clear(columns=True)
             self.notify(
-                "Proxy traffic is unavailable. Check that the API and egress proxy are running.",
-                severity="warning",
+                str(exc),
+                severity="error",
+                markup=False,
             )
             return
         self._traffic = list(reversed(result.items))
@@ -544,7 +601,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
             table.add_row(
                 Text(time_str, style=TEXT_SECONDARY),
                 Text(entry.method, style=ACCENT_CYAN),
-                Text(entry.url, style=TEXT_PRIMARY, no_wrap=False),
+                Text(redact_proxy_url(entry.url), style=TEXT_PRIMARY, no_wrap=False),
                 Text(status_str, style=TEXT_SECONDARY),
                 Text(entry.assessment_id[:16], style=TEXT_MUTED),
                 Text(entry.decision.value, style=decision_color),
@@ -562,7 +619,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
             ("Assessment", exchange.assessment_id),
             ("Action", exchange.action_id or "—"),
             ("Method", exchange.method),
-            ("URL", exchange.url),
+            ("URL", redact_proxy_url(exchange.url)),
             ("Status Code", exchange.status_code or "—"),
             ("Decision", exchange.decision.value),
             ("Error Code", exchange.error_code or "—"),
@@ -570,18 +627,18 @@ class ProxyTrafficScreen(ModalScreen[None]):
             ("Created At", short_timestamp(exchange.created_at.isoformat())),
         ]
         if exchange.request_headers:
-            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+            fields.append(("Request Headers", format_proxy_headers(exchange.request_headers)))
         if exchange.request_body_b64:
-            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+            fields.append(("Request Body", proxy_body_summary(exchange.request_body_b64)))
         if exchange.response_headers:
-            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+            fields.append(("Response Headers", format_proxy_headers(exchange.response_headers)))
         if exchange.response_body_b64:
-            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+            fields.append(("Response Body", proxy_body_summary(exchange.response_body_b64)))
         self.app.push_screen(
             DetailScreen(
                 f"Proxy Exchange {exchange.exchange_id[:12]}",
                 fields,
-                subtitle="captured by egress proxy · integrity not verified (raw proxy log)",
+                subtitle="captured by egress proxy · sensitive values masked",
             )
         )
 

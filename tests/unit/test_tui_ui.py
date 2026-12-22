@@ -7,13 +7,16 @@ from datetime import UTC, datetime
 
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
-from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
+from tui.app import ConfirmCancelScreen, ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
 from tui.client import FakeKairosClient, KairosClientError
 from tui.theme import (
     decision_text,
     event_type_text,
     format_http_preview,
+    format_proxy_headers,
     method_text,
+    proxy_body_summary,
+    redact_proxy_url,
     render_budget_bar,
     render_gradient_logo,
     render_progress_bar,
@@ -23,10 +26,12 @@ from tui.theme import (
 )
 
 from contracts.api_models import (
+    AssessmentDetail,
     AuditEventListResponse,
     AuditVerificationResult,
     OutboxMessage,
 )
+from contracts.proxy import ProxyExchange, ProxyTrafficList
 
 
 @pytest.mark.asyncio
@@ -81,6 +86,92 @@ async def test_modal_receives_responsive_classes_on_small_terminal() -> None:
         await pilot.pause(0.1)
         indicator = str(app.screen.query_one("#confirm-match-indicator", Static).content)
         assert "matches" in indicator
+
+
+@pytest.mark.asyncio
+async def test_cancel_requires_confirmation() -> None:
+    class CountingClient(FakeKairosClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cancel_calls = 0
+
+        def cancel(self, assessment_id: str) -> AssessmentDetail:
+            self.cancel_calls += 1
+            return super().cancel(assessment_id)
+
+    client = CountingClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("c")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmCancelScreen)
+        assert client.cancel_calls == 0
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert client.cancel_calls == 0
+
+        await pilot.press("c")
+        await pilot.pause()
+        app.screen.query_one("#confirm-cancel-action", Button).press()
+        await pilot.pause()
+        assert client.cancel_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_proxy_inspector_masks_sensitive_values() -> None:
+    class ProxyClient(FakeKairosClient):
+        def _exchange(self) -> ProxyExchange:
+            assessment_id = next(iter(self._details))
+            return ProxyExchange(
+                exchange_id="px_001",
+                assessment_id=assessment_id,
+                method="GET",
+                url=(
+                    "https://operator:password@example.test/items"
+                    "?token=query-marker#fragment-marker"
+                ),
+                request_headers={
+                    "Authorization": "Bearer header-marker",
+                    "Content-Type": "application/json",
+                    "X-Api-Key": "api-key-marker",
+                },
+                request_body_b64="cmVxdWVzdC1ib2R5LW1hcmtlcg==",
+                response_headers={"Set-Cookie": "session=cookie-marker"},
+                response_body_b64="cmVzcG9uc2UtYm9keS1tYXJrZXI=",
+            )
+
+        def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList:
+            return ProxyTrafficList(items=[self._exchange()], total=1, limit=limit, offset=offset)
+
+        def get_proxy_traffic(self, _exchange_id: str) -> ProxyExchange:
+            return self._exchange()
+
+    app = KairosApp(client=ProxyClient.demo(), skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        await pilot.press("7")
+        await pilot.pause()
+        table = app.query_one("#proxy-table", DataTable)
+        assert table.row_count == 1
+
+        table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        modal_text = "\n".join(str(widget.content) for widget in app.screen.query(Static))
+        assert "https://example.test/items" in modal_text
+        assert "operator:password" not in modal_text
+        assert "query-marker" not in modal_text
+        assert "fragment-marker" not in modal_text
+        assert "header-marker" not in modal_text
+        assert "api-key-marker" not in modal_text
+        assert "cookie-marker" not in modal_text
+        assert "application/json" in modal_text
+        assert "hidden by default" in modal_text
+        assert "request-body-marker" not in modal_text
+        assert "response-body-marker" not in modal_text
 
 
 @pytest.mark.asyncio
@@ -325,6 +416,13 @@ def test_theme_helpers_and_markup_escaping() -> None:
     assert event_type_text("POLICY_DECISION").plain == "POLICY_DECISION"
     assert event_type_text("GATEWAY_RESULT").plain == "GATEWAY_RESULT"
     assert short_timestamp("2026-12-20T12:34:56.789+00:00") == "2026-12-20 12:34:56"
+    assert (
+        redact_proxy_url("https://user:pass@example.test/path?token=secret#fragment")
+        == "https://example.test/path"
+    )
+    assert "secret" not in format_proxy_headers({"Authorization": "Bearer secret"})
+    assert "application/json" in format_proxy_headers({"Content-Type": "application/json"})
+    assert "payload" not in proxy_body_summary("payload")
 
     # Malicious markup inside HTTP preview must be escaped, not parsed.
     tinted = format_http_preview("GET /x HTTP/1.1\nX-Test: [bold red]boom[/]\n\n[evil]")

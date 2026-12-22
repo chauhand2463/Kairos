@@ -119,7 +119,7 @@ worker, agent, or database module, and never contacts a target directly.
 | `9` | Create - assessment wizard with explicit private-range opt-in |
 | `0` / `?` | Help |
 | `r` | Refresh from the API |
-| `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment |
+| `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment (confirmation required) |
 | `k` | Run a passive policy check (no execution) |
 
 Headless check (fake client, no network):
