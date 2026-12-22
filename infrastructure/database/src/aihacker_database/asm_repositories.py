@@ -295,6 +295,14 @@ class ToolJobRepository:
         self._session.get_one(models.ToolJob, tool_run_id).status = "FINISHED"
         self._session.flush()
 
+    def list_for_assessment(self, assessment_id: str) -> builtins.list[ToolJobRecord]:
+        rows = self._session.scalars(
+            select(models.ToolJob)
+            .where(models.ToolJob.assessment_id == assessment_id)
+            .order_by(models.ToolJob.created_at, models.ToolJob.tool_run_id)
+        )
+        return [_tool_job_record(row) for row in rows]
+
     def _one(self, statement: Select[models.ToolJob]) -> ToolJobRecord | None:
         row = self._session.scalar(statement.limit(1).with_for_update(skip_locked=True))
         return None if row is None else _tool_job_record(row)

@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "description": "Counts for submitted mapper jobs; this is not a forecast of future jobs.",
+  "properties": {
+    "jobs_finished": {
+      "minimum": 0,
+      "title": "Jobs Finished",
+      "type": "integer"
+    },
+    "jobs_queued": {
+      "minimum": 0,
+      "title": "Jobs Queued",
+      "type": "integer"
+    },
+    "jobs_running": {
+      "minimum": 0,
+      "title": "Jobs Running",
+      "type": "integer"
+    },
+    "jobs_total": {
+      "minimum": 0,
+      "title": "Jobs Total",
+      "type": "integer"
+    },
+    "non_successful_runs": {
+      "minimum": 0,
+      "title": "Non Successful Runs",
+      "type": "integer"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "jobs_total",
+    "jobs_queued",
+    "jobs_running",
+    "jobs_finished",
+    "non_successful_runs"
+  ],
+  "title": "AssetMappingProgress",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

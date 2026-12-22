@@ -20,6 +20,16 @@
       "schema_version": "1.0",
       "sha256": "37e0c3b2940f1dddd3c7ac5030ccc47df19b7be93480525caea91fd989784fd3"
     },
+    "asset_mapping_progress": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "0e29acac85876d4db99449809bbe6e5cfab096cbd3c7eceefc4aa91fc89c107c"
+    },
+    "asset_mapping_snapshot": {
+      "notes": {},
+      "schema_version": "1.0",
+      "sha256": "69af8f5a10575b806b7909fd44f2cadc65938f39430db75b79ec9e2643e8dfb0"
+    },
     "asset_observation": {
       "notes": {
         "1.0": "New contract: what one tool run reported about one asset (ADR 014)."

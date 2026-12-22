@@ -205,6 +205,10 @@ class FakeAssessmentRepository:
     def get(self, assessment_id: str) -> AssessmentRow | None:
         return self._store.row if assessment_id == self._store.assessment_id else None
 
+    def create(self, assessment: Assessment, rules: EngagementRules) -> None:
+        self._store.assessment = assessment
+        self._store.rules = rules
+
     def get_for_update(self, assessment_id: str) -> AssessmentRow:
         row = self.get(assessment_id)
         if row is None:

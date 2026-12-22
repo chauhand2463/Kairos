@@ -2,7 +2,7 @@
 
 **Branch:** `feat/tui-overhaul`
 **Base:** `feat/tui-update` at `bbb6888` (itself based on `origin/main` at `b6fcc8c`)
-**Status:** UI overhaul approved; implementation in progress.
+**Status:** Approved terminal-native, discovery-scope, and asset-mapping work implemented and verified.
 
 ## Scope and safeguards
 
@@ -15,6 +15,7 @@
 - Keep the overhaul isolated on `feat/tui-overhaul`; never push to `main`.
 - Push only to the named feature branch; do not create a pull request.
 - Implement the approved Obsidian Mission Control direction; keep backend workflows and permissions unchanged.
+- Prefer terminal-native keyboard navigation over a persistent sidebar; never render empty panels as if they were populated views.
 
 ## Progress
 
@@ -51,13 +52,29 @@
    - `kairos --check` passes: 10 screens mounted with the fake client and no network access.
    - Commit `bbb6888` is on the new overhaul branch; it has not previously been published.
 
-6. **Visual and UX overhaul** — complete (approved: Obsidian Mission Control)
+6. **Visual and UX overhaul** — initial version complete; navigation superseded by phase 7
    - Add a persistent context header for API connectivity, current workspace, selected assessment, and refresh state.
-   - Add a keyboard-first navigation rail on wide terminals, with tab navigation on compact terminals and existing number shortcuts in both layouts.
+   - Initially add a keyboard-first navigation rail on wide terminals; remove it in phase 7 after user feedback.
    - Redesign the assessments landing screen with status summaries, a six-column legible table, helpful empty/unavailable states, and refresh/create quick actions.
    - Align navigation, focus, selection, panel, and status treatments with the existing graphite/navy and cyan/teal Obsidian palette.
    - Preserve backend workflows, policy decisions, API contracts, and operational permissions.
    - Validation: both focused TUI modules pass (26 tests); Ruff lint/format and `kairos --check` pass.
+
+7. **Terminal-native correction** — complete (approved)
+   - Remove the persistent web-style sidebar and reclaim the full terminal width.
+   - Retain numbered keyboard navigation and use a compact horizontal tab strip plus the built-in command palette.
+   - Replace global keybinding clutter with a short, context-aware hint line.
+   - Make API-offline and no-assessment states explicit in every data view; hide unusable blank tables and empty cards.
+   - Reduce repeated rounded card borders and keep data tables visually dense and readable.
+   - Validate no-selection and offline states at narrow and wide terminal sizes and rerun focused tests, Ruff, and the headless check.
+
+8. **Discovery scope and asset mapping visibility** — implemented
+   - Add comma-separated root-domain and excluded-host fields to assessment creation; validate them with the shared `DiscoveryScope` contract and persist the scope in engagement rules.
+   - Keep discovery scope distinct from connection authorization: existing target origins, network policy, and egress controls remain authoritative.
+   - Add an authenticated, paginated assessment assets endpoint returning persisted assets, total/unknown-scope counts, and mapper job counts (queued, running, finished, and non-successful completed runs); do not infer a percentage or scope status.
+   - Add typed HTTP/fake clients and show progress, found assets, and unknown-scope assets on the detail screen.
+   - Add contract/service/client/TUI regression tests and export the new response schemas.
+   - Validation: 54 focused contract, service, schema, client, and TUI tests pass; Ruff and mypy pass; generated schema and compatibility gates pass; `kairos --check` mounts all 10 screens.
 
 ## Progress log
 
@@ -70,3 +87,7 @@
 - The overhaul is implemented: wide-screen navigation rail, compact tab fallback, live API/selection/refresh context, dashboard quick actions, clearer assessment table, and explicit empty/offline states.
 - README navigation now explains the responsive navigation layout; no demo or test files were removed.
 - Current verification passes: 26 focused TUI tests, Ruff lint/format checks, and the 10-screen headless smoke check.
+- User feedback showed the rail felt web-like and screenshots displayed empty outlined tables when API connectivity failed. The approved follow-up replaces the rail with terminal-style tabs and explicit offline/no-selection view states.
+- The terminal-native correction is implemented: numbered tab navigation replaces the persistent sidebar, contextual hints and empty/offline states are in place, and the related focused test and lint checks pass.
+- Create now accepts validated discovery roots and excluded hosts and persists them without changing target authorization. The detail screen displays authoritative asset scope classifications and job-count progress from the API.
+- Final validation passes: 54 focused tests, Ruff, mypy on changed production modules, current schema export/compatibility checks, and the 10-screen headless TUI smoke check.

@@ -36,6 +36,7 @@ from textual.widgets import (
 
 from contracts.api_models import (
     AssessmentDetail,
+    AssetMappingSnapshot,
     CreateAssessmentRequest,
     GenerateReportRequest,
     InventorySnapshot,
@@ -43,9 +44,10 @@ from contracts.api_models import (
     ProbeActionRequest,
     SystemHealth,
 )
+from contracts.assessment import DiscoveryScope
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
-from contracts.enums import AssessmentState, Decision, ReportFormat
+from contracts.enums import AssessmentState, Decision, ReportFormat, ScopeStatus
 from contracts.reporting import FindingReplay
 from tui.client import (
     FakeKairosClient,
@@ -112,7 +114,7 @@ TAB_IDS = (
     "create",
     "help",
 )
-NAV_ITEMS = (
+TAB_LABELS = (
     ("assessments", "Assessments"),
     ("detail", "Assessment detail"),
     ("events", "Live events"),
@@ -124,7 +126,6 @@ NAV_ITEMS = (
     ("create", "New assessment"),
     ("help", "Help & shortcuts"),
 )
-
 HELP_MARKDOWN = """\
 # Kairos assessment shell
 
@@ -273,24 +274,24 @@ class KairosApp(App[None]):
     SUB_TITLE = "Black-Box Assessment Shell"
 
     BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
-        Binding("1", "show_tab('assessments')", "Assessments", show=True),
-        Binding("2", "show_tab('detail')", "Detail", show=True),
-        Binding("3", "show_tab('events')", "Events", show=True),
-        Binding("4", "show_tab('evidence')", "Evidence", show=True),
-        Binding("5", "show_tab('audit')", "Audit", show=True),
-        Binding("6", "show_tab('reports')", "Reports", show=True),
-        Binding("7", "show_tab('proxy')", "Proxy", show=True),
-        Binding("8", "show_tab('gateway')", "Gateway", show=True),
-        Binding("9", "show_tab('create')", "Create", show=True),
+        Binding("1", "show_tab('assessments')", "Assessments", show=False),
+        Binding("2", "show_tab('detail')", "Detail", show=False),
+        Binding("3", "show_tab('events')", "Events", show=False),
+        Binding("4", "show_tab('evidence')", "Evidence", show=False),
+        Binding("5", "show_tab('audit')", "Audit", show=False),
+        Binding("6", "show_tab('reports')", "Reports", show=False),
+        Binding("7", "show_tab('proxy')", "Proxy", show=False),
+        Binding("8", "show_tab('gateway')", "Gateway", show=False),
+        Binding("9", "show_tab('create')", "Create", show=False),
         Binding("0", "show_tab('help')", "Help", show=False),
         Binding("question_mark", "show_tab('help')", "Help", show=True),
         Binding("slash", "focus_filter", "Filter", show=False),
         Binding("r", "refresh", "Refresh", show=True),
-        Binding("s", "start", "Start", show=True),
-        Binding("p", "pause", "Pause", show=True),
-        Binding("u", "resume", "Resume", show=True),
-        Binding("c", "cancel", "Cancel", show=True),
-        Binding("k", "policy_check", "Policy", show=True),
+        Binding("s", "start", "Start", show=False),
+        Binding("p", "pause", "Pause", show=False),
+        Binding("u", "resume", "Resume", show=False),
+        Binding("c", "cancel", "Cancel", show=False),
+        Binding("k", "policy_check", "Policy", show=False),
         Binding("q", "quit", "Quit", show=True),
     ]
 
@@ -306,6 +307,7 @@ class KairosApp(App[None]):
         self._policy_rows: dict[str, list[tuple[str, str, str, str]]] = {}
         self._detail: AssessmentDetail | None = None
         self._inventory: InventorySnapshot | None = None
+        self._asset_mapping: AssetMappingSnapshot | None = None
         self._replay_by_finding: dict[str, FindingReplay] = {}
         self._gateway_by_id: dict[str, AuditEvent] = {}
         self._events_by_id: dict[str, OutboxMessage] = {}
@@ -332,18 +334,6 @@ class KairosApp(App[None]):
             yield Static("API CONNECTING", id="context-api", classes="context-chip")
             yield Static("UPDATED --:--", id="context-refresh", classes="context-chip")
             yield Static("ASSESSMENT --", id="context-selected", classes="context-chip")
-        with VerticalScroll(id="nav-rail"):
-            yield Static(
-                f"[bold {ACCENT_CYAN}]KAIROS[/]\n[{TEXT_MUTED}]OPERATOR CONSOLE[/]",
-                id="nav-brand",
-            )
-            for index, (tab_id, label) in enumerate(NAV_ITEMS):
-                shortcut = str((index + 1) % 10)
-                yield Button(
-                    f"{shortcut}  {label}",
-                    id=f"nav-{tab_id}",
-                    classes="nav-button",
-                )
         with TabbedContent(initial="assessments", id="tabs"):
             with (
                 TabPane("1 Assessments", id="assessments"),
@@ -381,7 +371,7 @@ class KairosApp(App[None]):
                 yield Static(id="detail-banner", classes="banner")
                 yield Static(id="detail-metrics", classes="metrics-strip")
                 with Vertical(id="detail-pair-scope", classes="detail-pair"):
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-scope", classes="section-card"):
                         yield Static("Scope", id="scope-title", classes="section-title")
                         yield Static(id="scope-status", classes="footnote-tight")
                         yield DataTable(
@@ -389,7 +379,7 @@ class KairosApp(App[None]):
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-policy", classes="section-card"):
                         yield Static("Policy Checks", id="policy-title", classes="section-title")
                         yield Static(id="policy-status", classes="footnote-tight")
                         yield DataTable(
@@ -397,43 +387,50 @@ class KairosApp(App[None]):
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
-                with Vertical(classes="section-card"):
+                with Vertical(id="detail-auth", classes="section-card"):
                     yield Static("Authentication", id="auth-title", classes="section-title")
                     yield DataTable(
                         id="auth-table", classes="status-table compact-table", cursor_type="row"
                     )
                 with Vertical(id="detail-pair-exec", classes="detail-pair"):
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-tasks", classes="section-card"):
                         yield Static("Tasks", id="tasks-title", classes="section-title")
                         yield DataTable(
                             id="tasks-table",
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-executions", classes="section-card"):
                         yield Static("Executions", id="executions-title", classes="section-title")
                         yield DataTable(
                             id="executions-table",
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
-                with Vertical(classes="section-card"):
+                with Vertical(id="detail-assets", classes="section-card"):
+                    yield Static("Engagement assets", id="assets-title", classes="section-title")
+                    yield Static(id="mapping-progress", classes="footnote-tight")
+                    yield DataTable(
+                        id="assets-table", classes="status-table compact-table", cursor_type="row"
+                    )
+                    yield Static(id="assets-empty", classes="empty-state")
+                with Vertical(id="detail-routes", classes="section-card"):
                     yield Static("Discovered routes", id="routes-title", classes="section-title")
                     yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
-                with Vertical(classes="section-card"):
+                with Vertical(id="detail-parameters", classes="section-card"):
                     yield Static("Parameters", id="parameters-title", classes="section-title")
                     yield DataTable(
                         id="parameters-table", classes="status-table", cursor_type="row"
                     )
                 with Vertical(id="detail-pair-inv", classes="detail-pair"):
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-forms", classes="section-card"):
                         yield Static("Forms", id="forms-title", classes="section-title")
                         yield DataTable(
                             id="forms-table",
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
-                    with Vertical(classes="section-card"):
+                    with Vertical(id="detail-objects", classes="section-card"):
                         yield Static(
                             "Discovered objects", id="objects-title", classes="section-title"
                         )
@@ -457,14 +454,17 @@ class KairosApp(App[None]):
                 yield DataTable(
                     id="events-table", classes="status-table tall-table", cursor_type="row"
                 )
+                yield Static(id="events-empty", classes="empty-state")
                 yield Static(id="events-note", classes="footnote")
 
             with (
                 TabPane("4 Evidence", id="evidence"),
                 Vertical(id="evidence-body"),
             ):
+                yield Static(id="evidence-banner", classes="banner")
                 with Vertical(id="evidence-list", classes="panel"):
                     yield Static("Captured artifacts", id="evidence-title", classes="panel-title")
+                    yield Static(id="evidence-empty", classes="empty-state")
                     yield DataTable(id="evidence-table", cursor_type="row")
                 with VerticalScroll(id="evidence-detail", classes="panel"):
                     yield Static("Artifact inspector", classes="panel-title")
@@ -495,7 +495,7 @@ class KairosApp(App[None]):
                 VerticalScroll(id="reports-scroll", classes="tab-scroll"),
             ):
                 yield Static(id="reports-banner", classes="banner")
-                with Vertical(classes="section-card"):
+                with Vertical(id="reports-findings", classes="section-card"):
                     yield Static("Findings", id="reports-findings-title", classes="section-title")
                     yield Static(
                         f"[{TEXT_MUTED}]Press Enter on a finding to open its replay: "
@@ -508,13 +508,15 @@ class KairosApp(App[None]):
                         classes="status-table compact-table",
                         cursor_type="row",
                     )
-                with Vertical(classes="section-card"):
+                    yield Static(id="reports-findings-empty", classes="empty-state")
+                with Vertical(id="reports-artifacts", classes="section-card"):
                     yield Static(
                         "Report artifacts", id="reports-artifacts-title", classes="section-title"
                     )
                     yield DataTable(
                         id="reports-table", classes="status-table compact-table", cursor_type="row"
                     )
+                    yield Static(id="reports-empty", classes="empty-state")
                 with Horizontal(id="reports-actions"):
                     yield Button("Generate JSON", id="reports-generate-json")
                     yield Button("Generate Markdown", id="reports-generate-markdown")
@@ -540,6 +542,7 @@ class KairosApp(App[None]):
                     classes="status-table tall-table",
                     cursor_type="row",
                 )
+                yield Static(id="proxy-empty", classes="empty-state")
                 with Horizontal(id="proxy-actions"):
                     yield Button("Refresh", id="proxy-refresh")
 
@@ -564,6 +567,7 @@ class KairosApp(App[None]):
                         classes="status-table tall-table",
                         cursor_type="row",
                     )
+                    yield Static(id="gateway-empty", classes="empty-state")
                 yield Static(id="gateway-footnote", classes="footnote")
 
             with (
@@ -584,12 +588,24 @@ class KairosApp(App[None]):
                         yield Input(id="create-name", placeholder="Aegis Shop baseline")
                         yield Label("Target origin", classes="field-label")
                         yield Input(id="create-origin", placeholder="https://target.example:443")
+                        yield Label("Root domains (comma-separated)", classes="field-label")
+                        yield Input(
+                            id="create-root-domains",
+                            placeholder="example.com, sub.example.net",
+                        )
+                        yield Label("Hosts to exclude (comma-separated)", classes="field-label")
+                        yield Input(
+                            id="create-excluded-hosts",
+                            placeholder="staging.example.com",
+                        )
                         yield Label("Allowed path", classes="field-label")
                         yield Input(id="create-path", value="/", placeholder="/")
                         yield Static(
                             f"[{TEXT_MUTED}]Use explicit scheme://host:port origins. "
                             f"Bare hosts default to https://host:443. "
-                            f"Wildcards require explicit policy opt-in.[/]",
+                            f"Wildcards require explicit policy opt-in. "
+                            f"Discovery roots do not authorize connections; exclusions must "
+                            f"belong to a root domain.[/]",
                             classes="form-hint",
                         )
                     with Vertical(classes="form-col"):
@@ -613,6 +629,7 @@ class KairosApp(App[None]):
 
             with TabPane("0 Help", id="help"), VerticalScroll(id="help-scroll"):
                 yield Markdown(HELP_MARKDOWN, id="help-markdown")
+        yield Static(id="key-hints")
         yield Footer()
 
     # ---------------------------------------------------------------- lifecycle
@@ -766,12 +783,6 @@ class KairosApp(App[None]):
         elif tab_id == "gateway":
             self._refresh_gateway()
 
-    @on(Button.Pressed, ".nav-button")
-    def _on_nav_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id or ""
-        if button_id.startswith("nav-"):
-            self.action_show_tab(button_id.removeprefix("nav-"))
-
     @on(Button.Pressed, "#overview-refresh")
     def _on_overview_refresh(self) -> None:
         self.action_refresh()
@@ -781,10 +792,21 @@ class KairosApp(App[None]):
         self.action_show_tab("create")
 
     def _sync_navigation(self, tab_id: str) -> None:
-        for item_id, _ in NAV_ITEMS:
-            self.query_one(f"#nav-{item_id}", Button).set_class(item_id == tab_id, "is-current")
-        label = dict(NAV_ITEMS).get(tab_id, "Workspace")
+        label = dict(TAB_LABELS).get(tab_id, "Workspace")
         self.query_one("#context-title", Static).update(f"WORKSPACE / {label.upper()}")
+        hints = {
+            "assessments": "↑/↓ select  ·  Enter details  ·  s start  ·  p pause  ·  u resume  ·  c cancel  ·  k policy",
+            "detail": "↑/↓ select row  ·  Enter inspect  ·  k policy check",
+            "events": "↑/↓ select  ·  Enter inspect  ·  / filter events",
+            "evidence": "↑/↓ select artifact  ·  Enter inspect",
+            "audit": "↑/↓ select event  ·  Enter inspect hash-chained record",
+            "reports": "↑/↓ select  ·  Enter replay finding or preview report",
+            "proxy": "↑/↓ select exchange  ·  Enter inspect masked details",
+            "gateway": "↑/↓ select event  ·  Enter inspect audit record",
+            "create": "Tab move between fields  ·  Enter create authorized assessment",
+            "help": "↑/↓ scroll  ·  Escape return to previous view",
+        }
+        self.query_one("#key-hints", Static).update(hints.get(tab_id, ""))
 
     # ------------------------------------------------------------------ actions
     def action_show_tab(self, tab_id: str) -> None:
@@ -1151,7 +1173,8 @@ class KairosApp(App[None]):
 
     @on(
         Input.Changed,
-        "#create-name, #create-origin, #create-path, #create-approver, #create-hours, #create-cidr",
+        "#create-name, #create-origin, #create-root-domains, #create-excluded-hosts, "
+        "#create-path, #create-approver, #create-hours, #create-cidr",
     )
     def _on_create_input_changed(self, _event: Input.Changed) -> None:
         self._update_create_preview()
@@ -1160,6 +1183,8 @@ class KairosApp(App[None]):
     def _reset_create_form(self) -> None:
         self.query_one("#create-name", Input).value = ""
         self.query_one("#create-origin", Input).value = ""
+        self.query_one("#create-root-domains", Input).value = ""
+        self.query_one("#create-excluded-hosts", Input).value = ""
         self.query_one("#create-path", Input).value = "/"
         self.query_one("#create-approver", Input).value = ""
         self.query_one("#create-hours", Input).value = "24"
@@ -1177,8 +1202,14 @@ class KairosApp(App[None]):
         hours_raw = self.query_one("#create-hours", Input).value.strip() or "24"
         allow_private = self.query_one("#create-private", Checkbox).value
         cidr_raw = self.query_one("#create-cidr", Input).value.strip()
+        root_domains = self._split_host_list(self.query_one("#create-root-domains", Input).value)
+        excluded_hosts = self._split_host_list(
+            self.query_one("#create-excluded-hosts", Input).value
+        )
         cidrs: list[str] = []
         try:
+            if excluded_hosts and not root_domains:
+                raise ValueError("root domains are required when hosts are excluded")
             hours = int(hours_raw)
             if hours <= 0:
                 raise ValueError("authorization hours must be a positive integer")
@@ -1195,6 +1226,14 @@ class KairosApp(App[None]):
                 expires_at=datetime.now(UTC) + timedelta(hours=hours),
                 allow_private_ranges=allow_private,
                 allowed_private_cidrs=cidrs,
+                discovery=(
+                    DiscoveryScope(
+                        root_domains=root_domains,
+                        excluded_hosts=excluded_hosts,
+                    )
+                    if root_domains
+                    else None
+                ),
             )
             detail = self._client.create_assessment(request)
         except (ValueError, KairosClientError) as exc:
@@ -1212,6 +1251,10 @@ class KairosApp(App[None]):
         origin = normalize_origin(self.query_one("#create-origin", Input).value) or (
             "(origin required)"
         )
+        root_domains = self._split_host_list(self.query_one("#create-root-domains", Input).value)
+        excluded_hosts = self._split_host_list(
+            self.query_one("#create-excluded-hosts", Input).value
+        )
         path = self.query_one("#create-path", Input).value.strip() or "/"
         approver = self.query_one("#create-approver", Input).value.strip() or "(approver required)"
         hours = self.query_one("#create-hours", Input).value.strip() or "24"
@@ -1228,8 +1271,16 @@ class KairosApp(App[None]):
             f"[{TEXT_SECONDARY}]Approver:[/] {markup(approver)}   "
             f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h\n"
             f"[{TEXT_SECONDARY}]Scope:[/] [{ACCENT_TEAL}]{markup(origin)}{markup(path)}[/]   "
-            f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}"
+            f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
+            f"[{TEXT_SECONDARY}]Discovery roots:[/] "
+            f"{markup(', '.join(root_domains) or '(not configured)')}   "
+            f"[{TEXT_SECONDARY}]Excluded hosts:[/] "
+            f"{markup(', '.join(excluded_hosts) or '(none)')}"
         )
+
+    @staticmethod
+    def _split_host_list(value: str) -> list[str]:
+        return list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -1287,6 +1338,7 @@ class KairosApp(App[None]):
             summary = self._client.list_assessments()
         except KairosClientError as exc:
             self._available = False
+            self.set_class(True, "-api-offline")
             self._last_health = None
             self._stream_state = "error"
             api_status = self.query_one("#context-api", Static)
@@ -1307,9 +1359,28 @@ class KairosApp(App[None]):
             self.query_one("#assessments-note", Static).update(
                 f"[{COLOR_DANGER}]No live data. Incomplete or failed reads are never shown as clean.[/]"
             )
+            reason = escape(str(exc))
+            for selector, title in (
+                ("#detail-banner", "ASSESSMENT DETAIL UNAVAILABLE"),
+                ("#events-banner", "EVENT STREAM UNAVAILABLE"),
+                ("#evidence-banner", "EVIDENCE UNAVAILABLE"),
+                ("#audit-banner", "AUDIT DATA UNAVAILABLE"),
+                ("#reports-banner", "REPORTS UNAVAILABLE"),
+                ("#proxy-banner", "PROXY TRAFFIC UNAVAILABLE"),
+                ("#gateway-banner", "GATEWAY ACTIVITY UNAVAILABLE"),
+            ):
+                banner = self.query_one(selector, Static)
+                banner.set_class(True, "-error")
+                banner.set_class(False, "-ok")
+                banner.update(
+                    f"[bold {COLOR_DANGER}]▲ {title}[/]\n"
+                    f"[{TEXT_SECONDARY}]{reason}[/]\n"
+                    f"[{TEXT_MUTED}]Press r to retry the Application API.[/]"
+                )
             return
 
         self._available = True
+        self.set_class(False, "-api-offline")
         self._last_health = health
         api_status = self.query_one("#context-api", Static)
         api_status.update("API ONLINE")
@@ -1349,6 +1420,7 @@ class KairosApp(App[None]):
             self._section_heading("Assessments", summary.total)
         )
         table = self.query_one("#assessments-table", DataTable)
+        table.styles.display = "block" if summary.items else "none"
         self.query_one("#assessments-empty", Static).styles.display = (
             "block" if not summary.items else "none"
         )
@@ -1391,13 +1463,32 @@ class KairosApp(App[None]):
             self.query_one("#context-selected", Static).update("ASSESSMENT --")
         if self._selected_id is None and summary.items:
             self._select_assessment(summary.items[0].assessment.assessment_id)
-        elif self._selected_id is not None:
+        if self._selected_id is None:
+            self._show_no_assessment_state()
+        else:
+            self.set_class(False, "-no-assessment")
             self._load_detail(self._selected_id)
             self._refresh_events(self._selected_id)
             self._refresh_reports(self._selected_id)
         self._refresh_audit()
         self._refresh_gateway()
         self._refresh_proxy_traffic()
+
+    def _show_no_assessment_state(self) -> None:
+        self.set_class(True, "-no-assessment")
+        for selector, title in (
+            ("#detail-banner", "NO ASSESSMENT SELECTED"),
+            ("#events-banner", "NO ASSESSMENT SELECTED"),
+            ("#evidence-banner", "NO ASSESSMENT SELECTED"),
+            ("#reports-banner", "NO ASSESSMENT SELECTED"),
+        ):
+            banner = self.query_one(selector, Static)
+            banner.set_class(False, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(
+                f"[bold {ACCENT_CYAN}]{title}[/]\n"
+                f"[{TEXT_SECONDARY}]Choose an assessment from screen 1, or create one with screen 9.[/]"
+            )
 
     def _set_stat(
         self, widget_id: str, value: str, label: str, *, color: str = ACCENT_CYAN
@@ -1409,6 +1500,7 @@ class KairosApp(App[None]):
     def _select_assessment(self, assessment_id: str) -> None:
         changed = self._selected_id != assessment_id
         self._selected_id = assessment_id
+        self.set_class(False, "-no-assessment")
         self.query_one("#context-selected", Static).update(f"ASSESSMENT {assessment_id[:12]}")
         if changed:
             self._last_seq = 0
@@ -1441,13 +1533,25 @@ class KairosApp(App[None]):
         try:
             detail = self._client.get_assessment(assessment_id)
         except KairosClientError as exc:
+            self.set_class(True, "-detail-unavailable")
+            banner = self.query_one("#detail-banner", Static)
+            banner.set_class(True, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(
+                f"[bold {COLOR_DANGER}]▲ ASSESSMENT DETAIL UNAVAILABLE[/]\n"
+                f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]\n"
+                f"[{TEXT_MUTED}]Press r to retry.[/]"
+            )
             self.notify(str(exc), severity="error", markup=False)
             return
+        self.set_class(False, "-detail-unavailable")
         self._detail = detail
         self.query_one("#context-selected", Static).update(
             f"ASSESSMENT {markup(detail.assessment.name[:24])}"
         )
         banner = self.query_one("#detail-banner", Static)
+        banner.set_class(False, "-error")
+        banner.set_class(True, "-ok")
         reason = detail.assessment.terminal_reason
         reason_line = (
             f"\n[bold {COLOR_DANGER}]▲ Reason:[/] [{COLOR_DANGER}]{escape(reason)}[/]"
@@ -1591,6 +1695,15 @@ class KairosApp(App[None]):
             keys=[execution.execution_id for execution in detail.executions],
         )
 
+        try:
+            self._asset_mapping = self._client.get_asset_mapping(assessment_id)
+        except KairosClientError as exc:
+            self._asset_mapping = None
+            self.notify(str(exc), severity="error", markup=False)
+            self._render_asset_mapping(None, error=str(exc))
+        else:
+            self._render_asset_mapping(self._asset_mapping)
+
         # Inventory
         try:
             inventory = self._client.get_inventory(assessment_id)
@@ -1708,6 +1821,89 @@ class KairosApp(App[None]):
                 Text(short_timestamp(item.observed_at.isoformat()), style=TEXT_SECONDARY),
                 key=item.evidence_id,
             )
+        has_evidence = bool(detail.evidence)
+        evidence.styles.display = "block" if has_evidence else "none"
+        self.query_one("#evidence-empty", Static).update(
+            "No evidence has been captured for this assessment yet."
+        )
+        self.query_one("#evidence-empty", Static).styles.display = (
+            "none" if has_evidence else "block"
+        )
+        evidence_banner = self.query_one("#evidence-banner", Static)
+        evidence_banner.set_class(False, "-error")
+        evidence_banner.set_class(True, "-ok")
+        evidence_banner.update(
+            f"[bold {ACCENT_CYAN}]EVIDENCE[/] · {len(detail.evidence)} artifact(s)"
+        )
+
+    def _render_asset_mapping(
+        self, snapshot: AssetMappingSnapshot | None, *, error: str | None = None
+    ) -> None:
+        table = self.query_one("#assets-table", DataTable)
+        empty = self.query_one("#assets-empty", Static)
+        progress = self.query_one("#mapping-progress", Static)
+        if snapshot is None:
+            self.query_one("#assets-title", Static).update("Engagement assets")
+            progress.update(
+                f"[bold {COLOR_WARNING}]ASSET MAPPING UNAVAILABLE[/] · {markup(error or 'Unknown error')}"
+            )
+            table.styles.display = "none"
+            empty.update("Asset mapping data could not be loaded.")
+            empty.styles.display = "block"
+            return
+
+        shown = len(snapshot.assets)
+        suffix = (
+            f" · showing {shown} of {snapshot.total_assets}"
+            if shown < snapshot.total_assets
+            else ""
+        )
+        self.query_one("#assets-title", Static).update(
+            self._section_heading(f"Engagement assets{suffix}", snapshot.total_assets)
+        )
+        if snapshot.progress.jobs_total:
+            progress_status = (
+                f"MAPPING JOBS {snapshot.progress.jobs_finished}/"
+                f"{snapshot.progress.jobs_total} finished · "
+                f"{snapshot.progress.jobs_queued} queued · "
+                f"{snapshot.progress.jobs_running} running · "
+                f"{snapshot.progress.non_successful_runs} non-successful runs"
+            )
+        else:
+            progress_status = "MAPPING NOT STARTED · no tool jobs submitted"
+        progress.update(
+            f"[bold {ACCENT_CYAN}]{progress_status}[/] · "
+            f"{snapshot.total_assets} found · {snapshot.unknown_assets} unknown scope "
+            f"[{TEXT_MUTED}]· engagement {markup(snapshot.engagement_id)}[/]"
+        )
+        self._fill_table(
+            "#assets-table",
+            ("Kind", "Asset", "State", "Scope", "Last seen"),
+            [
+                (
+                    Text(asset.kind.value, style=ACCENT_INDIGO),
+                    Text(asset.canonical_key, style=ACCENT_CYAN),
+                    state_text(asset.state.value),
+                    Text(
+                        asset.scope_status.value,
+                        style=(
+                            COLOR_WARNING
+                            if asset.scope_status is ScopeStatus.UNKNOWN
+                            else COLOR_SUCCESS
+                            if asset.scope_status is ScopeStatus.IN_SCOPE
+                            else COLOR_DANGER
+                        ),
+                    ),
+                    Text(short_timestamp(asset.last_seen_at.isoformat()), style=TEXT_SECONDARY),
+                )
+                for asset in snapshot.assets
+            ],
+            keys=[asset.asset_id for asset in snapshot.assets],
+        )
+        has_assets = bool(snapshot.assets)
+        table.styles.display = "block" if has_assets else "none"
+        empty.update("No assets have been mapped for this engagement yet.")
+        empty.styles.display = "none" if has_assets else "block"
 
     def _fill_table(
         self,
@@ -1742,7 +1938,10 @@ class KairosApp(App[None]):
         else:
             stream_badge = f"[{TEXT_MUTED}]○ IDLE[/]"
         total = len(self._events_order)
-        self.query_one("#events-banner", Static).update(
+        banner = self.query_one("#events-banner", Static)
+        banner.set_class(False, "-error")
+        banner.set_class(True, "-ok")
+        banner.update(
             f"[bold {ACCENT_CYAN}]ORDERED EVENTS[/]   {stream_badge}\n"
             f"[{TEXT_SECONDARY}]{escape(assessment_id)} · "
             f"loaded {total} event(s) · cursor seq {cursor_seq}[/]"
@@ -1770,6 +1969,14 @@ class KairosApp(App[None]):
                 key=message.event_id,
             )
             shown += 1
+        empty = self.query_one("#events-empty", Static)
+        empty.update(
+            f"No events match “{escape(needle)}”."
+            if needle
+            else "No events have been recorded for this assessment yet."
+        )
+        empty.styles.display = "none" if shown else "block"
+        table.styles.display = "block" if shown else "none"
         note = self.query_one("#events-note", Static)
         if needle:
             note.update(
@@ -1858,6 +2065,7 @@ class KairosApp(App[None]):
                 ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
                 [],
             )
+            self.query_one("#audit-table", DataTable).styles.display = "none"
             return
 
         banner.set_class(not result.valid, "-error")
@@ -1890,6 +2098,8 @@ class KairosApp(App[None]):
             rows or [("—", "no audit events", "—", "—", "—", "—")],
             keys=[event.event_id for event in events.items] if events.items else None,
         )
+        audit_table = self.query_one("#audit-table", DataTable)
+        audit_table.styles.display = "block"
 
     def _refresh_gateway(self) -> None:
         """Render tool-gateway and tool-run activity from the append-only audit trail."""
@@ -1913,6 +2123,11 @@ class KairosApp(App[None]):
                 ("Time", "Signal", "Tool", "Target", "Decision / outcome", "Assessment"),
                 [],
             )
+            gateway_table = self.query_one("#gateway-table", DataTable)
+            gateway_table.styles.display = "none"
+            gateway_empty = self.query_one("#gateway-empty", Static)
+            gateway_empty.update("Gateway activity unavailable because the audit read failed.")
+            gateway_empty.styles.display = "block"
             title.update(self._section_heading("Tool gateway activity", 0))
             note.update(
                 f"[{COLOR_DANGER}]Failed audit read; gateway activity is unknown, not empty.[/]"
@@ -1956,6 +2171,11 @@ class KairosApp(App[None]):
             rows,
             keys=[event.event_id for event, *_ in activities],
         )
+        gateway_table = self.query_one("#gateway-table", DataTable)
+        gateway_empty = self.query_one("#gateway-empty", Static)
+        gateway_table.styles.display = "block" if activities else "none"
+        gateway_empty.update("No tool-gateway activity is present in the audit trail.")
+        gateway_empty.styles.display = "none" if activities else "block"
         allowed = sum(
             1
             for _, signal, _, _, verdict in activities
@@ -2003,10 +2223,18 @@ class KairosApp(App[None]):
         try:
             result = self._client.list_proxy_traffic()
         except KairosClientError as exc:
-            self.query_one("#proxy-note", Static).update(f"[{COLOR_DANGER}]▲ {escape(str(exc))}[/]")
-            self.query_one("#proxy-banner", Static).update(
-                f"[bold {COLOR_DANGER}]▲ PROXY TRAFFIC UNAVAILABLE[/]"
-            )
+            error = escape(str(exc))
+            self.query_one("#proxy-note", Static).update(f"[{COLOR_DANGER}]▲ {error}[/]")
+            banner = self.query_one("#proxy-banner", Static)
+            banner.set_class(True, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(f"[bold {COLOR_DANGER}]▲ PROXY TRAFFIC UNAVAILABLE[/]")
+            table = self.query_one("#proxy-table", DataTable)
+            table.clear(columns=True)
+            table.styles.display = "none"
+            empty = self.query_one("#proxy-empty", Static)
+            empty.update("Proxy exchanges could not be loaded.")
+            empty.styles.display = "block"
             return
         traffic = list(reversed(result.items))
         table = self.query_one("#proxy-table", DataTable)
@@ -2027,8 +2255,15 @@ class KairosApp(App[None]):
                 Text(error_str, style=COLOR_DANGER if entry.error_code else TEXT_MUTED),
                 key=entry.exchange_id,
             )
-        self.query_one("#proxy-banner", Static).update(
-            f"[bold #00ff88]PROXY TRAFFIC[/] · {len(traffic)} exchange(s) captured"
+        table.styles.display = "block" if traffic else "none"
+        proxy_empty = self.query_one("#proxy-empty", Static)
+        proxy_empty.update("No proxy exchanges have been captured yet.")
+        proxy_empty.styles.display = "none" if traffic else "block"
+        proxy_banner = self.query_one("#proxy-banner", Static)
+        proxy_banner.set_class(False, "-error")
+        proxy_banner.set_class(True, "-ok")
+        proxy_banner.update(
+            f"[bold {ACCENT_CYAN}]PROXY TRAFFIC[/] · {len(traffic)} exchange(s) captured"
         )
         self.query_one("#proxy-note", Static).update(
             f"[{TEXT_MUTED}]Press Enter on a row to inspect · [bold #00ff88]r[/] refresh[/]"
@@ -2047,6 +2282,20 @@ class KairosApp(App[None]):
                 f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]\n"
                 f"[{TEXT_MUTED}]Failed reads are never shown as an empty, clean report.[/]"
             )
+            for table_id, empty_id, message in (
+                (
+                    "#reports-findings-table",
+                    "#reports-findings-empty",
+                    "Finding data unavailable.",
+                ),
+                ("#reports-table", "#reports-empty", "Report artifact data unavailable."),
+            ):
+                table = self.query_one(table_id, DataTable)
+                table.clear(columns=True)
+                table.styles.display = "none"
+                empty = self.query_one(empty_id, Static)
+                empty.update(message)
+                empty.styles.display = "block"
             return
         banner.set_class(False, "-error")
         banner.set_class(True, "-ok")
@@ -2078,6 +2327,11 @@ class KairosApp(App[None]):
             ],
             keys=[finding.finding_id for finding in findings.items],
         )
+        findings_table = self.query_one("#reports-findings-table", DataTable)
+        findings_empty = self.query_one("#reports-findings-empty", Static)
+        findings_table.styles.display = "block" if findings.items else "none"
+        findings_empty.update("No findings recorded for this assessment.")
+        findings_empty.styles.display = "none" if findings.items else "block"
         self.query_one("#reports-artifacts-title", Static).update(
             self._section_heading("Report artifacts", len(reports.items))
         )
@@ -2096,6 +2350,11 @@ class KairosApp(App[None]):
             ],
             keys=[artifact.report_id for artifact in reports.items],
         )
+        reports_table = self.query_one("#reports-table", DataTable)
+        reports_empty = self.query_one("#reports-empty", Static)
+        reports_table.styles.display = "block" if reports.items else "none"
+        reports_empty.update("No report artifacts generated for this assessment.")
+        reports_empty.styles.display = "none" if reports.items else "block"
         self.query_one("#reports-note", Static).update(
             f"[{TEXT_MUTED}]Enter on a finding opens its replay · "
             f"Enter on an artifact previews the stored bytes · "

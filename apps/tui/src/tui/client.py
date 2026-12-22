@@ -19,6 +19,7 @@ from contracts.action import ActionIntent, Target
 from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
+    AssetMappingSnapshot,
     AuditEventListResponse,
     AuditVerificationResult,
     CreateAssessmentRequest,
@@ -128,6 +129,10 @@ class KairosClient(Protocol):
     def get_report(self, assessment_id: str, report_id: str) -> ReportContent: ...
 
     def get_inventory(self, assessment_id: str) -> InventorySnapshot: ...
+
+    def get_asset_mapping(
+        self, assessment_id: str, *, limit: int = 500, offset: int = 0
+    ) -> AssetMappingSnapshot: ...
 
     def get_evidence(self, evidence_id: str) -> EvidenceView: ...
 
@@ -336,6 +341,17 @@ class HttpKairosClient:
             InventorySnapshot, self._get(f"/assessments/{assessment_id}/inventory")
         )
 
+    def get_asset_mapping(
+        self, assessment_id: str, *, limit: int = 500, offset: int = 0
+    ) -> AssetMappingSnapshot:
+        return self._validate(
+            AssetMappingSnapshot,
+            self._get(
+                f"/assessments/{assessment_id}/assets",
+                params={"limit": limit, "offset": offset},
+            ),
+        )
+
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         return self._validate(EvidenceView, self._get(f"/evidence/{evidence_id}"))
 
@@ -406,6 +422,7 @@ class FakeKairosClient:
         self._seq: dict[str, int] = {}
         self._audit_events: list[AuditEvent] = []
         self._inventory: dict[str, InventorySnapshot] = {}
+        self._asset_mapping: dict[str, AssetMappingSnapshot] = {}
         self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
         self._findings: dict[str, list[Finding]] = {}
         self._next = 0
@@ -543,6 +560,7 @@ class FakeKairosClient:
                 expires_at=request.expires_at,
             ),
             constraints=request.constraints,
+            discovery=request.discovery,
             allowed_action_types=list(ActionType),
             permitted_profiles=list(request.permitted_profiles),
             allow_wildcard_origins=request.allow_wildcard_origins,
@@ -611,6 +629,17 @@ class FakeKairosClient:
             auth_profiles=profiles,
         )
         self._details[assessment_id] = detail
+        self._asset_mapping[assessment_id] = AssetMappingSnapshot(
+            assessment_id=assessment_id,
+            engagement_id=rules.engagement_id,
+            progress={
+                "jobs_total": 0,
+                "jobs_queued": 0,
+                "jobs_running": 0,
+                "jobs_finished": 0,
+                "non_successful_runs": 0,
+            },
+        )
         self._events[assessment_id] = []
         self._seq[assessment_id] = 0
         self._emit(assessment_id, "ASSESSMENT_CREATED", {"state": "CREATED"})
@@ -877,6 +906,25 @@ class FakeKairosClient:
             assessment_id,
             InventorySnapshot(assessment_id=assessment_id, routes=[], objects=[]),
         )
+
+    def get_asset_mapping(
+        self, assessment_id: str, *, limit: int = 500, offset: int = 0
+    ) -> AssetMappingSnapshot:
+        self._require(assessment_id)
+        snapshot = self._asset_mapping.get(assessment_id)
+        if snapshot is None:
+            return AssetMappingSnapshot(
+                assessment_id=assessment_id,
+                engagement_id=self._details[assessment_id].rules.engagement_id,
+                progress={
+                    "jobs_total": 0,
+                    "jobs_queued": 0,
+                    "jobs_running": 0,
+                    "jobs_finished": 0,
+                    "non_successful_runs": 0,
+                },
+            )
+        return snapshot.model_copy(update={"assets": snapshot.assets[offset : offset + limit]})
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")

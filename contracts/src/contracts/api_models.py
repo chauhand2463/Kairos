@@ -8,11 +8,13 @@ from typing import Literal, Self
 from pydantic import Field, JsonValue, field_validator, model_validator
 
 from contracts.action import ActionIntent
+from contracts.asm import Asset
 from contracts.assessment import (
     ACTIVE_CHECK_CATEGORIES,
     DEFAULT_ALLOWED_CATEGORIES,
     Assessment,
     AuthProfile,
+    DiscoveryScope,
     EngagementConstraints,
     EngagementRules,
     EngagementTarget,
@@ -193,6 +195,7 @@ class CreateAssessmentRequest(ContractModel):
     target_origins: list[str] = Field(min_length=1)
     allowed_paths: list[str] = Field(default_factory=lambda: ["/"])
     excluded_paths: list[str] = Field(default_factory=list)
+    discovery: DiscoveryScope | None = None
     approved_by: str = Field(min_length=1, max_length=200)
     expires_at: datetime
     allow_wildcard_origins: bool = False
@@ -370,6 +373,48 @@ class AssessmentListResponse(ContractModel):
 class TaskListResponse(ContractModel):
     items: list[Task] = Field(default_factory=list)
     total: int = Field(ge=0)
+
+
+class AssetMappingProgress(ContractModel):
+    """Counts for submitted mapper jobs; this is not a forecast of future jobs."""
+
+    jobs_total: int = Field(ge=0)
+    jobs_queued: int = Field(ge=0)
+    jobs_running: int = Field(ge=0)
+    jobs_finished: int = Field(ge=0)
+    non_successful_runs: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_counts(self) -> Self:
+        if self.jobs_queued + self.jobs_running + self.jobs_finished != self.jobs_total:
+            raise ValueError("mapping job counts must sum to jobs_total")
+        if self.non_successful_runs > self.jobs_finished:
+            raise ValueError("non-successful runs cannot exceed finished jobs")
+        return self
+
+
+class AssetMappingSnapshot(ContractModel):
+    assessment_id: str
+    engagement_id: str
+    assets: list[Asset] = Field(default_factory=list)
+    total_assets: int = Field(default=0, ge=0)
+    unknown_assets: int = Field(default=0, ge=0)
+    progress: AssetMappingProgress
+
+    @field_validator("assessment_id", "engagement_id")
+    @classmethod
+    def _validate_ids(cls, value: str) -> str:
+        return validate_id(value)
+
+    @model_validator(mode="after")
+    def _check_asset_counts(self) -> Self:
+        if len(self.assets) > self.total_assets:
+            raise ValueError("assets in the page cannot exceed total_assets")
+        if self.unknown_assets > self.total_assets:
+            raise ValueError("unknown_assets cannot exceed total_assets")
+        if any(asset.engagement_id != self.engagement_id for asset in self.assets):
+            raise ValueError("all returned assets must belong to the snapshot engagement")
+        return self
 
 
 class EvidenceListResponse(ContractModel):

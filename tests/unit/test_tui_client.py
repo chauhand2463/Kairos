@@ -13,6 +13,7 @@ from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, PolicyCheckScre
 from tui.client import FakeKairosClient, HttpKairosClient, KairosClientError
 
 from contracts.api_models import (
+    AssetMappingSnapshot,
     AuditEventListResponse,
     CreateAssessmentRequest,
     EvidenceView,
@@ -136,6 +137,31 @@ def test_list_audit_pages_through_all_events() -> None:
     assert result.chain_valid is True
 
 
+def test_asset_mapping_client_uses_paged_assets_endpoint() -> None:
+    payload = AssetMappingSnapshot(
+        assessment_id="asmt_1",
+        engagement_id="eng_1",
+        progress={
+            "jobs_total": 0,
+            "jobs_queued": 0,
+            "jobs_running": 0,
+            "jobs_finished": 0,
+            "non_successful_runs": 0,
+        },
+    ).model_dump(mode="json")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/assessments/asmt_1/assets"
+        assert request.url.params["limit"] == "20"
+        assert request.url.params["offset"] == "40"
+        return httpx.Response(200, json=payload)
+
+    result = _client(handler).get_asset_mapping("asmt_1", limit=20, offset=40)
+
+    assert result.assessment_id == "asmt_1"
+    assert result.engagement_id == "eng_1"
+
+
 @pytest.mark.asyncio
 async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -148,6 +174,19 @@ async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
         assert "API UNAVAILABLE" in banner.content
         assert app.query_one("#context-api", Static).content == "API OFFLINE"
         assert app.query_one("#context-refresh", Static).content == "REFRESH FAILED"
+        assert app.has_class("-api-offline")
+        for banner_id in (
+            "#detail-banner",
+            "#events-banner",
+            "#evidence-banner",
+            "#audit-banner",
+            "#reports-banner",
+            "#proxy-banner",
+            "#gateway-banner",
+        ):
+            assert "UNAVAILABLE" in str(app.query_one(banner_id, Static).content)
+        assert app.query_one("#events-table", DataTable).styles.display == "none"
+        assert app.query_one("#reports-findings-table", DataTable).styles.display == "none"
 
 
 @pytest.mark.asyncio

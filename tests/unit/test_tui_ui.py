@@ -28,10 +28,13 @@ from tui.theme import (
 from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
+    AssetMappingSnapshot,
     AuditEventListResponse,
     AuditVerificationResult,
     OutboxMessage,
 )
+from contracts.asm import Asset, asset_id_for
+from contracts.enums import AssetKind, ScopeStatus
 from contracts.proxy import ProxyExchange, ProxyTrafficList
 
 
@@ -129,22 +132,84 @@ async def test_workspace_navigation_and_empty_assessment_state() -> None:
     app = KairosApp(client=EmptyClient(), skip_splash=True)
     async with app.run_test(size=(140, 42)) as pilot:
         await pilot.pause()
-        assert app.query_one("#nav-assessments", Button).has_class("is-current")
+        tabs = app.query_one("#tabs", TabbedContent)
+        assert tabs.active == "assessments"
         assert app.query_one("#context-api", Static).content == "API ONLINE"
         assert app.query_one("#assessments-empty", Static).styles.display == "block"
+        assert app.has_class("-no-assessment")
+        assert "NO ASSESSMENT SELECTED" in str(app.query_one("#detail-banner", Static).content)
+        assert app.query_one("#detail-metrics", Static).styles.display == "none"
+        assert app.query_one("#detail-assets").styles.display == "none"
 
-        app.query_one("#nav-events", Button).press()
+        await pilot.press("3")
         await pilot.pause()
-        assert app.query_one("#tabs", TabbedContent).active == "events"
+        assert tabs.active == "events"
         assert "LIVE EVENTS" in str(app.query_one("#context-title", Static).content)
-        assert app.query_one("#nav-events", Button).has_class("is-current")
+        assert "/ filter events" in str(app.query_one("#key-hints", Static).content)
 
         await pilot.resize_terminal(80, 24)
         await pilot.pause()
         assert app.screen.has_class("-compact")
         await pilot.press("1")
         await pilot.pause()
-        assert app.query_one("#tabs", TabbedContent).active == "assessments"
+        assert tabs.active == "assessments"
+
+
+@pytest.mark.asyncio
+async def test_create_discovery_fields_and_asset_mapping_rendering() -> None:
+    class MappingClient(FakeKairosClient):
+        def get_asset_mapping(
+            self, assessment_id: str, *, limit: int = 500, offset: int = 0
+        ) -> AssetMappingSnapshot:
+            detail = self._details[assessment_id]
+            now = datetime.now(UTC)
+            host = "unknown.example.test"
+            asset = Asset(
+                asset_id=asset_id_for(detail.rules.engagement_id, AssetKind.HOSTNAME, host),
+                engagement_id=detail.rules.engagement_id,
+                kind=AssetKind.HOSTNAME,
+                canonical_key=host,
+                scope_status=ScopeStatus.UNKNOWN,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            return AssetMappingSnapshot(
+                assessment_id=assessment_id,
+                engagement_id=detail.rules.engagement_id,
+                assets=[asset][offset : offset + limit],
+                total_assets=1,
+                unknown_assets=1,
+                progress={
+                    "jobs_total": 2,
+                    "jobs_queued": 1,
+                    "jobs_running": 0,
+                    "jobs_finished": 1,
+                    "non_successful_runs": 0,
+                },
+            )
+
+    client = MappingClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        progress = str(app.query_one("#mapping-progress", Static).content)
+        assert "1/2 finished" in progress
+        assert "1 unknown scope" in progress
+        assets_table = app.query_one("#assets-table", DataTable)
+        assert assets_table.row_count == 1
+        assert app.query_one("#assets-empty", Static).styles.display == "none"
+
+        app.query_one("#create-name", Input).value = "Scoped assessment"
+        app.query_one("#create-origin", Input).value = "https://example.test"
+        app.query_one("#create-approver", Input).value = "security-owner"
+        app.query_one("#create-root-domains", Input).value = "example.test"
+        app.query_one("#create-excluded-hosts", Input).value = "staging.example.test"
+        app._create_from_form()
+        await pilot.pause()
+        created = next(reversed(client._details.values()))
+        assert created.rules.discovery is not None
+        assert created.rules.discovery.root_domains == ["example.test"]
+        assert created.rules.discovery.excluded_hosts == ["staging.example.test"]
 
 
 @pytest.mark.asyncio

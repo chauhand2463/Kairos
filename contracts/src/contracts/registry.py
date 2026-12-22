@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contracts.action import ActionIntent, Target
+from contracts.api_models import AssetMappingProgress, AssetMappingSnapshot
 from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun
 from contracts.assessment import (
     Assessment,
@@ -83,4 +84,6 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "GatewayResult": GatewayResult,
     "ToolJob": ToolJob,
     "ToolJobResult": ToolJobResult,
+    "AssetMappingProgress": AssetMappingProgress,
+    "AssetMappingSnapshot": AssetMappingSnapshot,
 }

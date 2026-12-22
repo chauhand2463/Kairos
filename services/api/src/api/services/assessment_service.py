@@ -23,6 +23,8 @@ from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
     AssessmentSummary,
+    AssetMappingProgress,
+    AssetMappingSnapshot,
     AuditEventListResponse,
     AuditVerificationResult,
     AuthProfileDraft,
@@ -58,6 +60,8 @@ from contracts.enums import (
     AssessmentState,
     LoginType,
     ScanProfile,
+    ScopeStatus,
+    ToolRunStatus,
 )
 from contracts.interfaces import ObjectStore, WorkflowEngine
 
@@ -144,6 +148,38 @@ class AssessmentService:
             self._require(unit, assessment_id)
             return build_inventory_snapshot(unit, assessment_id)
 
+    def asset_mapping(
+        self, assessment_id: str, *, limit: int = 100, offset: int = 0
+    ) -> AssetMappingSnapshot:
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            engagement_id = row.assessment.engagement_id
+            jobs = unit.tool_jobs.list_for_assessment(assessment_id)
+            runs = {run.tool_run_id: run for run in unit.tool_runs.list(assessment_id)}
+            finished = [job for job in jobs if job.status == "FINISHED"]
+            missing_runs = [
+                job.job.tool_run_id for job in finished if job.job.tool_run_id not in runs
+            ]
+            if missing_runs:
+                raise RuntimeError("finished mapping jobs have no persisted tool-run record")
+            return AssetMappingSnapshot(
+                assessment_id=assessment_id,
+                engagement_id=engagement_id,
+                assets=unit.assets.list(engagement_id, limit=limit, offset=offset),
+                total_assets=unit.assets.count(engagement_id),
+                unknown_assets=unit.assets.count(engagement_id, scope_status=ScopeStatus.UNKNOWN),
+                progress=AssetMappingProgress(
+                    jobs_total=len(jobs),
+                    jobs_queued=sum(job.status == "QUEUED" for job in jobs),
+                    jobs_running=sum(job.status == "CLAIMED" for job in jobs),
+                    jobs_finished=len(finished),
+                    non_successful_runs=sum(
+                        runs[job.job.tool_run_id].status is not ToolRunStatus.SUCCEEDED
+                        for job in finished
+                    ),
+                ),
+            )
+
     def list_audit(
         self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0
     ) -> AuditEventListResponse:
@@ -218,6 +254,7 @@ class AssessmentService:
                 expires_at=request.expires_at,
             ),
             constraints=request.constraints,
+            discovery=request.discovery,
             allowed_action_types=list(ActionType),
             permitted_profiles=permitted,
             allow_wildcard_origins=request.allow_wildcard_origins,

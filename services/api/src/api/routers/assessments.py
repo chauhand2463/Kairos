@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from api.auth import require_api_token
 from api.deps import get_assessment_service
@@ -12,6 +12,7 @@ from api.services.assessment_service import AssessmentService
 from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
+    AssetMappingSnapshot,
     AuthProfileDraft,
     CancelAssessmentRequest,
     CreateAssessmentRequest,
@@ -105,6 +106,16 @@ def list_tasks(assessment_id: str, service: Service) -> TaskListResponse:
 @router.get("/{assessment_id}/inventory", response_model=InventorySnapshot)
 def get_inventory(assessment_id: str, service: Service) -> InventorySnapshot:
     return service.inventory(assessment_id)
+
+
+@router.get("/{assessment_id}/assets", response_model=AssetMappingSnapshot)
+def get_asset_mapping(
+    assessment_id: str,
+    service: Service,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AssetMappingSnapshot:
+    return service.asset_mapping(assessment_id, limit=limit, offset=offset)
 
 
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)
