@@ -74,10 +74,10 @@
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016)."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016). Added RunnerOutcome (ADR 017)."
       },
       "schema_version": "1.0",
-      "sha256": "bb7690e2845f0be42e4c3c6d42bd17ba613b3475072dc8197bb7eb32e173fe4a"
+      "sha256": "ba9f37aa3ae7866a01d3f6d6078eab42556bc06edeaae828a8a2347e7dd15d24"
     },
     "evidence": {
       "notes": {},
@@ -218,6 +218,20 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "b4d497c22593eaa97a8d9af543d67beaf0a6252afbbb7bf5b5c4df4eedc59fc9"
+    },
+    "tool_job": {
+      "notes": {
+        "1.0": "New contract: one approved tool run for the tool runner (ADR 017)."
+      },
+      "schema_version": "1.0",
+      "sha256": "167b2c69d2c7ee03607514ff38a311240d9177a04ba792e901232d1c8d6941d5"
+    },
+    "tool_job_result": {
+      "notes": {
+        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017)."
+      },
+      "schema_version": "1.0",
+      "sha256": "e034aeae91068ccc287d195083827523318b19f78e1142ab256e1e5ce024543b"
     },
     "tool_manifest": {
       "notes": {},

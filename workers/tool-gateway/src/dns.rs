@@ -57,6 +57,9 @@ pub fn serve(state: Arc<State>, session: Arc<Session>, sockets: Sockets) {
                 let Ok((length, peer)) = udp.recv_from(&mut buffer).await else {
                     continue;
                 };
+                if peer.ip().to_canonical() != udp_session.client {
+                    continue;
+                }
                 // A full queue drops the packet; the client's retry is its signal.
                 let Ok(permit) = Arc::clone(&udp_pending).try_acquire_owned() else {
                     count(&udp_session.counters.failed);
@@ -88,10 +91,13 @@ pub fn serve(state: Arc<State>, session: Arc<Session>, sockets: Sockets) {
         let tcp = sockets.tcp;
         let serving = async {
             loop {
-                let Ok((mut stream, _)) = tcp.accept().await else {
+                let Ok((mut stream, peer)) = tcp.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
+                if peer.ip().to_canonical() != session.client {
+                    continue;
+                }
                 let Ok(permit) = Arc::clone(&pending).try_acquire_owned() else {
                     count(&session.counters.failed);
                     continue;

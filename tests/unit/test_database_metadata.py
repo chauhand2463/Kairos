@@ -26,6 +26,7 @@ EXPECTED_TABLES = {
     "asset_relationship_observations",
     "tool_runs",
     "tool_grants",
+    "tool_jobs",
     "routes",
     "route_parameters",
     "forms",

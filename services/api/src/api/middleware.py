@@ -19,12 +19,17 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.settings import Settings
 from contracts.api_models import ApiError
+from contracts.runner import MAX_TOOL_OUTPUT_BYTES
 
 EXEMPT_PATHS = frozenset(
     {"/health", "/healthz", "/readyz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
 )
 
 GATEWAY_TOKEN_HEADER = "x-kairos-gateway-token"  # noqa: S105 - a header name
+
+RUNNER_RESULTS_PATH = "/gateway/runner/results"
+# A full tool output in base64, plus room for the fields around it.
+MAX_RUNNER_RESULT_BYTES = MAX_TOOL_OUTPUT_BYTES * 4 // 3 + 65_536
 
 
 def is_gateway_token(value: str | None, settings: Settings) -> bool:
@@ -85,9 +90,10 @@ class RequestSizeLimitMiddleware:
     service should enforce the same hard cap at the edge.
     """
 
-    def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
+    def __init__(self, app: ASGIApp, *, max_bytes: int, settings: Settings | None = None) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        self.settings = settings
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or self.max_bytes <= 0:
@@ -95,6 +101,14 @@ class RequestSizeLimitMiddleware:
             return
 
         headers = Headers(scope=scope)
+        max_bytes = self.max_bytes
+        # Tool output is larger than anything an operator sends.
+        if (
+            self.settings is not None
+            and scope["path"] == RUNNER_RESULTS_PATH
+            and is_gateway_token(headers.get(GATEWAY_TOKEN_HEADER), self.settings)
+        ):
+            max_bytes = max(max_bytes, MAX_RUNNER_RESULT_BYTES)
         raw_length = headers.get("content-length")
         if raw_length is not None:
             try:
@@ -104,12 +118,12 @@ class RequestSizeLimitMiddleware:
             if length < 0:
                 await _reject(send, 400, "INVALID_CONTENT_LENGTH", "invalid Content-Length")
                 return
-            if length > self.max_bytes:
+            if length > max_bytes:
                 await _reject(
                     send,
                     413,
                     "PAYLOAD_TOO_LARGE",
-                    f"request body exceeds {self.max_bytes} bytes",
+                    f"request body exceeds {max_bytes} bytes",
                 )
                 return
         elif scope["method"] in {"POST", "PUT", "PATCH"}:
@@ -251,7 +265,9 @@ def install_hardening(app: ASGIApp, settings: Settings) -> None:
 
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RateLimitMiddleware, settings=settings)
-    app.add_middleware(RequestSizeLimitMiddleware, max_bytes=settings.max_request_bytes)
+    app.add_middleware(
+        RequestSizeLimitMiddleware, max_bytes=settings.max_request_bytes, settings=settings
+    )
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

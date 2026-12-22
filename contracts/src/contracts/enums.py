@@ -405,6 +405,15 @@ class GatewayOutcome(StrEnum):
     TRUNCATED = "TRUNCATED"
 
 
+class RunnerOutcome(StrEnum):
+    """How a tool process ended. Only EXITED means it finished by itself."""
+
+    EXITED = "EXITED"
+    TIMED_OUT = "TIMED_OUT"
+    OUTPUT_LIMIT = "OUTPUT_LIMIT"
+    NOT_STARTED = "NOT_STARTED"
+
+
 ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ActionType": ActionType,
     "RiskLevel": RiskLevel,
@@ -439,4 +448,5 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "ToolRunStatus": ToolRunStatus,
     "ToolCapability": ToolCapability,
     "GatewayOutcome": GatewayOutcome,
+    "RunnerOutcome": RunnerOutcome,
 }

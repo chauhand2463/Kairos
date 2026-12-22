@@ -15,7 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Empty, Full};
+use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::Authority;
@@ -29,7 +29,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, Sleep, timeout};
 
 use crate::contract::{Outcome, Question, Verdict, WebQuestion, version};
-use crate::control::{ControlError, GRANT_HEADER};
+use crate::control::{ControlError, GRANT_HEADER, RUNNER_HEADER};
 use crate::session::{Exchange, OpenError, Session, count};
 use crate::{State, dns, tls};
 
@@ -40,6 +40,8 @@ type ProxyResponse = Response<ProxyBody>;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+/// Matches `MAX_RUNNER_RESULT_BYTES` in the API.
+const MAX_RUNNER_BODY: usize = 8_000_000 / 3 * 4 + 65_536;
 
 /// Returned to hyper to close the connection without any response.
 #[derive(Debug)]
@@ -98,7 +100,7 @@ impl Destination {
 
 pub async fn serve(state: Arc<State>, listener: TcpListener) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok((stream, peer)) = listener.accept().await else {
             // Usually out of file descriptors; let running requests finish.
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
@@ -109,8 +111,10 @@ pub async fn serve(state: Arc<State>, listener: TcpListener) {
         let permit = Arc::new(permit);
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            let service =
-                service_fn(move |request| front(Arc::clone(&state), Arc::clone(&permit), request));
+            let client = peer.ip().to_canonical();
+            let service = service_fn(move |request| {
+                front(Arc::clone(&state), Arc::clone(&permit), client, request)
+            });
             let _ = http_server()
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades()
@@ -130,13 +134,14 @@ fn http_server() -> hyper::server::conn::http1::Builder {
 async fn front(
     state: Arc<State>,
     connection: Arc<OwnedSemaphorePermit>,
+    client: IpAddr,
     request: Request<Incoming>,
 ) -> Result<ProxyResponse, BoxError> {
     if request.method() != Method::CONNECT && request.uri().scheme().is_none() {
-        return local(&state, &request).await;
+        return local(&state, client, request).await;
     }
     let session = match credentials(request.headers()) {
-        Some(grant) => state.sessions.get(&grant).await,
+        Some(grant) => state.sessions.get(&grant, client).await,
         None => None,
     };
     let Some(session) = session else {
@@ -163,7 +168,14 @@ async fn front(
 }
 
 /// The gateway's own endpoints. A grant can only open and close its own session.
-async fn local(state: &Arc<State>, request: &Request<Incoming>) -> Result<ProxyResponse, BoxError> {
+async fn local(
+    state: &Arc<State>,
+    client: IpAddr,
+    request: Request<Incoming>,
+) -> Result<ProxyResponse, BoxError> {
+    if request.method() == Method::POST && request.uri().path().starts_with("/runner/") {
+        return relay(state, request).await;
+    }
     let grant = request
         .headers()
         .get(GRANT_HEADER)
@@ -171,29 +183,76 @@ async fn local(state: &Arc<State>, request: &Request<Incoming>) -> Result<ProxyR
     Ok(match (request.method(), request.uri().path(), grant) {
         (&Method::GET, "/health", _) => text(StatusCode::OK, "ok\n"),
         (&Method::GET, "/ca.pem", _) => text(StatusCode::OK, &state.authority.certificate_pem),
-        (&Method::POST, "/session", Some(grant)) => match state.sessions.open(state, grant).await {
-            Ok(session) => json(&serde_json::json!({
-                "grant_id": session.info.grant_id,
-                "capability": session.info.capability,
-                "dns_port": session.dns_port,
-                "expires_at": session.info.expires_at,
-            }))?,
-            Err(error) => {
-                eprintln!("session refused: {error}");
-                match error {
-                    OpenError::Control(ControlError::Rejected) | OpenError::Expired => {
-                        text(StatusCode::FORBIDDEN, "grant rejected\n")
+        (&Method::POST, "/session", Some(grant)) => {
+            match state.sessions.open(state, grant, client).await {
+                Ok(session) => json(&serde_json::json!({
+                    "grant_id": session.info.grant_id,
+                    "capability": session.info.capability,
+                    "dns_port": session.dns_port,
+                    "expires_at": session.info.expires_at,
+                }))?,
+                Err(error) => {
+                    eprintln!("session refused: {error}");
+                    match error {
+                        OpenError::Control(ControlError::Rejected)
+                        | OpenError::Expired
+                        | OpenError::NotReusable => text(StatusCode::FORBIDDEN, "grant rejected\n"),
+                        _ => text(StatusCode::SERVICE_UNAVAILABLE, "unavailable\n"),
                     }
-                    _ => text(StatusCode::SERVICE_UNAVAILABLE, "unavailable\n"),
                 }
             }
-        },
-        (&Method::DELETE, "/session", Some(grant)) => match state.sessions.close(grant).await {
-            Some(report) => json(&report)?,
-            None => text(StatusCode::NOT_FOUND, "no session\n"),
-        },
+        }
+        (&Method::DELETE, "/session", Some(grant)) => {
+            match state.sessions.close(grant, client).await {
+                Some(report) => json(&report)?,
+                None => text(StatusCode::NOT_FOUND, "no session\n"),
+            }
+        }
         _ => text(StatusCode::NOT_FOUND, "not found\n"),
     })
+}
+
+/// The tool runner has no route to the control plane either. Only its two calls
+/// pass, and the control plane checks the runner's own credential.
+async fn relay(state: &Arc<State>, request: Request<Incoming>) -> Result<ProxyResponse, BoxError> {
+    let path = request.uri().path().to_owned();
+    if !matches!(path.as_str(), "/runner/claim" | "/runner/results") {
+        return Ok(text(StatusCode::NOT_FOUND, "not found\n"));
+    }
+    let read = |name: &str| {
+        let value = request.headers().get(name)?.to_str().ok()?;
+        Some(value.to_owned())
+    };
+    let Some(token) = read(RUNNER_HEADER) else {
+        return Ok(text(StatusCode::UNAUTHORIZED, "unauthorized\n"));
+    };
+    let grant = read(GRANT_HEADER);
+    let body = Limited::new(request.into_body(), MAX_RUNNER_BODY).collect();
+    let Ok(Ok(body)) = timeout(REQUEST_DEADLINE, body).await else {
+        return Ok(text(StatusCode::BAD_REQUEST, "incomplete or too large\n"));
+    };
+    let relayed = state
+        .control
+        .relay(&path, &token, grant.as_deref(), body.to_bytes())
+        .await;
+    match relayed {
+        Ok(relayed) => {
+            let mut response = Response::new(
+                Full::new(relayed.body)
+                    .map_err(|never| match never {})
+                    .boxed(),
+            );
+            *response.status_mut() = relayed.status;
+            if let Some(grant) = relayed.grant {
+                response.headers_mut().insert(GRANT_HEADER, grant);
+            }
+            Ok(response)
+        }
+        Err(error) => {
+            eprintln!("runner call failed: {error}");
+            Ok(text(StatusCode::SERVICE_UNAVAILABLE, "unavailable\n"))
+        }
+    }
 }
 
 fn credentials(headers: &HeaderMap) -> Option<String> {

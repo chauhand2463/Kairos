@@ -138,7 +138,7 @@ jobs:
         run: docker compose -f docker-compose.dev.yml down -v
 
   tool-gateway:
-    name: tool gateway (Rust)
+    name: tool gateway and runner (Rust)
     runs-on: ubuntu-latest
     env:
       POSTGRES_PASSWORD: aihacker_dev_only
@@ -162,15 +162,24 @@ jobs:
         run: cargo build --locked
       - name: Dependency audit
         run: cargo install cargo-audit --locked && cargo audit
+      - name: Tool runner (format, clippy, sandbox tests, build, audit)
+        working-directory: workers/tool-runner
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked
+          cargo audit
       - name: End to end with the API and PostgreSQL
         working-directory: .
         env:
           AIHACKER_TEST_DATABASE_URL: postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker
           KAIROS_GATEWAY_BINARY: ${{ github.workspace }}/workers/tool-gateway/target/debug/kairos-tool-gateway
+          KAIROS_RUNNER_BINARY: ${{ github.workspace }}/workers/tool-runner/target/debug/kairos-tool-runner
         run: |
           docker compose -f docker-compose.dev.yml up -d --wait postgres
           uv sync --frozen --all-packages
-          uv run pytest -q tests/integration/test_tool_gateway.py
+          uv run pytest -q tests/integration/test_tool_gateway.py tests/integration/test_tool_runs.py
 
   schema:
     name: schema compatibility

@@ -28,6 +28,7 @@ from aihacker_database.asm_repositories import (
     AssetRelationshipRepository,
     AssetRepository,
     ToolGrantRepository,
+    ToolJobRepository,
     ToolRunRepository,
 )
 from contracts.action import ActionIntent
@@ -1758,6 +1759,7 @@ class UnitOfWork:
         self.proxy_exchanges = ProxyExchangeRepository(session)
         self.tool_runs = ToolRunRepository(session)
         self.tool_grants = ToolGrantRepository(session)
+        self.tool_jobs = ToolJobRepository(session)
         self.assets = AssetRepository(session)
         self.asset_observations = AssetObservationRepository(session)
         self.asset_relationships = AssetRelationshipRepository(session)

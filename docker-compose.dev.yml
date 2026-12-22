@@ -46,6 +46,9 @@ networks:
   tool-net:
     driver: bridge
     internal: true
+    # Without this a container could still reach services of the Docker host.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.31.251.0/24
@@ -177,6 +180,7 @@ services:
       # env KAIROS_API_TOKEN here would silently override the bind-mounted file.
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_GATEWAY_TOKEN: ${KAIROS_GATEWAY_TOKEN:-aihacker_dev_only_gateway_token}
+      KAIROS_RUNNER_TOKEN: ${KAIROS_RUNNER_TOKEN:-aihacker_dev_only_runner_token}
       KAIROS_API_HOST: 0.0.0.0
       KAIROS_API_PORT: "8000"
       # /health reports egress_proxy_ok; the proxy health route is open on control-net.
@@ -415,7 +419,7 @@ services:
       start_period: 300s
     restart: unless-stopped
 
-  # Opt-in until ASM step 4 runs tools through it:
+  # Opt-in until ASM step 6 can start tool runs from the API and TUI:
   #   docker compose -f docker-compose.dev.yml --profile asm up -d --build
   tool-gateway:
     profiles: ["asm"]
@@ -444,6 +448,33 @@ services:
       timeout: 5s
       retries: 6
     restart: unless-stopped
+
+  # Runs one tool, then exits (ADR 017). The restart gives the next run an empty
+  # container, so `restart` must stay `always`. Scale it to run tools in parallel.
+  tool-runner:
+    profiles: ["asm"]
+    build:
+      context: workers/tool-runner
+    environment:
+      KAIROS_RUNNER_GATEWAY: tool-gateway:8130
+      KAIROS_RUNNER_TOKEN: ${KAIROS_RUNNER_TOKEN:-aihacker_dev_only_runner_token}
+    # The gateway is the only route. Nothing else may ever be added here.
+    networks:
+      - tool-net
+    # Docker's resolver may forward outside names; give it nowhere to send them.
+    dns: 127.0.0.1
+    read_only: true
+    tmpfs:
+      - /scratch:size=256m,mode=0700,uid=65532,gid=65532,noexec,nosuid,nodev
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 256
+    depends_on:
+      tool-gateway:
+        condition: service_healthy
+    restart: always
 
   # ---------------------------------------------------------------------------
   # OWASP Juice Shop (lab-net only, no egress, internal URL http://juice-shop:3000)

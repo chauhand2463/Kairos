@@ -575,3 +575,87 @@ async fn dns_queries_are_decided_one_by_one() {
     );
     assert_eq!(report["complete"], false);
 }
+
+/// The same call from another container's address.
+async fn call_from_elsewhere(rig: &Rig, request: &str) -> String {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), 0)))
+        .unwrap();
+    let mut stream = socket.connect(rig.gateway).await.unwrap();
+    send(&mut stream, request).await
+}
+
+#[tokio::test]
+async fn a_session_belongs_to_the_client_that_opened_it() {
+    let rig = rig("DNS", None).await;
+    let port = u16::try_from(rig.session("POST").await["dns_port"].as_u64().unwrap()).unwrap();
+    for (method, status) in [("POST", 403), ("DELETE", 404)] {
+        let request = format!(
+            "{method} /session HTTP/1.1\r\nHost: g\r\nX-Kairos-Tool-Grant: {GRANT}\r\nConnection: close\r\n\r\n"
+        );
+        let answer = call_from_elsewhere(&rig, &request).await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{answer}"
+        );
+    }
+    let proxied = format!(
+        "GET http://app.test:{}/ HTTP/1.1\r\nHost: app.test\r\n{}\r\nConnection: close\r\n\r\n",
+        rig.target.port(),
+        Rig::credentials()
+    );
+    let answer = call_from_elsewhere(&rig, &proxied).await;
+    assert!(answer.starts_with("HTTP/1.1 407"), "{answer}");
+
+    let other = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0))
+        .await
+        .unwrap();
+    let query = wire::build_query(42, "app.test", wire::TYPE_A).unwrap();
+    other.send_to(&query, (LOCAL, port)).await.unwrap();
+    // Answered after the packet above, which therefore was already dropped.
+    dns_over_udp(port, "app.test").await;
+    assert_eq!(rig.control.questions.lock().unwrap().len(), 1);
+    assert_eq!(rig.session("DELETE").await["complete"], true);
+}
+
+#[tokio::test]
+async fn a_closed_session_cannot_be_opened_again() {
+    let rig = rig("WEB", None).await;
+    rig.session("POST").await;
+    rig.control.decisions.lock().unwrap().push_back("DENY");
+    rig.get("app.test", "/").await;
+    assert_eq!(rig.session("DELETE").await["denied"], 1);
+    let answer = rig
+        .call(&format!(
+            "POST /session HTTP/1.1\r\nHost: g\r\nX-Kairos-Tool-Grant: {GRANT}\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+#[tokio::test]
+async fn only_the_two_runner_calls_are_relayed() {
+    let rig = rig("WEB", None).await;
+    let call = |path: &'static str, token: &'static str| {
+        let body = r#"{"some":"report"}"#;
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: g\r\n{token}X-Kairos-Tool-Grant: {GRANT}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let token = "X-Kairos-Runner-Token: runner\r\n";
+    for (path, token, status) in [
+        ("/runner/results", token, 204),
+        ("/runner/results", "", 401),
+        ("/runner/../assessments", token, 404),
+        ("/runner/other", token, 404),
+    ] {
+        let answer = rig.call(&call(path, token)).await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{path}: {answer}"
+        );
+    }
+    assert_eq!(rig.results(), [json!({"some": "report"})]);
+}

@@ -10,6 +10,7 @@
 .ruff_cache
 htmlcov
 workers/tool-gateway/target
+workers/tool-runner/target
 dist
 build
 __pycache__
