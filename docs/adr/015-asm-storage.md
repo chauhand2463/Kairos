@@ -56,5 +56,5 @@ repeated assessments of one engagement share its history.
 ## Follow-up obligations
 
 - Step 4: write each tool run and its audit event in one transaction.
-- Step 5: adapters reject NUL characters in tool output, which PostgreSQL cannot
+- Step 5 (done, ADR 018): adapters reject NUL characters in tool output, which PostgreSQL cannot
   store, and upsert in id order to avoid deadlocks.

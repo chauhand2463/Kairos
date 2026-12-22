@@ -76,8 +76,8 @@ host, and ADR 007 forbids it for workers.
 
 ## Follow-up obligations
 
-- Step 5 must parse each tool's output before the `ToolRun` is recorded. Until
-  then a record is any line that is a JSON object.
+- Step 5 (done, ADR 018): parse each tool's output before the `ToolRun` is
+  recorded.
 - Step 6 must treat a run without a `ToolRun` as unfinished, and must show runs
   that wait because no runner is up.
 - Before production: add both services to `docker-compose.prod.yml` with secret

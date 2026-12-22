@@ -1,0 +1,41 @@
+[
+  {
+    "schema_version": "1.0",
+    "line": 1,
+    "dns": null,
+    "web": null,
+    "found": {
+      "schema_version": "1.0",
+      "host": "_dmarc.example.test",
+      "sources": [
+        "hackertarget"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 2,
+    "dns": null,
+    "web": null,
+    "found": {
+      "schema_version": "1.0",
+      "host": "app.example.test",
+      "sources": [
+        "hackertarget"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 3,
+    "dns": null,
+    "web": null,
+    "found": {
+      "schema_version": "1.0",
+      "host": "www.example.test",
+      "sources": [
+        "hackertarget"
+      ]
+    }
+  }
+]

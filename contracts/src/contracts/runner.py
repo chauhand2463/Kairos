@@ -14,9 +14,9 @@ from typing import Self
 
 from pydantic import Field, field_validator, model_validator
 
-from contracts.asm import IMAGE_DIGEST_PATTERN
+from contracts.asm import IMAGE_DIGEST_PATTERN, canonical_asset_key
 from contracts.base import ContractModel
-from contracts.enums import RunnerOutcome
+from contracts.enums import AssetKind, RunnerOutcome
 from contracts.evidence import SHA256_PATTERN
 from contracts.validation import (
     require_aware_datetime,
@@ -28,6 +28,7 @@ from contracts.validation import (
 MAX_TOOL_INPUTS = 1000
 MAX_TOOL_OUTPUT_BYTES = 8_000_000
 MAX_TOOL_SECONDS = 3000
+MAX_TOOL_RECORDS = 20_000
 
 
 class ToolJob(ContractModel):
@@ -62,6 +63,109 @@ class ToolJob(ContractModel):
             if any(not 0x20 < ord(character) < 0x7F for character in value):
                 raise ValueError("tool inputs must not contain spaces or control characters")
         return values
+
+
+def _plain(value: str | None) -> str | None:
+    """Text from a target. PostgreSQL cannot store NUL, and no control character
+    belongs in a title or header value."""
+
+    if value is not None and any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in value):
+        raise ValueError("text must not contain control characters")
+    return value
+
+
+class FoundHost(ContractModel):
+    """A passive source knows this name. That does not prove that it exists."""
+
+    host: str
+    sources: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.HOSTNAME, value)
+
+    @field_validator("sources")
+    @classmethod
+    def _validate_sources(cls, values: list[str]) -> list[str]:
+        return [validate_token(value) for value in values]
+
+
+class DnsAnswer(ContractModel):
+    """What DNS said about one name.
+
+    ``status`` belongs to the tool's last query only, so a name with addresses
+    can still carry a failure. ``aliases`` is the CNAME chain, nearest first.
+    """
+
+    host: str
+    status: str = Field(pattern=r"^[A-Z0-9]{1,20}$")
+    ttl: int | None = Field(default=None, ge=0, le=2**32 - 1)
+    addresses: list[str] = Field(default_factory=list, max_length=64)
+    aliases: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.HOSTNAME, value)
+
+    @field_validator("addresses")
+    @classmethod
+    def _validate_addresses(cls, values: list[str]) -> list[str]:
+        return [canonical_asset_key(AssetKind.IP_ADDRESS, value) for value in values]
+
+    @field_validator("aliases")
+    @classmethod
+    def _validate_aliases(cls, values: list[str]) -> list[str]:
+        return [canonical_asset_key(AssetKind.HOSTNAME, value) for value in values]
+
+
+class WebAnswer(ContractModel):
+    """An HTTP answer. Every text field was written by the target."""
+
+    origin: str
+    status_code: int = Field(ge=100, le=599)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    web_server: str | None = Field(default=None, min_length=1, max_length=300)
+    content_type: str | None = Field(default=None, min_length=1, max_length=300)
+    # Without query and fragment, which may hold a token.
+    location: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[^?#]*$")
+    technologies: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("origin")
+    @classmethod
+    def _validate_origin(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.WEB_ORIGIN, value)
+
+    @field_validator("title", "web_server", "content_type", "location")
+    @classmethod
+    def _validate_text(cls, value: str | None) -> str | None:
+        return _plain(value)
+
+    @field_validator("technologies")
+    @classmethod
+    def _validate_technologies(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not 1 <= len(value) <= 200:
+                raise ValueError("a technology must have between 1 and 200 characters")
+            _plain(value)
+        return values
+
+
+class ToolRecord(ContractModel):
+    """One line of a tool's output, read by the runner. Exactly one part is set."""
+
+    # Counted from 1 in the stored output, so every fact leads back to its source.
+    line: int = Field(ge=1)
+    found: FoundHost | None = None
+    dns: DnsAnswer | None = None
+    web: WebAnswer | None = None
+
+    @model_validator(mode="after")
+    def _check_exactly_one(self) -> Self:
+        if sum(part is not None for part in (self.found, self.dns, self.web)) != 1:
+            raise ValueError("a tool record must contain exactly one of found, dns or web")
+        return self
 
 
 class GatewayReport(ContractModel):
@@ -100,6 +204,9 @@ class ToolJobResult(ContractModel):
     finished_at: datetime
     output_base64: str = Field(default="", max_length=(MAX_TOOL_OUTPUT_BYTES + 2) // 3 * 4)
     output_sha256: str = Field(pattern=SHA256_PATTERN)
+    records: list[ToolRecord] = Field(default_factory=list, max_length=MAX_TOOL_RECORDS)
+    # Lines that are not a valid record, or answer a question nobody asked.
+    records_rejected: int = Field(default=0, ge=0)
     # None when the session could not be closed: its traffic is then unknown.
     gateway_report: GatewayReport | None = None
     detail: str | None = Field(default=None, min_length=1, max_length=500)
@@ -129,6 +236,9 @@ class ToolJobResult(ContractModel):
             self.exit_code is not None or self.output_base64
         ):
             raise ValueError("a tool that never started has no exit code or output")
+        lines = [record.line for record in self.records]
+        if lines != sorted(set(lines)):
+            raise ValueError("records must follow the output, one per line")
         return self
 
     def output(self) -> bytes:

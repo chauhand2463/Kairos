@@ -1,0 +1,3 @@
+{"host":"_dmarc.example.test","input":"example.test","sources":["hackertarget"]}
+{"host":"app.example.test","input":"example.test","sources":["hackertarget"]}
+{"host":"www.example.test","input":"example.test","sources":["hackertarget"]}

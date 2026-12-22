@@ -17,8 +17,9 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::config::Config;
-use crate::contract::{Job, JobResult, Outcome};
+use crate::contract::{Job, JobResult, Outcome, version};
 use crate::gateway::Gateway;
+use crate::records;
 use crate::tools::{self, Build, Files};
 
 const MAX_MESSAGES: usize = 4096;
@@ -45,13 +46,14 @@ pub async fn job(config: &Config, gateway: &Gateway, job: &Job, grant: &str) -> 
         });
     // The tool is gone by now, so nothing can still use the session.
     let gateway_report = gateway.close(grant).await;
+    let parsed = records::parse(job, &finished.output);
     let build = build.unwrap_or(Build {
         version: "0.0.0".to_owned(),
         image_digest: format!("sha256:{}", "0".repeat(64)),
     });
     let stamp = |moment: OffsetDateTime| moment.format(&Rfc3339).unwrap_or_default();
     JobResult {
-        schema_version: "1.0".to_owned(),
+        schema_version: version(),
         tool_run_id: job.tool_run_id.clone(),
         tool_version: build.version,
         image_digest: build.image_digest,
@@ -65,6 +67,8 @@ pub async fn job(config: &Config, gateway: &Gateway, job: &Job, grant: &str) -> 
             .map(|byte| format!("{byte:02x}"))
             .collect(),
         output_base64: STANDARD.encode(&finished.output),
+        records: parsed.records,
+        records_rejected: parsed.rejected,
         gateway_report,
         detail: finished.detail.map(|detail| plain(&detail, grant)),
     }

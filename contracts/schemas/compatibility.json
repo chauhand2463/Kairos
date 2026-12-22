@@ -228,10 +228,10 @@
     },
     "tool_job_result": {
       "notes": {
-        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017)."
+        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018)."
       },
       "schema_version": "1.0",
-      "sha256": "e034aeae91068ccc287d195083827523318b19f78e1142ab256e1e5ce024543b"
+      "sha256": "6e8927220ca61d67ad411e50cd66b4a411429a39e0a4e7bafed15e987d2171b3"
     },
     "tool_manifest": {
       "notes": {},

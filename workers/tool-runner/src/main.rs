@@ -10,6 +10,7 @@ compile_error!("the tool runner depends on Landlock and builds only for Linux");
 mod config;
 mod contract;
 mod gateway;
+mod records;
 mod run;
 mod sandbox;
 mod tools;

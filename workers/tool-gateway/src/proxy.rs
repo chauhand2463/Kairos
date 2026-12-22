@@ -41,7 +41,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 /// Matches `MAX_RUNNER_RESULT_BYTES` in the API.
-const MAX_RUNNER_BODY: usize = 8_000_000 / 3 * 4 + 65_536;
+const MAX_RUNNER_BODY: usize = 27_000_000;
 
 /// Returned to hyper to close the connection without any response.
 #[derive(Debug)]

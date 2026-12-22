@@ -1,0 +1,69 @@
+[
+  {
+    "schema_version": "1.0",
+    "line": 1,
+    "found": null,
+    "web": null,
+    "dns": {
+      "schema_version": "1.0",
+      "host": "app.example.test",
+      "status": "NOERROR",
+      "ttl": 60,
+      "addresses": [
+        "203.0.113.10",
+        "203.0.113.11",
+        "2001:db8::10"
+      ],
+      "aliases": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 2,
+    "found": null,
+    "web": null,
+    "dns": {
+      "schema_version": "1.0",
+      "host": "dangling.example.test",
+      "status": "NOERROR",
+      "ttl": 300,
+      "addresses": [],
+      "aliases": [
+        "gone.cdn.test"
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 3,
+    "found": null,
+    "web": null,
+    "dns": {
+      "schema_version": "1.0",
+      "host": "missing.example.test",
+      "status": "NXDOMAIN",
+      "ttl": null,
+      "addresses": [],
+      "aliases": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 4,
+    "found": null,
+    "web": null,
+    "dns": {
+      "schema_version": "1.0",
+      "host": "www.example.test",
+      "status": "NOERROR",
+      "ttl": 300,
+      "addresses": [
+        "203.0.113.10"
+      ],
+      "aliases": [
+        "edge.cdn.test",
+        "node1.cdn.test"
+      ]
+    }
+  }
+]

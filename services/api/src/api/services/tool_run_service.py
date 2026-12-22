@@ -1,4 +1,4 @@
-"""Queue, hand out and close tool runs (ADR 017).
+"""Queue, hand out and close tool runs (ADR 017), and save what they found (ADR 018).
 
 A job ends in exactly one ``ToolRun``, whatever happens to its runner. Only this
 module decides whether a run was complete; the runner just reports what it saw.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -24,6 +23,7 @@ from policy_engine.gateway import (
 
 from aihacker_database import RecordNotFound, UnitOfWork, UnitOfWorkFactory
 from aihacker_database.asm_repositories import ToolJobRecord
+from api.services.asset_mapping import AssetPlan, plan_assets
 from api.services.gateway_service import GatewayService, GrantRejected, token_digest
 from contracts.asm import ToolRun
 from contracts.enums import (
@@ -40,6 +40,16 @@ _ACTOR = "tool-runner"
 # The grant outlives the tool so that its last requests can still be recorded.
 _GRANT_MARGIN_SECONDS = 60
 _REPORT_MARGIN_SECONDS = 180
+# A tool that failed or was not the approved build proves nothing. Its raw output
+# is still stored. A run that was only cut short saw what it saw.
+_TRUSTED = frozenset(
+    {
+        ToolRunStatus.SUCCEEDED,
+        ToolRunStatus.PARTIAL,
+        ToolRunStatus.TIMED_OUT,
+        ToolRunStatus.CANCELLED,
+    }
+)
 
 
 class ToolRunRefused(PermissionError):
@@ -61,27 +71,7 @@ class _Outcome:
     limitation: str | None = None
 
 
-def count_records(output: bytes) -> tuple[int, int]:
-    """Count the JSON-object lines, and the lines that are something else."""
-
-    parsed = rejected = 0
-    for line in output.splitlines():
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            record = None
-        if isinstance(record, dict):
-            parsed += 1
-        else:
-            rejected += 1
-    return parsed, rejected
-
-
-def judge(
-    job: ToolJob, result: ToolJobResult, *, grant_id: str, rejected: int, active: bool
-) -> _Outcome:
+def judge(job: ToolJob, result: ToolJobResult, *, grant_id: str, active: bool) -> _Outcome:
     """Decide what a finished run is worth. Every doubt lowers the status."""
 
     build = TOOL_BUILDS.get(job.tool_id)
@@ -110,8 +100,8 @@ def judge(
         )
     if result.outcome is RunnerOutcome.OUTPUT_LIMIT:
         gaps.append(f"output was cut off at {job.max_output_bytes} bytes")
-    if rejected:
-        gaps.append(f"{rejected} output lines are not valid records")
+    if result.records_rejected:
+        gaps.append(f"{result.records_rejected} output lines are not valid records")
 
     ended_well = result.outcome is not RunnerOutcome.TIMED_OUT and (
         result.exit_code == 0 or result.outcome is RunnerOutcome.OUTPUT_LIMIT
@@ -300,6 +290,7 @@ class ToolRunService:
                 return
             if len(output) > record.job.max_output_bytes:
                 raise ValueError("output is larger than the job allows")
+            _check_line_count(result, output)
             output_ref = None
             if result.outcome is not RunnerOutcome.NOT_STARTED:
                 # Stored before the record that points to it (ADR 005).
@@ -317,19 +308,15 @@ class ToolRunService:
                 and not row.paused
                 and row.assessment.state not in TERMINAL_ASSESSMENT_STATES
             )
-            parsed, rejected = count_records(output)
             self._close(
                 unit,
                 record,
-                judge(
-                    record.job, result, grant_id=grant.grant_id, rejected=rejected, active=active
-                ),
+                judge(record.job, result, grant_id=grant.grant_id, active=active),
                 decision_id=record.policy_decision_id or "",
                 started_at=result.started_at,
                 finished_at=result.finished_at,
                 result=result,
                 output_ref=output_ref,
-                records=(parsed, rejected),
             )
 
     def _close(
@@ -343,7 +330,6 @@ class ToolRunService:
         finished_at: datetime,
         result: ToolJobResult | None = None,
         output_ref: str | None = None,
-        records: tuple[int, int] = (0, 0),
     ) -> None:
         job = record.job
         build = TOOL_BUILDS[job.tool_id]
@@ -372,14 +358,17 @@ class ToolRunService:
                 exit_code=result.exit_code if result else None,
                 output_ref=output_ref,
                 output_sha256=result.output_sha256 if result and output_ref else None,
-                records_parsed=records[0],
-                records_rejected=records[1],
+                records_parsed=len(result.records) if result else 0,
+                records_rejected=result.records_rejected if result else 0,
                 output_truncated=result is not None
                 and result.outcome is RunnerOutcome.OUTPUT_LIMIT,
                 error_code=outcome.error_code,
                 limitation=outcome.limitation[:1000] if outcome.limitation else None,
             )
         )
+        plan = AssetPlan()
+        if result is not None and outcome.status in _TRUSTED:
+            plan = self._save_assets(unit, record, result, outcome)
         unit.tool_jobs.finish(job.tool_run_id)
         now = self._clock()
         if record.grant_id is not None:
@@ -396,8 +385,43 @@ class ToolRunService:
                 "status": outcome.status.value,
                 "output_sha256": result.output_sha256 if result and output_ref else None,
                 "grant_id": record.grant_id,
+                "assets": len(plan.assets),
+                "observations": len(plan.observations),
+                "relationships": len(plan.relationships),
             },
         )
+
+    @staticmethod
+    def _save_assets(
+        unit: UnitOfWork, record: ToolJobRecord, result: ToolJobResult, outcome: _Outcome
+    ) -> AssetPlan:
+        rules = unit.assessments.get_rules(record.assessment_id)
+        if rules is None:  # pragma: no cover - rules are created with the assessment
+            raise RecordNotFound(f"assessment {record.assessment_id!r} has no engagement rules")
+        plan = plan_assets(
+            rules,
+            tool_run_id=record.job.tool_run_id,
+            tool_id=record.job.tool_id,
+            inputs=record.job.inputs,
+            records=result.records,
+            complete=outcome.status is ToolRunStatus.SUCCEEDED,
+            authorized_at=record.claimed_at or record.created_at,
+            observed_at=result.finished_at,
+        )
+        unit.assets.upsert_many(plan.assets.values())
+        unit.asset_observations.record_many(plan.observations.values())
+        unit.asset_relationships.upsert_many(plan.relationships.values())
+        return plan
+
+
+def _check_line_count(result: ToolJobResult, output: bytes) -> None:
+    """Every line must be accounted for, or a gap could pass as a clean result."""
+
+    lines = output.split(b"\n")
+    filled = sum(1 for line in lines if line.strip(b" \t\r\n\x0c"))
+    last = result.records[-1].line if result.records else 0
+    if len(result.records) + result.records_rejected != filled or last > len(lines):
+        raise ValueError("the records do not account for every output line")
 
 
 def _error_code(reason: str) -> ErrorCode:

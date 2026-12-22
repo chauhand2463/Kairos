@@ -12,6 +12,8 @@ use crate::contract::{Decision, ExchangeResult, Question, SessionInfo, Verdict};
 const GATEWAY_HEADER: &str = "x-kairos-gateway-token";
 pub const GRANT_HEADER: &str = "x-kairos-tool-grant";
 pub const RUNNER_HEADER: &str = "x-kairos-runner-token";
+/// A report may bring thousands of records to save.
+const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct Relayed {
     pub status: StatusCode,
@@ -87,6 +89,7 @@ impl ControlPlane {
             .header(header::CONTENT_TYPE, "application/json")
             // The API refuses a call without one, even an empty call.
             .header(header::CONTENT_LENGTH, body.len())
+            .timeout(RELAY_TIMEOUT)
             .body(body);
         if let Some(grant) = grant {
             request = request.header(GRANT_HEADER, grant);
