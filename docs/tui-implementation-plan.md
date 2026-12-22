@@ -2,7 +2,7 @@
 
 **Branch:** `feat/tui-overhaul`
 **Base:** `feat/tui-update` at `bbb6888` (itself based on `origin/main` at `b6fcc8c`)
-**Status:** Proposal updated; awaiting approval before UI overhaul implementation.
+**Status:** UI overhaul approved; implementation in progress.
 
 ## Scope and safeguards
 
@@ -14,7 +14,7 @@
 - Keep README changes to a concise TUI navigation section.
 - Keep the overhaul isolated on `feat/tui-overhaul`; never push to `main`.
 - Push only to the named feature branch; do not create a pull request.
-- Do not begin the proposed redesign until the user approves its scope.
+- Implement the approved Obsidian Mission Control direction; keep backend workflows and permissions unchanged.
 
 ## Progress
 
@@ -51,15 +51,13 @@
    - `kairos --check` passes: 10 screens mounted with the fake client and no network access.
    - Commit `bbb6888` is on the new overhaul branch; it has not previously been published.
 
-6. **Proposed visual and UX overhaul** — awaiting user approval
-   - **Visual direction:** use an “Obsidian Mission Control” dark theme as the default: deep graphite/navy surfaces, restrained cyan/teal highlights, and consistent semantic status colors. Consider optional Solarized Dark and high-contrast variants only if the user wants theme switching.
-   - **App frame:** establish a consistent header with app name, current screen, API connectivity, and selected-assessment context; use a compact navigation rail on wide terminals and a keyboard-first tab/list fallback on narrow terminals.
-   - **Overview:** redesign the assessments landing screen as a dashboard with compact health/status summaries, a clear assessment table, useful empty/loading/error states, and a visible last-refresh indicator.
-   - **Screen consistency:** align panel spacing, table density, typography, section titles, status badges, selection/focus treatment, and detail layouts across all nine screens.
-   - **Discoverability:** provide a searchable command/help palette, contextual key hints, consistent `/` filtering, and predictable Esc/back behavior while retaining existing shortcuts where practical.
-   - **Responsive/accessibility:** verify small-terminal layouts, keyboard-only navigation, readable contrast, and status cues that do not rely on color alone.
-   - **Scope boundary:** prioritize Textual styles/layout and interaction polish; do not change backend workflows, policy decisions, API contracts, or operational permissions without separate approval.
-   - **Validation:** add focused UI tests for navigation, responsive layouts, focus/keyboard behavior, and meaningful loading/empty/error states; rerun the TUI unit tests, Ruff, and `kairos --check`.
+6. **Visual and UX overhaul** — complete (approved: Obsidian Mission Control)
+   - Add a persistent context header for API connectivity, current workspace, selected assessment, and refresh state.
+   - Add a keyboard-first navigation rail on wide terminals, with tab navigation on compact terminals and existing number shortcuts in both layouts.
+   - Redesign the assessments landing screen with status summaries, a six-column legible table, helpful empty/unavailable states, and refresh/create quick actions.
+   - Align navigation, focus, selection, panel, and status treatments with the existing graphite/navy and cyan/teal Obsidian palette.
+   - Preserve backend workflows, policy decisions, API contracts, and operational permissions.
+   - Validation: both focused TUI modules pass (26 tests); Ruff lint/format and `kairos --check` pass.
 
 ## Progress log
 
@@ -68,4 +66,7 @@
 - Implementation adds cancellation confirmation and masks sensitive proxy data in both proxy views.
 - No demo or test files were removed; the active TUI test suite provides regression coverage.
 - Focused TUI tests, Ruff lint/format checks, and the headless smoke check all pass.
-- The user requested a broader visual redesign. This proposal is recorded here; implementation is paused pending approval.
+- The user approved the Obsidian Mission Control redesign; implementation is complete on `feat/tui-overhaul`, with no backend or permission changes.
+- The overhaul is implemented: wide-screen navigation rail, compact tab fallback, live API/selection/refresh context, dashboard quick actions, clearer assessment table, and explicit empty/offline states.
+- README navigation now explains the responsive navigation layout; no demo or test files were removed.
+- Current verification passes: 26 focused TUI tests, Ruff lint/format checks, and the 10-screen headless smoke check.

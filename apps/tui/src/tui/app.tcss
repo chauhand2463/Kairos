@@ -39,6 +39,123 @@ Footer {
     height: 1;
 }
 
+/* --------------------------------------------------------- operator shell */
+#context-bar {
+    dock: top;
+    height: 3;
+    width: 1fr;
+    background: #111722;
+    border-bottom: solid #253046;
+    padding: 0 1;
+    align: left middle;
+}
+
+#context-title {
+    width: 1fr;
+    color: #eef2f6;
+    text-style: bold;
+    content-align: left middle;
+}
+
+.context-chip {
+    width: auto;
+    height: 1;
+    margin-left: 1;
+    padding: 0 1;
+    background: #161e2e;
+    color: #94a3b8;
+    content-align: center middle;
+}
+
+#context-api {
+    color: #34d399;
+    text-style: bold;
+}
+
+#context-api.-error {
+    color: #fb7185;
+    background: #1c1218;
+}
+
+#context-refresh {
+    color: #94a3b8;
+}
+
+#context-selected {
+    color: #38bdf8;
+}
+
+#nav-rail {
+    dock: left;
+    width: 24;
+    height: 1fr;
+    padding: 1 1;
+    background: #0e141f;
+    border-right: solid #253046;
+}
+
+#nav-brand {
+    height: 3;
+    margin-bottom: 1;
+    padding: 0 1;
+    border-bottom: solid #253046;
+    content-align: left middle;
+}
+
+#nav-rail .nav-button {
+    width: 1fr;
+    height: 2;
+    min-width: 0;
+    margin: 0 0 1 0;
+    padding: 0 1;
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    content-align: left middle;
+}
+
+#nav-rail .nav-button:hover {
+    background: #161e2e;
+    color: #eef2f6;
+}
+
+#nav-rail .nav-button.is-current {
+    background: #162638;
+    border-left: heavy #38bdf8;
+    color: #38bdf8;
+    text-style: bold;
+}
+
+#tabs {
+    height: 1fr;
+    margin-left: 24;
+}
+
+#tabs > Tabs {
+    display: none;
+}
+
+Screen.-compact #nav-rail {
+    display: none;
+}
+
+Screen.-compact #tabs {
+    margin-left: 0;
+}
+
+Screen.-compact #tabs > Tabs {
+    display: block;
+}
+
+Screen.-compact #context-selected,
+Screen.-compact #context-refresh {
+    display: none;
+}
+
+Screen.-compact #context-title {
+    width: 1fr;
+}
+
 /* ------------------------------------------------------------------ tabs */
 TabbedContent {
     height: 1fr;
@@ -85,6 +202,65 @@ Underline > .underline--bar {
 
 Screen.-compact Tab {
     padding: 0 1;
+}
+
+/* ------------------------------------------------------ overview dashboard */
+#overview-heading {
+    height: 4;
+    width: 1fr;
+    margin-top: 1;
+    margin-bottom: 1;
+    align: left middle;
+}
+
+#overview-copy {
+    width: 1fr;
+    height: auto;
+}
+
+#overview-title {
+    height: 1;
+    color: #eef2f6;
+    text-style: bold;
+}
+
+#overview-subtitle {
+    height: 1;
+    color: #94a3b8;
+}
+
+#overview-actions {
+    width: auto;
+    height: 3;
+    align: right middle;
+}
+
+#overview-actions Button {
+    min-width: 10;
+    margin-right: 1;
+}
+
+.empty-state {
+    display: none;
+    height: 5;
+    margin: 1 0;
+    padding: 1 2;
+    background: #0f1520;
+    border: dashed #253046;
+    color: #94a3b8;
+    content-align: center middle;
+    text-align: center;
+}
+
+Screen.-compact #overview-heading {
+    height: auto;
+    layout: vertical;
+    align: left top;
+}
+
+Screen.-compact #overview-actions {
+    height: 3;
+    margin-top: 1;
 }
 
 /* ------------------------------------------------------------- scrolling */

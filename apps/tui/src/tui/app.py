@@ -112,6 +112,18 @@ TAB_IDS = (
     "create",
     "help",
 )
+NAV_ITEMS = (
+    ("assessments", "Assessments"),
+    ("detail", "Assessment detail"),
+    ("events", "Live events"),
+    ("evidence", "Evidence"),
+    ("audit", "Audit trail"),
+    ("reports", "Reports"),
+    ("proxy", "Proxy traffic"),
+    ("gateway", "Tool gateway"),
+    ("create", "New assessment"),
+    ("help", "Help & shortcuts"),
+)
 
 HELP_MARKDOWN = """\
 # Kairos assessment shell
@@ -315,11 +327,38 @@ class KairosApp(App[None]):
     # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
+        with Horizontal(id="context-bar"):
+            yield Static("WORKSPACE / ASSESSMENTS", id="context-title")
+            yield Static("API CONNECTING", id="context-api", classes="context-chip")
+            yield Static("UPDATED --:--", id="context-refresh", classes="context-chip")
+            yield Static("ASSESSMENT --", id="context-selected", classes="context-chip")
+        with VerticalScroll(id="nav-rail"):
+            yield Static(
+                f"[bold {ACCENT_CYAN}]KAIROS[/]\n[{TEXT_MUTED}]OPERATOR CONSOLE[/]",
+                id="nav-brand",
+            )
+            for index, (tab_id, label) in enumerate(NAV_ITEMS):
+                shortcut = str((index + 1) % 10)
+                yield Button(
+                    f"{shortcut}  {label}",
+                    id=f"nav-{tab_id}",
+                    classes="nav-button",
+                )
         with TabbedContent(initial="assessments", id="tabs"):
             with (
                 TabPane("1 Assessments", id="assessments"),
                 VerticalScroll(id="assessments-scroll", classes="tab-scroll"),
             ):
+                with Horizontal(id="overview-heading"):
+                    with Vertical(id="overview-copy"):
+                        yield Static("Assessment command center", id="overview-title")
+                        yield Static(
+                            "Monitor engagement health, scope, and activity.",
+                            id="overview-subtitle",
+                        )
+                    with Horizontal(id="overview-actions"):
+                        yield Button("Refresh", id="overview-refresh")
+                        yield Button("New assessment", id="overview-create", variant="primary")
                 yield Static(id="health-banner", classes="banner")
                 with Grid(id="stat-row"):
                     yield Static("—\nassessments", id="stat-assessments", classes="stat stat-info")
@@ -328,6 +367,11 @@ class KairosApp(App[None]):
                     yield Static("—\nengine", id="stat-engine", classes="stat stat-indigo")
                 yield Static("Assessments", id="assessments-title", classes="section-title")
                 yield DataTable(id="assessments-table", classes="status-table", cursor_type="row")
+                yield Static(
+                    "No assessments yet. Create one to begin an authorized engagement.",
+                    id="assessments-empty",
+                    classes="empty-state",
+                )
                 yield Static(id="assessments-note", classes="footnote")
 
             with (
@@ -574,6 +618,7 @@ class KairosApp(App[None]):
     # ---------------------------------------------------------------- lifecycle
     async def on_mount(self) -> None:
         self._apply_responsive_classes(self.size.width, self.size.height)
+        self._sync_navigation("assessments")
         self._update_create_preview()
         if not self._skip_splash:
             self.run_worker(self._show_splash(), exclusive=True)
@@ -711,6 +756,8 @@ class KairosApp(App[None]):
     @on(TabbedContent.TabActivated, "#tabs")
     def _on_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         tab_id = event.pane.id or ""
+        if tab_id:
+            self._sync_navigation(tab_id)
         if tab_id and tab_id != self._last_tab:
             self._last_tab = tab_id
             self._animate_tab_entrance(tab_id)
@@ -719,10 +766,31 @@ class KairosApp(App[None]):
         elif tab_id == "gateway":
             self._refresh_gateway()
 
+    @on(Button.Pressed, ".nav-button")
+    def _on_nav_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if button_id.startswith("nav-"):
+            self.action_show_tab(button_id.removeprefix("nav-"))
+
+    @on(Button.Pressed, "#overview-refresh")
+    def _on_overview_refresh(self) -> None:
+        self.action_refresh()
+
+    @on(Button.Pressed, "#overview-create")
+    def _on_overview_create(self) -> None:
+        self.action_show_tab("create")
+
+    def _sync_navigation(self, tab_id: str) -> None:
+        for item_id, _ in NAV_ITEMS:
+            self.query_one(f"#nav-{item_id}", Button).set_class(item_id == tab_id, "is-current")
+        label = dict(NAV_ITEMS).get(tab_id, "Workspace")
+        self.query_one("#context-title", Static).update(f"WORKSPACE / {label.upper()}")
+
     # ------------------------------------------------------------------ actions
     def action_show_tab(self, tab_id: str) -> None:
         if tab_id in TAB_IDS:
             self.query_one("#tabs", TabbedContent).active = tab_id
+            self._sync_navigation(tab_id)
 
     def action_focus_filter(self) -> None:
         tabs = self.query_one("#tabs", TabbedContent)
@@ -1221,6 +1289,10 @@ class KairosApp(App[None]):
             self._available = False
             self._last_health = None
             self._stream_state = "error"
+            api_status = self.query_one("#context-api", Static)
+            api_status.update("API OFFLINE")
+            api_status.set_class(True, "-error")
+            self.query_one("#context-refresh", Static).update("REFRESH FAILED")
             health_banner.set_class(True, "-error")
             health_banner.set_class(False, "-ok")
             health_banner.update(
@@ -1231,6 +1303,7 @@ class KairosApp(App[None]):
             self._set_stat("stat-active", "—", "active", color=COLOR_DANGER)
             self._set_stat("stat-audit", "UNKNOWN", "audit chain", color=COLOR_DANGER)
             self._set_stat("stat-engine", "offline", "engine", color=COLOR_DANGER)
+            self.query_one("#assessments-empty", Static).styles.display = "none"
             self.query_one("#assessments-note", Static).update(
                 f"[{COLOR_DANGER}]No live data. Incomplete or failed reads are never shown as clean.[/]"
             )
@@ -1238,6 +1311,12 @@ class KairosApp(App[None]):
 
         self._available = True
         self._last_health = health
+        api_status = self.query_one("#context-api", Static)
+        api_status.update("API ONLINE")
+        api_status.set_class(False, "-error")
+        self.query_one("#context-refresh", Static).update(
+            f"SYNCED {datetime.now().astimezone().strftime('%H:%M:%S')}"
+        )
         self._render_health_banner(health)
 
         active_count = sum(
@@ -1270,43 +1349,46 @@ class KairosApp(App[None]):
             self._section_heading("Assessments", summary.total)
         )
         table = self.query_one("#assessments-table", DataTable)
-        table.clear(columns=True)
-        table.add_columns(
-            "Assessment", "State", "Origins", "Tasks", "Evidence", "Findings", "Requests", "Paused"
+        self.query_one("#assessments-empty", Static).styles.display = (
+            "block" if not summary.items else "none"
         )
+        table.clear(columns=True)
+        table.add_columns("Assessment", "State", "Scope", "Tasks", "Findings", "Request budget")
         for item in summary.items:
-            paused_cell = (
-                Text("◆ paused", style=f"bold {COLOR_WARNING}")
-                if item.paused
-                else Text("no", style=TEXT_MUTED)
-            )
             finding_cell = (
                 Text(str(item.finding_count), style=f"bold {COLOR_WARNING}")
                 if item.finding_count > 0
                 else Text("0", style=TEXT_MUTED)
             )
-            # task_count may differ from detail view; detail shows actual count
+            state_cell = state_text(item.assessment.state.value)
+            if item.paused:
+                state_cell.append(" / PAUSED", style=f"bold {COLOR_WARNING}")
             task_cell = Text(str(item.task_count), style=TEXT_SECONDARY)
             table.add_row(
                 Text(item.assessment.name, style=f"bold {TEXT_PRIMARY}"),
-                state_text(item.assessment.state.value),
+                state_cell,
                 Text(", ".join(item.origins), style=ACCENT_CYAN),
                 task_cell,
-                Text(str(item.evidence_count), style=TEXT_SECONDARY),
                 finding_cell,
                 render_budget_bar(item.requests_used, item.max_total_requests),
-                paused_cell,
                 key=item.assessment.assessment_id,
             )
-        self.query_one("#assessments-note", Static).update(
-            f"[{TEXT_MUTED}]Select a row for detail · "
+        note = (
+            f"[{TEXT_MUTED}]Select a row for details. "
             f"[bold {ACCENT_CYAN}]s[/] start · "
             f"[bold {ACCENT_CYAN}]p[/] pause · "
             f"[bold {ACCENT_CYAN}]u[/] resume · "
             f"[bold {ACCENT_CYAN}]c[/] cancel · "
-            f"[bold {ACCENT_CYAN}]k[/] policy check · "
-            f"[bold {ACCENT_CYAN}]r[/] refresh[/]"
+            f"[bold {ACCENT_CYAN}]k[/] policy check[/]"
+            if summary.items
+            else f"[{TEXT_MUTED}]Use New assessment to create an authorized engagement.[/]"
         )
+        self.query_one("#assessments-note", Static).update(note)
+        listed_ids = {item.assessment.assessment_id for item in summary.items}
+        if self._selected_id is not None and self._selected_id not in listed_ids:
+            self._selected_id = None
+            self._detail = None
+            self.query_one("#context-selected", Static).update("ASSESSMENT --")
         if self._selected_id is None and summary.items:
             self._select_assessment(summary.items[0].assessment.assessment_id)
         elif self._selected_id is not None:
@@ -1327,6 +1409,7 @@ class KairosApp(App[None]):
     def _select_assessment(self, assessment_id: str) -> None:
         changed = self._selected_id != assessment_id
         self._selected_id = assessment_id
+        self.query_one("#context-selected", Static).update(f"ASSESSMENT {assessment_id[:12]}")
         if changed:
             self._last_seq = 0
             self._events_by_id.clear()
@@ -1361,6 +1444,9 @@ class KairosApp(App[None]):
             self.notify(str(exc), severity="error", markup=False)
             return
         self._detail = detail
+        self.query_one("#context-selected", Static).update(
+            f"ASSESSMENT {markup(detail.assessment.name[:24])}"
+        )
         banner = self.query_one("#detail-banner", Static)
         reason = detail.assessment.terminal_reason
         reason_line = (

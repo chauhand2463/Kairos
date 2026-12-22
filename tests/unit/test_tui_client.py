@@ -146,6 +146,8 @@ async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
         await pilot.pause()
         banner = app.query_one("#health-banner", Static)
         assert "API UNAVAILABLE" in banner.content
+        assert app.query_one("#context-api", Static).content == "API OFFLINE"
+        assert app.query_one("#context-refresh", Static).content == "REFRESH FAILED"
 
 
 @pytest.mark.asyncio

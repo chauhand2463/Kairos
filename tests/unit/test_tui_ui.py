@@ -27,6 +27,7 @@ from tui.theme import (
 
 from contracts.api_models import (
     AssessmentDetail,
+    AssessmentListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
     OutboxMessage,
@@ -117,6 +118,33 @@ async def test_cancel_requires_confirmation() -> None:
         app.screen.query_one("#confirm-cancel-action", Button).press()
         await pilot.pause()
         assert client.cancel_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_workspace_navigation_and_empty_assessment_state() -> None:
+    class EmptyClient(FakeKairosClient):
+        def list_assessments(self) -> AssessmentListResponse:
+            return AssessmentListResponse(items=[], total=0)
+
+    app = KairosApp(client=EmptyClient(), skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        assert app.query_one("#nav-assessments", Button).has_class("is-current")
+        assert app.query_one("#context-api", Static).content == "API ONLINE"
+        assert app.query_one("#assessments-empty", Static).styles.display == "block"
+
+        app.query_one("#nav-events", Button).press()
+        await pilot.pause()
+        assert app.query_one("#tabs", TabbedContent).active == "events"
+        assert "LIVE EVENTS" in str(app.query_one("#context-title", Static).content)
+        assert app.query_one("#nav-events", Button).has_class("is-current")
+
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert app.screen.has_class("-compact")
+        await pilot.press("1")
+        await pilot.pause()
+        assert app.query_one("#tabs", TabbedContent).active == "assessments"
 
 
 @pytest.mark.asyncio

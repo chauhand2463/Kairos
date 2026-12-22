@@ -105,6 +105,8 @@ uv run kairos
 
 The shell talks only to the local Application API. It never imports a service,
 worker, agent, or database module, and never contacts a target directly.
+On wide terminals, use the left navigation rail; compact terminals use the tab
+bar. Number shortcuts work in either layout.
 
 | Key | Screen |
 |---|---|
