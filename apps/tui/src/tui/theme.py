@@ -179,15 +179,23 @@ def state_text(value: str) -> Text:
     """Color-coded assessment/task/session lifecycle status badge."""
 
     upper = value.upper()
-    if upper in {"COMPLETED", "VERIFIED", "AUTHENTICATED", "PASSED", "OK", "HEALTHY"}:
+    if upper in {"COMPLETED", "VERIFIED", "AUTHENTICATED", "PASSED", "OK", "HEALTHY", "SUCCEEDED"}:
         return Text(f"● {value}", style=f"bold {COLOR_SUCCESS}")
     if upper in {"PREFLIGHT", "AUTHORIZED", "EXECUTION", "RUNNING", "IN_PROGRESS", "ACTIVE"}:
         return Text(f"◉ {value}", style=f"bold {ACCENT_TEAL}")
     if upper in {"CREATED", "PENDING", "QUEUED"}:
         return Text(f"○ {value}", style=f"bold {ACCENT_CYAN}")
-    if upper in {"BLOCKED", "FAILED", "CANCELLED", "ERROR", "INVALID", "EXPIRED"}:
+    if upper in {
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED",
+        "ERROR",
+        "INVALID",
+        "EXPIRED",
+        "TIMED_OUT",
+    }:
         return Text(f"▲ {value}", style=f"bold {COLOR_DANGER}")
-    if upper in {"PAUSED", "PARTIAL", "INCONCLUSIVE", "DEGRADED"}:
+    if upper in {"PAUSED", "PARTIAL", "INCONCLUSIVE", "DEGRADED", "TRUNCATED"}:
         return Text(f"◆ {value}", style=f"bold {COLOR_WARNING}")
     if value:
         return Text(value, style=f"bold {COLOR_WARNING}")
@@ -252,6 +260,8 @@ def event_type_text(value: str) -> Text:
         return Text(value, style=f"bold {COLOR_SUCCESS}")
     if any(token in upper for token in ("CREATED", "STATE_CHANGED", "STARTED", "EVIDENCE")):
         return Text(value, style=f"bold {ACCENT_CYAN}")
+    if any(token in upper for token in ("GATEWAY", "TOOL_RUN")):
+        return Text(value, style=f"bold {ACCENT_TEAL}")
     return Text(value, style=TEXT_PRIMARY)
 
 

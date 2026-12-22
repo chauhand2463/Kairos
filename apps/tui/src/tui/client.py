@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from collections.abc import AsyncIterator
@@ -44,6 +45,7 @@ from contracts.assessment import (
     EngagementRules,
     EngagementTarget,
 )
+from contracts.audit import GENESIS_HASH, AuditEvent
 from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     ActionType,
@@ -72,6 +74,8 @@ class KairosClientError(RuntimeError):
 
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+AUDIT_PAGE_SIZE = 500
+MAX_AUDIT_EVENTS = 5000
 
 
 def _transport_error(exc: httpx.HTTPError) -> KairosClientError:
@@ -342,7 +346,22 @@ class HttpKairosClient:
         )
 
     def list_audit(self) -> AuditEventListResponse:
-        return self._validate(AuditEventListResponse, self._get("/audit"))
+        items: list[AuditEvent] = []
+        total = 0
+        chain_valid = True
+        offset = 0
+        while True:
+            page = self._validate(
+                AuditEventListResponse,
+                self._get("/audit", params={"limit": AUDIT_PAGE_SIZE, "offset": offset}),
+            )
+            items.extend(page.items)
+            total = page.total
+            chain_valid = chain_valid and page.chain_valid
+            offset += len(page.items)
+            if offset >= total or not page.items or len(items) >= MAX_AUDIT_EVENTS:
+                break
+        return AuditEventListResponse(items=items, total=total, chain_valid=chain_valid)
 
     def verify_audit(self) -> AuditVerificationResult:
         return self._validate(AuditVerificationResult, self._post("/audit/verify"))
@@ -385,7 +404,7 @@ class FakeKairosClient:
         self._details: dict[str, AssessmentDetail] = {}
         self._events: dict[str, list[OutboxMessage]] = {}
         self._seq: dict[str, int] = {}
-        self._audit_events: list[dict[str, Any]] = []
+        self._audit_events: list[AuditEvent] = []
         self._inventory: dict[str, InventorySnapshot] = {}
         self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
         self._findings: dict[str, list[Finding]] = {}
@@ -406,6 +425,85 @@ class FakeKairosClient:
         )
         client.start(detail.assessment.assessment_id)
         assessment_id = detail.assessment.assessment_id
+        client._append_audit(
+            event_type="POLICY_DECISION",
+            action="tool_grant",
+            assessment_id=assessment_id,
+            actor="tool-gateway",
+            decision="ALLOW",
+            policy_version="policy-1.0.0",
+            payload={"tool_id": "httpx", "decision_id": "dec_fakegrant1", "reasons": []},
+        )
+        client._append_audit(
+            event_type="POLICY_DECISION",
+            action="tool_egress",
+            assessment_id=assessment_id,
+            actor="tool-gateway",
+            decision="ALLOW",
+            policy_version="policy-1.0.0",
+            payload={
+                "question": {
+                    "web": {
+                        "method": "GET",
+                        "scheme": "http",
+                        "host": "aegis-shop",
+                        "port": 8000,
+                        "path": "/",
+                        "resolved_ips": ["172.18.0.6"],
+                    }
+                },
+                "grant_id": "grt_fakehttpx1",
+                "tool_id": "httpx",
+                "decision_id": "dec_fakeegress1",
+                "reasons": [],
+            },
+        )
+        client._append_audit(
+            event_type="POLICY_DECISION",
+            action="tool_egress",
+            assessment_id=assessment_id,
+            actor="tool-gateway",
+            decision="DENY",
+            policy_version="policy-1.0.0",
+            payload={
+                "question": {"dns": {"name": "outside.example", "record_type": "A"}},
+                "grant_id": "grt_fakednsx1",
+                "tool_id": "dnsx",
+                "decision_id": "dec_fakednsdeny1",
+                "reasons": ["SCOPE_VIOLATION: outside discovery scope"],
+            },
+        )
+        client._append_audit(
+            event_type="GATEWAY_RESULT",
+            action="tool_egress",
+            assessment_id=assessment_id,
+            actor="tool-gateway",
+            payload={
+                "decision_id": "dec_fakeegress1",
+                "outcome": "COMPLETED",
+                "http_status": 200,
+                "bytes_received": 512,
+                "connected_ip": "172.18.0.6",
+                "duration_ms": 42,
+                "grant_id": "grt_fakehttpx1",
+            },
+        )
+        client._append_audit(
+            event_type="TOOL_RUN_FINISHED",
+            action="tool_run",
+            assessment_id=assessment_id,
+            actor="tool-runner",
+            payload={
+                "tool_run_id": "trn_fakehttpx1",
+                "tool_id": "httpx",
+                "status": "SUCCEEDED",
+                "output_sha256": "a" * 64,
+                "grant_id": "grt_fakehttpx1",
+                "assets": 2,
+                "observations": 2,
+                "relationships": 1,
+            },
+        )
         client._findings[assessment_id] = [
             Finding(
                 finding_id=f"fnd_fake_{assessment_id}",
@@ -709,8 +807,6 @@ class FakeKairosClient:
         return ReportArtifactListResponse(items=items, total=len(items))
 
     def generate_report(self, assessment_id: str, request: GenerateReportRequest) -> ReportArtifact:
-        import hashlib
-
         detail = self._require(assessment_id)
         existing = self._reports.setdefault(assessment_id, [])
         version = len(existing) + 1
@@ -787,7 +883,43 @@ class FakeKairosClient:
         return EventPage(items=items, next_seq=max((item.seq for item in items), default=since_seq))
 
     def list_audit(self) -> AuditEventListResponse:
-        return AuditEventListResponse(items=[], total=0, chain_valid=True)
+        return AuditEventListResponse(
+            items=list(self._audit_events),
+            total=len(self._audit_events),
+            chain_valid=True,
+        )
+
+    def _append_audit(
+        self,
+        *,
+        event_type: str,
+        action: str,
+        assessment_id: str | None = None,
+        actor: str = "tool-gateway",
+        decision: str | None = None,
+        policy_version: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        prev_hash = self._audit_events[-1].hash if self._audit_events else GENESIS_HASH
+        timestamp = datetime.now(UTC)
+        body = {
+            "event_id": f"aud_fake_{len(self._audit_events) + 1:04d}",
+            "assessment_id": assessment_id,
+            "event_type": event_type,
+            "actor": actor,
+            "action": action,
+            "decision": decision,
+            "policy_version": policy_version,
+            "payload": payload or {},
+            "timestamp": timestamp.isoformat(),
+            "prev_hash": prev_hash,
+        }
+        digest = hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        event = AuditEvent.model_validate({**body, "hash": digest})
+        self._audit_events.append(event)
+        return event
 
     def verify_audit(self) -> AuditVerificationResult:
         return AuditVerificationResult(

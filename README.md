@@ -108,13 +108,16 @@ worker, agent, or database module, and never contacts a target directly.
 
 | Key | Screen |
 |---|---|
-| `1` | Assessments — live list, health, state and request budget |
-| `2` | Detail — scope, tasks, executions for the selected assessment |
-| `3` | Events — durable outbox replay plus live WebSocket updates |
-| `4` | Evidence — stored artifacts and redacted previews |
-| `5` | Audit — hash-chain verification |
-| `6` | Create — assessment wizard with explicit private-range opt-in |
-| `7` / `?` | Help |
+| `1` | Assessments - live list, health, state and request budget |
+| `2` | Detail - scope, tasks, executions, inventory and discovered objects |
+| `3` | Events - durable outbox replay plus live WebSocket updates |
+| `4` | Evidence - stored artifacts and redacted previews |
+| `5` | Audit - hash-chain verification and full audit records |
+| `6` | Reports and replay - findings, artifacts and generated reports |
+| `7` | Proxy - captured egress proxy HTTP history |
+| `8` | Gateway - tool-gateway grant, egress, result and tool-run activity from the audit trail |
+| `9` | Create - assessment wizard with explicit private-range opt-in |
+| `0` / `?` | Help |
 | `r` | Refresh from the API |
 | `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment |
 | `k` | Run a passive policy check (no execution) |

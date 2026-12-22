@@ -6,9 +6,9 @@ import asyncio
 import ipaddress
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from rich.markup import escape
 from rich.text import Text
@@ -43,6 +43,7 @@ from contracts.api_models import (
     ProbeActionRequest,
     SystemHealth,
 )
+from contracts.audit import AuditEvent
 from contracts.base import ContractModel
 from contracts.enums import AssessmentState, Decision, ReportFormat
 from contracts.reporting import FindingReplay
@@ -102,6 +103,7 @@ TAB_IDS = (
     "audit",
     "reports",
     "proxy",
+    "gateway",
     "create",
     "help",
 )
@@ -117,7 +119,7 @@ No lab target is contacted from this process.
 
 | Key | Action |
 |---|---|
-| `1` … `9` | Jump to a workspace screen |
+| `1` … `9`, `0` | Jump to a workspace screen |
 | `?` | Open this help guide |
 | `/` | Focus the live event filter (on Events screen) |
 | `r` | Refresh all views from the Application API |
@@ -135,6 +137,13 @@ No lab target is contacted from this process.
 - Report artifacts list with format and version; `Enter` previews the stored bytes.
 - Generate JSON / Markdown / HTML / PDF / SARIF artifacts for the selected
   assessment. Incomplete assessments always render with their limitations.
+
+## Tool Gateway (screen 8)
+
+- Audit-backed tool-gateway activity: grant decisions, DNS/web egress decisions,
+  gateway results and finished tool runs (ADR 016-018).
+- Newest first; `Enter` opens the full hash-chained `AuditEvent`. Failed reads
+  and truncated audit windows render explicitly instead of an empty clean view.
 
 ## Safety Invariants
 
@@ -159,6 +168,86 @@ def _contract_fields(model: ContractModel) -> list[tuple[str, object]]:
     return fields
 
 
+def _payload_str(payload: Mapping[str, Any], key: str) -> str:
+    value = payload.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _gateway_destination(question: object) -> tuple[str, str]:
+    """Return (signal, destination) for one audit-logged gateway question."""
+
+    if not isinstance(question, dict):
+        return "EGRESS", "—"
+    dns = question.get("dns")
+    if isinstance(dns, dict):
+        name = dns.get("name")
+        record_type = dns.get("record_type")
+        destination = " ".join(
+            part for part in (name, record_type) if isinstance(part, str) and part
+        )
+        return "DNS", destination or "—"
+    web = question.get("web")
+    if isinstance(web, dict):
+        method = web.get("method")
+        scheme = web.get("scheme")
+        host = web.get("host")
+        port = web.get("port")
+        path = web.get("path")
+        if (
+            isinstance(method, str)
+            and isinstance(scheme, str)
+            and isinstance(host, str)
+            and isinstance(port, int)
+            and isinstance(path, str)
+        ):
+            return "WEB", f"{method} {scheme}://{host}:{port}{path}"
+    return "EGRESS", "—"
+
+
+def _gateway_activity(
+    event: AuditEvent, grant_tools: Mapping[str, str]
+) -> tuple[str, str, str, str] | None:
+    """Classify one audit event as (signal, tool, target, verdict), or None."""
+
+    payload = event.payload
+    if event.event_type == "GATEWAY_RESULT":
+        grant_id = _payload_str(payload, "grant_id")
+        tool = grant_tools.get(grant_id, "—")
+        outcome = _payload_str(payload, "outcome") or "—"
+        details: list[str] = []
+        http_status = payload.get("http_status")
+        if isinstance(http_status, int):
+            details.append(f"HTTP {http_status}")
+        duration = payload.get("duration_ms")
+        if isinstance(duration, int):
+            details.append(f"{duration} ms")
+        detail = _payload_str(payload, "detail")
+        if detail:
+            details.append(detail[:80])
+        return "RESULT", tool, " · ".join(details) or "—", outcome
+    if event.action == "tool_grant":
+        tool = _payload_str(payload, "tool_id") or "—"
+        return "GRANT", tool, "tool run grant", event.decision or "—"
+    if event.action == "tool_egress":
+        signal, destination = _gateway_destination(payload.get("question"))
+        tool = _payload_str(payload, "tool_id") or "—"
+        return signal, tool, destination, event.decision or "—"
+    if event.action == "tool_run":
+        tool = _payload_str(payload, "tool_id") or "—"
+        counts = [
+            f"{payload[key]} {label}"
+            for key, label in (
+                ("assets", "assets"),
+                ("observations", "obs"),
+                ("relationships", "rel"),
+            )
+            if isinstance(payload.get(key), int)
+        ]
+        status = _payload_str(payload, "status") or "—"
+        return "TOOL RUN", tool, " · ".join(counts) or "—", status
+    return None
+
+
 class KairosApp(App[None]):
     """A live client of the Application API; no target or repository access."""
 
@@ -174,8 +263,9 @@ class KairosApp(App[None]):
         Binding("5", "show_tab('audit')", "Audit", show=True),
         Binding("6", "show_tab('reports')", "Reports", show=True),
         Binding("7", "show_tab('proxy')", "Proxy", show=True),
-        Binding("8", "show_tab('create')", "Create", show=True),
-        Binding("9", "show_tab('help')", "Help", show=False),
+        Binding("8", "show_tab('gateway')", "Gateway", show=True),
+        Binding("9", "show_tab('create')", "Create", show=True),
+        Binding("0", "show_tab('help')", "Help", show=False),
         Binding("question_mark", "show_tab('help')", "Help", show=True),
         Binding("slash", "focus_filter", "Filter", show=False),
         Binding("r", "refresh", "Refresh", show=True),
@@ -200,6 +290,7 @@ class KairosApp(App[None]):
         self._detail: AssessmentDetail | None = None
         self._inventory: InventorySnapshot | None = None
         self._replay_by_finding: dict[str, FindingReplay] = {}
+        self._gateway_by_id: dict[str, AuditEvent] = {}
         self._events_by_id: dict[str, OutboxMessage] = {}
         self._events_order: list[OutboxMessage] = []
         self._event_filter = ""
@@ -404,7 +495,30 @@ class KairosApp(App[None]):
                     yield Button("Refresh", id="proxy-refresh")
 
             with (
-                TabPane("8 Create", id="create"),
+                TabPane("8 Gateway", id="gateway"),
+                VerticalScroll(id="gateway-scroll", classes="tab-scroll"),
+            ):
+                yield Static(id="gateway-banner", classes="banner")
+                with Vertical(classes="section-card"):
+                    yield Static(
+                        "Tool gateway activity", id="gateway-title", classes="section-title"
+                    )
+                    yield Static(
+                        f"[{TEXT_MUTED}]Grant, egress, result and tool-run events from the "
+                        f"append-only audit trail · Enter inspects the full audit record · "
+                        f"r refreshes[/]",
+                        id="gateway-note",
+                        classes="footnote-tight",
+                    )
+                    yield DataTable(
+                        id="gateway-table",
+                        classes="status-table tall-table",
+                        cursor_type="row",
+                    )
+                yield Static(id="gateway-footnote", classes="footnote")
+
+            with (
+                TabPane("9 Create", id="create"),
                 VerticalScroll(id="create-scroll", classes="tab-scroll"),
             ):
                 yield Static(
@@ -448,7 +562,7 @@ class KairosApp(App[None]):
                     yield Button("Reset form", id="create-reset")
                 yield Static(id="create-note", classes="footnote")
 
-            with TabPane("8 Help", id="help"), VerticalScroll(id="help-scroll"):
+            with TabPane("0 Help", id="help"), VerticalScroll(id="help-scroll"):
                 yield Markdown(HELP_MARKDOWN, id="help-markdown")
         yield Footer()
 
@@ -530,6 +644,7 @@ class KairosApp(App[None]):
             "audit": "#audit-scroll",
             "reports": "#reports-scroll",
             "proxy": "#proxy-scroll",
+            "gateway": "#gateway-scroll",
             "create": "#create-scroll",
             "help": "#help-scroll",
         }
@@ -596,6 +711,8 @@ class KairosApp(App[None]):
             self._animate_tab_entrance(tab_id)
         if tab_id == "proxy":
             self._refresh_proxy_traffic()
+        elif tab_id == "gateway":
+            self._refresh_gateway()
 
     # ------------------------------------------------------------------ actions
     def action_show_tab(self, tab_id: str) -> None:
@@ -766,6 +883,20 @@ class KairosApp(App[None]):
             f"Audit event {audit_event.event_id}",
             _contract_fields(audit_event),
             subtitle="append-only hash-chained audit record",
+        )
+
+    @on(DataTable.RowSelected, "#gateway-table")
+    def _on_gateway_selected(self, event: DataTable.RowSelected) -> None:
+        if event.row_key is None:
+            return
+        audit_event = self._gateway_by_id.get(str(event.row_key.value))
+        if audit_event is None:
+            self.notify("Gateway event is not loaded; press r to refresh.", severity="warning")
+            return
+        self._open_detail(
+            f"Audit event {audit_event.event_id}",
+            _contract_fields(audit_event),
+            subtitle=f"tool gateway activity · {audit_event.action}",
         )
 
     @on(DataTable.RowSelected, "#reports-findings-table")
@@ -1164,6 +1295,7 @@ class KairosApp(App[None]):
             self._refresh_events(self._selected_id)
             self._refresh_reports(self._selected_id)
         self._refresh_audit()
+        self._refresh_gateway()
         self._refresh_proxy_traffic()
 
     def _set_stat(
@@ -1653,6 +1785,113 @@ class KairosApp(App[None]):
             rows or [("—", "no audit events", "—", "—", "—", "—")],
             keys=[event.event_id for event in events.items] if events.items else None,
         )
+
+    def _refresh_gateway(self) -> None:
+        """Render tool-gateway and tool-run activity from the append-only audit trail."""
+
+        banner = self.query_one("#gateway-banner", Static)
+        title = self.query_one("#gateway-title", Static)
+        note = self.query_one("#gateway-note", Static)
+        footnote = self.query_one("#gateway-footnote", Static)
+        try:
+            result = self._client.list_audit()
+        except KairosClientError as exc:
+            self._gateway_by_id.clear()
+            banner.set_class(True, "-error")
+            banner.set_class(False, "-ok")
+            banner.update(
+                f"[bold {COLOR_DANGER}]▲ TOOL GATEWAY ACTIVITY UNAVAILABLE[/]\n"
+                f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]"
+            )
+            self._fill_table(
+                "#gateway-table",
+                ("Time", "Signal", "Tool", "Target", "Decision / outcome", "Assessment"),
+                [],
+            )
+            title.update(self._section_heading("Tool gateway activity", 0))
+            note.update(
+                f"[{COLOR_DANGER}]Failed audit read; gateway activity is unknown, not empty.[/]"
+            )
+            footnote.update(
+                f"[{TEXT_MUTED}]Source: audit trail via Application API · press r to retry[/]"
+            )
+            return
+
+        grant_tools = {
+            _payload_str(event.payload, "grant_id"): _payload_str(event.payload, "tool_id")
+            for event in result.items
+            if _payload_str(event.payload, "grant_id") and _payload_str(event.payload, "tool_id")
+        }
+        activities: list[tuple[AuditEvent, str, str, str, str]] = []
+        for event in reversed(result.items):
+            activity = _gateway_activity(event, grant_tools)
+            if activity is not None:
+                signal, tool, target, verdict = activity
+                activities.append((event, signal, tool, target, verdict))
+        self._gateway_by_id = {event.event_id: event for event, *_ in activities}
+
+        rows: list[tuple[object, ...]] = []
+        for event, signal, tool, target, verdict in activities:
+            verdict_cell = (
+                decision_text(verdict) if signal in {"GRANT", "DNS", "WEB"} else state_text(verdict)
+            )
+            rows.append(
+                (
+                    Text(short_timestamp(event.timestamp.isoformat()), style=TEXT_MUTED),
+                    Text(signal, style=f"bold {ACCENT_TEAL}"),
+                    Text(tool, style=ACCENT_CYAN),
+                    Text(target, style=TEXT_PRIMARY),
+                    verdict_cell,
+                    Text(event.assessment_id or "—", style=TEXT_SECONDARY),
+                )
+            )
+        self._fill_table(
+            "#gateway-table",
+            ("Time", "Signal", "Tool", "Target", "Decision / outcome", "Assessment"),
+            rows,
+            keys=[event.event_id for event, *_ in activities],
+        )
+        allowed = sum(
+            1
+            for _, signal, _, _, verdict in activities
+            if signal in {"GRANT", "DNS", "WEB"} and verdict == "ALLOW"
+        )
+        denied = sum(
+            1
+            for _, signal, _, _, verdict in activities
+            if signal in {"GRANT", "DNS", "WEB"} and verdict == "DENY"
+        )
+        results = sum(1 for _, signal, _, _, _ in activities if signal == "RESULT")
+        runs = sum(1 for _, signal, _, _, _ in activities if signal == "TOOL RUN")
+        truncated = result.total > len(result.items)
+        banner.set_class(not result.chain_valid, "-error")
+        banner.set_class(result.chain_valid, "-ok")
+        chain_badge = (
+            f"   [bold {COLOR_DANGER}]▲ AUDIT CHAIN INVALID[/]"
+            if not result.chain_valid
+            else f"   [bold {COLOR_SUCCESS}]✓ AUDIT CHAIN VALID[/]"
+        )
+        banner.update(
+            f"[bold {ACCENT_CYAN}]TOOL GATEWAY ACTIVITY[/]{chain_badge}\n"
+            f"[{TEXT_SECONDARY}]{len(activities)} event(s) · {allowed} allow · {denied} deny · "
+            f"{results} result(s) · {runs} tool run(s) · "
+            f"audit {len(result.items)}/{result.total}[/]"
+        )
+        title.update(self._section_heading("Tool gateway activity", len(activities)))
+        note.update(
+            f"[{TEXT_MUTED}]Newest first · press Enter to inspect the hash-chained audit record · "
+            f"press r to refresh[/]"
+        )
+        if truncated:
+            footnote.update(
+                f"[bold {COLOR_WARNING}]⚠ Audit window truncated: loaded {len(result.items)} of "
+                f"{result.total} events; newer gateway activity may be missing.[/]"
+            )
+        else:
+            footnote.update(
+                f"[{TEXT_MUTED}]Source: append-only audit trail via Application API · "
+                f"every row is one contract-validated AuditEvent[/]"
+            )
 
     def _refresh_proxy_traffic(self) -> None:
         """Load proxy traffic into the inline proxy tab table."""

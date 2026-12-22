@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
 from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
-from tui.client import FakeKairosClient
+from tui.client import FakeKairosClient, KairosClientError
 from tui.theme import (
     decision_text,
     event_type_text,
@@ -22,7 +22,11 @@ from tui.theme import (
     state_text,
 )
 
-from contracts.api_models import AuditVerificationResult, OutboxMessage
+from contracts.api_models import (
+    AuditEventListResponse,
+    AuditVerificationResult,
+    OutboxMessage,
+)
 
 
 @pytest.mark.asyncio
@@ -149,7 +153,7 @@ async def test_create_tab_cidr_toggle_and_live_preview() -> None:
     app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
     async with app.run_test(size=(140, 42)) as pilot:
         await pilot.pause()
-        await pilot.press("8")
+        await pilot.press("9")
         await pilot.pause()
 
         cidr = app.query_one("#create-cidr", Input)
@@ -157,7 +161,7 @@ async def test_create_tab_cidr_toggle_and_live_preview() -> None:
         assert cidr.disabled is True
 
         checkbox.value = True
-        await pilot.pause()
+        await pilot.pause(0.1)
         assert cidr.disabled is False
 
         app.query_one("#create-name", Input).value = "Preview Lab"
@@ -212,6 +216,75 @@ async def test_reports_tab_lists_findings_generates_artifacts_and_opens_replay()
 
 
 @pytest.mark.asyncio
+async def test_gateway_tab_renders_audit_backed_activity_and_inspects_row() -> None:
+    def cell_text(cell: object) -> str:
+        plain = getattr(cell, "plain", None)
+        return plain if isinstance(plain, str) else str(cell)
+
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        await pilot.press("8")
+        await pilot.pause()
+
+        banner = str(app.query_one("#gateway-banner", Static).content)
+        assert "TOOL GATEWAY ACTIVITY" in banner
+        assert "AUDIT CHAIN VALID" in banner
+        table = app.query_one("#gateway-table", DataTable)
+        assert table.row_count == 5
+        rows = [
+            " ".join(cell_text(cell) for cell in table.get_row_at(index))
+            for index in range(table.row_count)
+        ]
+        assert any("outside.example" in row and "DENY" in row for row in rows)
+        assert any("httpx" in row and "200" in row and "COMPLETED" in row for row in rows)
+        assert any("2 assets" in row and "SUCCEEDED" in row for row in rows)
+
+        table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        modal_text = "\n".join(str(widget.content) for widget in app.screen.query(Static))
+        assert "event_type" in modal_text
+        assert "payload" in modal_text
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_gateway_tab_never_renders_failure_or_truncation_as_clean() -> None:
+    class AuditDownClient(FakeKairosClient):
+        def list_audit(self) -> AuditEventListResponse:
+            raise KairosClientError("UNAUTHORIZED: token rejected")
+
+    app = KairosApp(client=AuditDownClient.demo(), skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("8")
+        await pilot.pause()
+        banner = app.query_one("#gateway-banner", Static)
+        assert banner.has_class("-error")
+        assert "TOOL GATEWAY ACTIVITY UNAVAILABLE" in str(banner.content)
+        assert app.query_one("#gateway-table", DataTable).row_count == 0
+
+    class TruncatedAuditClient(FakeKairosClient):
+        def list_audit(self) -> AuditEventListResponse:
+            result = super().list_audit()
+            return AuditEventListResponse(
+                items=result.items[:1], total=result.total, chain_valid=True
+            )
+
+    app = KairosApp(client=TruncatedAuditClient.demo(), skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        await pilot.press("8")
+        await pilot.pause()
+        footnote = str(app.query_one("#gateway-footnote", Static).content)
+        assert "truncated" in footnote.lower()
+
+
+@pytest.mark.asyncio
 async def test_broken_audit_chain_renders_error_state_never_clean() -> None:
     class BrokenAuditClient(FakeKairosClient):
         def verify_audit(self) -> AuditVerificationResult:
@@ -243,11 +316,14 @@ def test_theme_helpers_and_markup_escaping() -> None:
     assert "9/10" in budget.plain
 
     assert "COMPLETED" in state_text("COMPLETED").plain
+    assert "SUCCEEDED" in state_text("SUCCEEDED").plain
+    assert "TRUNCATED" in state_text("TRUNCATED").plain
     assert "ALLOW" in decision_text("ALLOW").plain
     assert "DENY" in decision_text("DENY").plain
     assert method_text("delete").plain == "DELETE"
     assert risk_text("STATE_CHANGING").plain == "STATE_CHANGING"
     assert event_type_text("POLICY_DECISION").plain == "POLICY_DECISION"
+    assert event_type_text("GATEWAY_RESULT").plain == "GATEWAY_RESULT"
     assert short_timestamp("2026-12-20T12:34:56.789+00:00") == "2026-12-20 12:34:56"
 
     # Malicious markup inside HTTP preview must be escaped, not parsed.

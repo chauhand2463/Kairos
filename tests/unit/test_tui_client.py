@@ -97,6 +97,45 @@ def test_missing_token_does_not_prevent_client_construction(
     assert isinstance(HttpKairosClient.from_env(), HttpKairosClient)
 
 
+def test_list_audit_pages_through_all_events() -> None:
+    now = datetime.now(UTC)
+    events = [
+        AuditEvent(
+            event_id=f"aud_page{index}",
+            assessment_id="asmt_1",
+            event_type="GATEWAY_RESULT",
+            actor="tool-gateway",
+            action="tool_egress",
+            payload={"index": index},
+            timestamp=now,
+            prev_hash=GENESIS_HASH,
+            hash=f"{index}" * 64,
+        )
+        for index in (1, 2)
+    ]
+    offsets: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/audit"
+        offset = int(request.url.params.get("offset", "0"))
+        offsets.append(offset)
+        page = events[offset : offset + 1]  # smaller than the requested page
+        return httpx.Response(
+            200,
+            json={
+                "items": [event.model_dump(mode="json") for event in page],
+                "total": len(events),
+                "chain_valid": True,
+            },
+        )
+
+    result = _client(handler).list_audit()
+    assert offsets == [0, 1]
+    assert [event.event_id for event in result.items] == ["aud_page1", "aud_page2"]
+    assert result.total == 2
+    assert result.chain_valid is True
+
+
 @pytest.mark.asyncio
 async def test_app_renders_unavailable_banner_when_api_is_down() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
