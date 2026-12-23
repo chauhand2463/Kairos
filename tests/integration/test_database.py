@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 from sqlalchemy import Engine, text
@@ -128,6 +129,41 @@ def test_upgrade_downgrade_upgrade_cycle(migrated_engine: Engine) -> None:
     assert "evidence" not in remaining
     run_migrations(migrated_engine, "upgrade")
     assert _table_names(migrated_engine) >= EXPECTED_TABLES
+
+
+def test_record_poll_only_refreshes_stale_heartbeat(migrated_engine: Engine) -> None:
+    """record_poll writes the runner heartbeat id=1 at most every ten seconds.
+
+    The upsert refreshes ``seen_at`` only when the stored value is older than ten
+    seconds; a recent poll is a no-op.
+    """
+
+    from aihacker_database.asm_repositories import ToolJobRepository
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    with Session(migrated_engine) as session:
+        repo = ToolJobRepository(session)
+
+        repo.record_poll(t0)
+        session.commit()
+        assert _heartbeat_seen_at(session) == t0
+
+        repo.record_poll(t0 + timedelta(seconds=5))
+        session.commit()
+        assert _heartbeat_seen_at(session) == t0
+
+        repo.record_poll(t0 + timedelta(seconds=11))
+        session.commit()
+        assert _heartbeat_seen_at(session) == t0 + timedelta(seconds=11)
+
+
+def _heartbeat_seen_at(session: Session) -> datetime:
+    return cast(
+        "datetime",
+        session.execute(
+            text("SELECT seen_at FROM tool_runner_heartbeat WHERE id = 1")
+        ).scalar_one(),
+    )
 
 
 def _seed_assessment_and_task(engine: Engine) -> None:

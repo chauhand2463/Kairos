@@ -300,16 +300,22 @@ class ToolJobRepository:
         return max((moment for moment in (taken, ended) if moment is not None), default=None)
 
     def record_poll(self, now: datetime) -> None:
-        """Remember that a runner asked for work. Written at most every ten seconds."""
+        """Remember that a runner asked for work. Written at most every ten seconds.
 
-        heartbeat = models.ToolRunnerHeartbeat
-        statement = insert(heartbeat).values(id=1, seen_at=now)
+        Plain parameterised SQL instead of SQLAlchemy's PostgreSQL upsert
+        construct: the dialect renders every bound parameter with an explicit
+        ``::`` cast (``$1::INTEGER``), which some driver/PostgreSQL combinations
+        reject as a syntax error. Plain parameters let PostgreSQL infer types
+        from the column context.
+        """
+
         self._session.execute(
-            statement.on_conflict_do_update(
-                index_elements=[heartbeat.id],
-                set_={"seen_at": now},
-                where=heartbeat.seen_at < now - timedelta(seconds=10),
-            )
+            text(
+                "INSERT INTO tool_runner_heartbeat (id, seen_at) VALUES (:id, :now) "
+                "ON CONFLICT (id) DO UPDATE SET seen_at = :now "
+                "WHERE tool_runner_heartbeat.seen_at < :now - interval '10 seconds'"
+            ),
+            {"id": 1, "now": now},
         )
 
     def runner_is_online(self, now: datetime) -> bool:

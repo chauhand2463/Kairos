@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from orchestrator.tool_runs import (
     queue_tool_run,
 )
 from policy_engine.gateway import TOOL_BUILDS, TOOL_CAPABILITIES, ToolBuild
+from sqlalchemy.exc import SQLAlchemyError
 
 from aihacker_database import RecordNotFound, UnitOfWork, UnitOfWorkFactory
 from aihacker_database.asm_repositories import ToolJobRecord
@@ -35,6 +37,8 @@ from contracts.enums import (
 )
 from contracts.interfaces import ObjectStore
 from contracts.runner import MAX_TOOL_OUTPUT_BYTES, ToolJob, ToolJobResult
+
+logger = logging.getLogger(__name__)
 
 _ACTOR = "tool-runner"
 # The grant outlives the tool so that its last requests can still be recorded.
@@ -194,10 +198,18 @@ class ToolRunService:
         return queued.tool_run_id
 
     def claim(self) -> ClaimedJob | None:
-        """Give the oldest job that policy still allows to one runner."""
+        """Give the oldest job that policy still allows to one runner.
 
-        with self._uow_factory() as unit:
-            unit.tool_jobs.record_poll(self._clock())
+        The heartbeat write is best-effort telemetry: if its table is missing or
+        the database is otherwise unavailable, that must not prevent handing out
+        a job. A runner that cannot claim makes no progress at all.
+        """
+
+        try:
+            with self._uow_factory() as unit:
+                unit.tool_jobs.record_poll(self._clock())
+        except SQLAlchemyError:
+            logger.warning("heartbeat write failed; continuing to claim without it")
         self.close_overdue()
         while True:
             now = self._clock()

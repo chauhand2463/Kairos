@@ -8,12 +8,14 @@ policy engine; they only make abuse cheaper to reject.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
 
+from h11 import RemoteProtocolError  # raised by the server when the client is gone
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -51,6 +53,21 @@ SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
 
 SendCallable = Callable[[Message], Awaitable[None]]
 
+# Errors raised when trying to send to a client that has disconnected. There is
+# nothing we can do about them, so they are swallowed rather than allowed to
+# crash the ASGI connection handler.
+_CONNECTION_ERRORS = (RemoteProtocolError, OSError)
+
+
+def _wrap_send(send: SendCallable) -> SendCallable:
+    """Wrap an ASGI send to swallow remote-disconnect errors."""
+
+    async def wrapper(message: Message) -> None:
+        with contextlib.suppress(*_CONNECTION_ERRORS):
+            await send(message)
+
+    return wrapper
+
 
 def _error_bytes(code: str, message: str) -> bytes:
     return ApiError(code=code, message=message).model_dump_json().encode("utf-8")
@@ -64,13 +81,14 @@ async def _reject(
     *,
     headers: dict[str, str] | None = None,
 ) -> None:
+    safe_send = _wrap_send(send)
     body = _error_bytes(code, message)
     merged = {
         "content-type": "application/json",
         "content-length": str(len(body)),
         **(headers or {}),
     }
-    await send(
+    await safe_send(
         {
             "type": "http.response.start",
             "status": status,
@@ -79,7 +97,7 @@ async def _reject(
             ],
         }
     )
-    await send({"type": "http.response.body", "body": body})
+    await safe_send({"type": "http.response.body", "body": body})
 
 
 class RequestSizeLimitMiddleware:
@@ -97,7 +115,7 @@ class RequestSizeLimitMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or self.max_bytes <= 0:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, _wrap_send(send))
             return
 
         headers = Headers(scope=scope)
@@ -135,7 +153,7 @@ class RequestSizeLimitMiddleware:
             )
             return
 
-        await self.app(scope, receive, send)
+        await self.app(scope, receive, _wrap_send(send))
 
 
 class SecurityHeadersMiddleware:
@@ -146,7 +164,7 @@ class SecurityHeadersMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, _wrap_send(send))
             return
 
         async def send_with_headers(message: Message) -> None:
@@ -156,7 +174,7 @@ class SecurityHeadersMiddleware:
                     headers.setdefault(name, value)
             await send(message)
 
-        await self.app(scope, receive, send_with_headers)
+        await self.app(scope, receive, _wrap_send(send_with_headers))
 
 
 class TokenBucketLimiter:
@@ -223,17 +241,17 @@ class RateLimitMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or self.limiter is None:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, _wrap_send(send))
             return
         if scope["method"] == "OPTIONS" or scope["path"] in EXEMPT_PATHS:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, _wrap_send(send))
             return
         # The gateway asks once per tool request, and the engagement's own rate
         # limit governs those. Only the authenticated gateway skips this one.
         if scope["path"].startswith("/gateway/") and is_gateway_token(
             Headers(scope=scope).get(GATEWAY_TOKEN_HEADER), self.settings
         ):
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, _wrap_send(send))
             return
 
         identity = client_identity(scope, self.settings)
@@ -247,7 +265,7 @@ class RateLimitMiddleware:
                 headers={"retry-after": str(int(retry_after))},
             )
             return
-        await self.app(scope, receive, send)
+        await self.app(scope, receive, _wrap_send(send))
 
 
 def install_hardening(app: ASGIApp, settings: Settings) -> None:
