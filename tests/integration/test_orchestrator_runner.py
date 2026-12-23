@@ -22,7 +22,6 @@ from contracts.assessment import Assessment
 from contracts.enums import (
     AssessmentState,
     Decision,
-    ErrorCode,
     EvidenceType,
     ExecutionStatus,
     TaskStatus,
@@ -240,9 +239,7 @@ def test_postgres_expired_running_lease_is_reclaimed_after_crash(
 
     Phase1Runner(factory, FailingOnce(), clock=lambda: now).run_once()  # type: ignore[arg-type]
     with factory() as unit:
-        unit.tasks.update_status(
-            intent.task_id, TaskStatus.RUNNING, error_code=ErrorCode.WORKER_FAILURE
-        )
+        unit.tasks.update_status(intent.task_id, TaskStatus.RUNNING)
 
     # Fresh clock right after claim sees the lease as active.
     assert runner.run_once() == 0
