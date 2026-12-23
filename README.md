@@ -1,6 +1,6 @@
 <div align="center">
 
-# AI Hacker (Kairos)
+# KAIROS
 
 **Evidence-driven, policy-controlled black-box security assessment platform**
 
