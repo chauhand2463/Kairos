@@ -26,12 +26,14 @@ from contracts.api_models import (
     AssetListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
+    CreateAssessmentRequest,
     MappingRun,
     MappingSnapshot,
     MappingStage,
     OutboxMessage,
 )
 from contracts.asm import Asset, asset_id_for
+from contracts.assessment import DiscoveryScope
 from contracts.enums import AssetKind, AssetState, MappingStatus, ScopeStatus, TaskStatus
 
 
@@ -442,3 +444,40 @@ async def test_a_failed_mapping_read_is_unknown_not_empty() -> None:
         status = str(app.query_one("#mapping-status", Static).content)
         assert "unknown, not empty" in status
         assert "API down" in status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("online", "expected"),
+    [(False, "No tool runner is running"), (None, "Cannot tell"), (True, None)],
+)
+async def test_a_missing_tool_runner_is_shown_before_the_start(
+    online: bool | None, expected: str | None
+) -> None:
+    client = FakeKairosClient.demo()
+    health = client.health().model_copy(update={"tool_runner_online": online})
+    client.health = lambda: health  # type: ignore[method-assign]
+    mapped = client.create(
+        CreateAssessmentRequest(
+            name="Mapped",
+            target_origins=["https://app.example.test:443"],
+            approved_by="owner",
+            expires_at=datetime(2999, 1, 1, tzinfo=UTC),
+            discovery=DiscoveryScope(root_domains=["example.test"]),
+        )
+    )
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause()
+        app._select_assessment(mapped.assessment.assessment_id)
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        status = str(app.query_one("#mapping-status", Static).content)
+        assert expected is None or expected in status
+        assert ("--profile asm" in status) is (expected is not None)
+        await pilot.press("s")
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, ConfirmStartScreen)
+        shown = [str(item.content) for item in app.screen.query("#confirm-warning").results(Static)]
+        assert len(shown) == (0 if expected is None else 1)
+        assert expected is None or expected in shown[0]

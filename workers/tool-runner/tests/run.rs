@@ -97,7 +97,7 @@ fn serve(listener: &TcpListener, seen: &Mutex<Seen>, job: &Value) {
             "DELETE /session" => {
                 let report = json!({
                     "schema_version": "1.0", "grant_id": "grt_1", "complete": true,
-                    "completed": 1, "denied": 0, "unresolved": 0, "failed": 0,
+                    "completed": 1, "denied": 0, "unresolved": 0, "refused": 0, "failed": 0,
                     "truncated": 0, "unrecorded": 0,
                 });
                 let status = seen.close_answer.unwrap_or(200);

@@ -196,11 +196,29 @@ _ASSET_ORDER = (
 _ASSET_COLUMNS = ("Kind", "Asset", "State", "Scope", "Last seen")
 _MAPPING_COLUMNS = ("Tool", "Status", "Runs", "What")
 _ASSET_STATES = {
-    AssetState.CANDIDATE: "reported, not checked",
+    AssetState.CANDIDATE: "not confirmed",
     AssetState.WILDCARD_AMBIGUOUS: "unsure: may be a wildcard answer",
     AssetState.HTTP_LIVE: "answers HTTP",
     AssetState.NO_HTTP: "no HTTP answer",
 }
+
+
+def _runner_warning(health: SystemHealth | None) -> str | None:
+    """Markup to show before mapping starts, unless a tool runner is known to be up."""
+
+    online = health.tool_runner_online if health is not None else None
+    if online:
+        return None
+    problem = (
+        "Cannot tell whether a tool runner is running."
+        if online is None
+        else "No tool runner is running."
+    )
+    return (
+        f"[bold {COLOR_WARNING}]◆ {problem}[/] [{TEXT_SECONDARY}]Without one, mapping waits "
+        "10 minutes and ends incomplete. Start it with:[/]\n"
+        "docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait"
+    )
 
 
 def _run_summary(stage: MappingStage) -> str:
@@ -822,9 +840,21 @@ class KairosApp(App[None]):
                 self._mutate(self._client.start, "started")
 
         self.push_screen(
-            ConfirmStartScreen(detail.assessment.name, detail.rules.target.origins),
+            ConfirmStartScreen(
+                detail.assessment.name,
+                detail.rules.target.origins,
+                warning=self._mapping_warning() if detail.rules.discovery is not None else None,
+            ),
             _after_confirm,
         )
+
+    def _mapping_warning(self) -> str | None:
+        """Ask again: a runner may have started or stopped since the last refresh."""
+
+        try:
+            return _runner_warning(self._client.health())
+        except KairosClientError:
+            return _runner_warning(None)
 
     def action_pause(self) -> None:
         self._mutate(self._client.pause, "paused")
@@ -1220,10 +1250,14 @@ class KairosApp(App[None]):
         domains = self._create_list("#create-domains")
         excluded = self._create_list("#create-excluded")
         mapping = f"[{TEXT_MUTED}]off[/]"
+        warning = None
         if domains:
             mapping = f"[{ACCENT_TEAL}]{markup(', '.join(domains))}[/]"
+            warning = _runner_warning(self._last_health)
         if excluded:
             mapping += f" [{COLOR_WARNING}]except {markup(', '.join(excluded))}[/]"
+        if warning:
+            mapping += f"\n{warning}"
         self.query_one("#create-preview", Static).update(
             f"[bold {ACCENT_CYAN}]AUTHORIZATION PREVIEW[/]\n"
             f"[{TEXT_SECONDARY}]Name:[/] [bold]{markup(name)}[/]   "
@@ -1724,6 +1758,10 @@ class KairosApp(App[None]):
             lines[0] = f"[{TEXT_MUTED}]No domain to map was given for this assessment.[/]"
         elif mapping.status is MappingStatus.INCOMPLETE:
             lines[0] += f" [{COLOR_WARNING}]Assets may be missing below.[/]"
+        elif mapping.status is not MappingStatus.COMPLETE:
+            warning = _runner_warning(self._last_health)
+            if warning:
+                lines.append(warning)
         lines += [
             f"[{COLOR_WARNING}]{escape(stage.tool_id)}: {escape(stage.limitation)}[/]"
             for stage in mapping.stages

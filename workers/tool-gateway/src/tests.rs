@@ -439,6 +439,41 @@ async fn an_unresolvable_host_is_counted_but_is_not_a_gap() {
 }
 
 #[tokio::test]
+async fn a_refused_connection_is_an_answer_and_not_a_gap() {
+    let mut rig = rig("WEB", None).await;
+    rig.session("POST").await;
+    // Bound and dropped again, so nothing listens there.
+    let (unused, address) = listener().await;
+    drop(unused);
+    rig.target = address;
+    assert_eq!(rig.get("app.test", "/").await, "");
+    let report = rig.session("DELETE").await;
+    assert_eq!(
+        (report["refused"].clone(), report["failed"].clone()),
+        (json!(1), json!(0))
+    );
+    assert_eq!(report["complete"], true);
+    assert_eq!(rig.results()[0]["outcome"], "REFUSED");
+    assert_eq!(rig.results()[0]["detail"], "connection refused");
+}
+
+#[tokio::test]
+async fn one_silent_or_unreachable_address_keeps_the_question_open() {
+    let (unused, address) = listener().await;
+    drop(unused);
+    // The limited broadcast address fails at once, without any traffic.
+    let unreachable = IpAddr::V4(Ipv4Addr::BROADCAST);
+    let refused = proxy::connect(&[LOCAL], address.port()).await.unwrap_err();
+    assert!(refused.is::<proxy::Refused>());
+    for addresses in [[LOCAL, unreachable], [unreachable, LOCAL]] {
+        let open = proxy::connect(&addresses, address.port())
+            .await
+            .unwrap_err();
+        assert!(!open.is::<proxy::Refused>(), "{open}");
+    }
+}
+
+#[tokio::test]
 async fn requests_without_a_session_are_refused() {
     let rig = rig("WEB", None).await;
     assert!(rig.get("app.test", "/").await.starts_with("HTTP/1.1 407"));

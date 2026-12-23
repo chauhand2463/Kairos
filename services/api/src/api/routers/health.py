@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
@@ -34,6 +35,7 @@ def health(
     chain_valid = False
     audit_event_count = 0
     active_assessments = 0
+    tool_runner_online: bool | None = None
     try:
         with uow_factory() as unit:
             unit.session.execute(text("SELECT 1"))
@@ -42,6 +44,7 @@ def health(
             active_assessments = sum(
                 1 for row in rows if row.assessment.state not in TERMINAL_ASSESSMENT_STATES
             )
+            tool_runner_online = unit.tool_jobs.runner_is_online(datetime.now(UTC))
             database_ok = True
     except Exception:
         database_ok = False
@@ -57,6 +60,7 @@ def health(
         egress_proxy_ok=egress_proxy_ok,
         workflow_engine=settings.workflow_engine,
         audit_chain_valid=chain_valid,
+        tool_runner_online=tool_runner_online,
         audit_event_count=audit_event_count,
         active_assessments=active_assessments,
         version=settings.version,

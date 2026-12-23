@@ -15,7 +15,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -298,6 +298,30 @@ class ToolJobRepository:
             .where(models.ToolJob.claimed_at.is_not(None))
         )
         return max((moment for moment in (taken, ended) if moment is not None), default=None)
+
+    def record_poll(self, now: datetime) -> None:
+        """Remember that a runner asked for work. Written at most every ten seconds."""
+
+        heartbeat = models.ToolRunnerHeartbeat
+        statement = insert(heartbeat).values(id=1, seen_at=now)
+        self._session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[heartbeat.id],
+                set_={"seen_at": now},
+                where=heartbeat.seen_at < now - timedelta(seconds=10),
+            )
+        )
+
+    def runner_is_online(self, now: datetime) -> bool:
+        """True while a runner works, or asked for work within two minutes.
+
+        Docker may wait up to a minute before it starts a runner again. This is a
+        hint for people; whether mapping gives up depends on jobs taken.
+        """
+
+        polled = self._session.scalar(select(models.ToolRunnerHeartbeat.seen_at))
+        recent = polled is not None and now - polled <= timedelta(minutes=2)
+        return recent or self.runner_is_busy()
 
     def runner_is_busy(self) -> bool:
         return (

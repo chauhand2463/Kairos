@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -11,9 +11,11 @@ from hypothesis import strategies as st
 from policy_engine.validators import discovery_host_violations, intent_violations
 from pydantic import ValidationError
 
+from contracts.api_models import CreateAssessmentRequest, ScopeUpdateRequest
 from contracts.asm import Asset, AssetRelationship, ToolRun, asset_id_for, canonical_asset_key
-from contracts.assessment import DiscoveryScope, EngagementRules
+from contracts.assessment import DiscoveryScope, EngagementRules, EngagementTarget
 from contracts.enums import AssetKind, ErrorCode, RelationshipBasis, ToolRunStatus
+from contracts.public_suffixes import is_shared_domain
 from contracts.validation import host_in_domain, normalize_hostname
 from tests.fixtures.samples import (
     LATER,
@@ -220,3 +222,39 @@ def test_hypothesis_relationship_may_lack_observations_but_not_identity() -> Non
     assert guess.relationship_id == link.relationship_id
     with pytest.raises(ValidationError, match="must be derived"):
         changed(link, from_asset_id=link.to_asset_id, to_asset_id=link.from_asset_id)
+
+
+@pytest.mark.parametrize(
+    ("domain", "shared"),
+    [
+        ("co.uk", True),
+        ("github.io", True),
+        # ``*.ck`` and ``!www.ck``
+        ("anything.ck", True),
+        ("www.ck", False),
+        ("kawasaki.jp", True),
+        ("city.kawasaki.jp", False),
+        # Listed in Unicode, compared in ASCII.
+        ("xn--55qx5d.cn", True),
+        ("example.co.uk", False),
+        ("example.com", False),
+        ("example.test", False),
+    ],
+)
+def test_domains_that_strangers_share_are_known(domain: str, shared: bool) -> None:
+    assert is_shared_domain(domain) is shared
+
+
+def test_a_request_cannot_map_a_shared_domain_but_a_record_stays_readable() -> None:
+    discovery = DiscoveryScope(root_domains=["example.test", "co.uk"])
+    target = EngagementTarget(origins=["https://app.example.test:443"], allowed_paths=["/"])
+    with pytest.raises(ValidationError, match=r"co\.uk: anyone can register"):
+        ScopeUpdateRequest(target=target, discovery=discovery)
+    with pytest.raises(ValidationError, match=r"co\.uk: anyone can register"):
+        CreateAssessmentRequest(
+            name="shared",
+            target_origins=["https://app.example.test:443"],
+            approved_by="owner",
+            expires_at=datetime(2999, 1, 1, tzinfo=UTC),
+            discovery=discovery,
+        )

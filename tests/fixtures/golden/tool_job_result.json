@@ -8,6 +8,7 @@
     "denied": 1,
     "failed": 0,
     "grant_id": "grt_001",
+    "refused": 0,
     "schema_version": "1.0",
     "truncated": 0,
     "unrecorded": 0,

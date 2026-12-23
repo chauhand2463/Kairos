@@ -25,6 +25,7 @@ pub enum Decision {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Outcome {
     Completed,
+    Refused,
     Failed,
     Truncated,
 }

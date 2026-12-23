@@ -205,6 +205,8 @@ class GatewayReport(ContractModel):
     completed: int = Field(ge=0)
     denied: int = Field(ge=0)
     unresolved: int = Field(ge=0)
+    # Like an unresolved name, an answer about the target and not a gap.
+    refused: int = Field(default=0, ge=0)
     failed: int = Field(ge=0)
     truncated: int = Field(ge=0)
     unrecorded: int = Field(ge=0)

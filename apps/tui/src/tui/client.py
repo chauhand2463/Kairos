@@ -689,6 +689,7 @@ class FakeKairosClient:
             egress_proxy_ok=True,
             workflow_engine="fake",
             audit_chain_valid=True,
+            tool_runner_online=False,
             audit_event_count=len(self._audit_events),
             active_assessments=len(self._details),
         )

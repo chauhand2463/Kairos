@@ -979,6 +979,27 @@ class AuditRepository:
         )
         return self._session.execute(statement).scalar_one()
 
+    def gateway_gaps(self, assessment_id: str, grant_id: str) -> builtins.list[dict[str, Any]]:
+        """The questions of one tool run that were allowed but got no clear answer."""
+
+        event = models.AuditEventRecord
+        mine = (event.assessment_id == assessment_id, event.payload["grant_id"].astext == grant_id)
+        open_ids = select(event.payload["decision_id"].astext).where(
+            *mine,
+            event.event_type == "GATEWAY_RESULT",
+            event.payload["outcome"].astext.not_in(["COMPLETED", "REFUSED"]),
+        )
+        rows = self._session.scalars(
+            select(event.payload)
+            .where(
+                *mine,
+                event.event_type == "POLICY_DECISION",
+                event.payload["decision_id"].astext.in_(open_ids),
+            )
+            .order_by(event.seq)
+        )
+        return [dict(payload["question"]) for payload in rows]
+
     def list(
         self,
         *,

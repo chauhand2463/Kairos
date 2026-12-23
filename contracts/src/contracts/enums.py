@@ -408,9 +408,14 @@ class ToolCapability(StrEnum):
 
 
 class GatewayOutcome(StrEnum):
-    """How an allowed gateway request ended. Only COMPLETED is a full answer."""
+    """How an allowed gateway request ended. Only COMPLETED is a full answer.
+
+    REFUSED means that every address of the host actively refused the connection:
+    the question is answered, and no web server is there for us.
+    """
 
     COMPLETED = "COMPLETED"
+    REFUSED = "REFUSED"
     FAILED = "FAILED"
     TRUNCATED = "TRUNCATED"
 

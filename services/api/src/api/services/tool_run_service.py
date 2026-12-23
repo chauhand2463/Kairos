@@ -24,8 +24,10 @@ from aihacker_database import RecordNotFound, UnitOfWork, UnitOfWorkFactory
 from aihacker_database.asm_repositories import ToolJobRecord
 from api.services.asset_mapping import plan_assets
 from api.services.gateway_service import GatewayService, GrantRejected, token_digest
+from contracts.asm import canonical_asset_key
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
+    AssetKind,
     ErrorCode,
     RunnerOutcome,
     ToolCapability,
@@ -63,11 +65,19 @@ class ClaimedJob:
 
 
 def judge(
-    job: ToolJob, result: ToolJobResult, *, grant_id: str, active: bool, error_answers: int = 0
+    job: ToolJob,
+    result: ToolJobResult,
+    *,
+    grant_id: str,
+    active: bool,
+    error_answers: int = 0,
+    unanswered: Sequence[str] | None = None,
 ) -> RunOutcome:
     """Decide what a finished run is worth. Every doubt lowers the status.
 
     ``error_answers`` counts the HTTP errors that the gateway recorded for this run.
+    ``unanswered`` names the origins behind every gap in the gateway's report. None
+    means that they are not all known.
     """
 
     build = TOOL_BUILDS.get(job.tool_id)
@@ -89,6 +99,12 @@ def judge(
         gaps.append("the gateway session was not closed, so its traffic is unknown")
     elif report.grant_id != grant_id:
         gaps.append("the gateway report belongs to another session")
+    elif not report.complete and unanswered is not None:
+        more = f" and {len(unanswered) - 5} more" if len(unanswered) > 5 else ""
+        gaps.append(
+            f"no clear answer from {len(unanswered)} of {len(job.inputs)} origins: "
+            f"{', '.join(unanswered[:5])}{more}"
+        )
     elif not report.complete:
         gaps.append(
             f"gateway: {report.denied} denied, {report.failed} failed, "
@@ -97,9 +113,9 @@ def judge(
     # A target without an address, or with an error page, is a finding. A public
     # source like that says nothing, and its tool still ends well with no names.
     if report is not None and TOOL_CAPABILITIES[job.tool_id] is ToolCapability.PASSIVE_SOURCE:
-        if report.unresolved or error_answers:
+        if report.unresolved or report.refused or error_answers:
             gaps.append(
-                f"public sources: {report.unresolved} not found, "
+                f"public sources: {report.unresolved} not found, {report.refused} refused, "
                 f"{error_answers} answered with an error"
             )
         elif not report.completed:
@@ -180,6 +196,8 @@ class ToolRunService:
     def claim(self) -> ClaimedJob | None:
         """Give the oldest job that policy still allows to one runner."""
 
+        with self._uow_factory() as unit:
+            unit.tool_jobs.record_poll(self._clock())
         self.close_overdue()
         while True:
             now = self._clock()
@@ -262,16 +280,18 @@ class ToolRunService:
                 and not row.paused
                 and row.assessment.state not in TERMINAL_ASSESSMENT_STATES
             )
+            unanswered = _unanswered(unit, record, result, grant.grant_id)
             outcome = judge(
                 record.job,
                 result,
                 grant_id=grant.grant_id,
                 active=active,
                 error_answers=unit.audit.gateway_errors(record.assessment_id, grant.grant_id),
+                unanswered=unanswered,
             )
             save = None
             if outcome.status in _TRUSTED:
-                save = partial(self._save_assets, unit, record, result, outcome)
+                save = partial(self._save_assets, unit, record, result, outcome, unanswered)
             finish_tool_run(
                 unit,
                 record,
@@ -286,7 +306,11 @@ class ToolRunService:
 
     @staticmethod
     def _save_assets(
-        unit: UnitOfWork, record: ToolJobRecord, result: ToolJobResult, outcome: RunOutcome
+        unit: UnitOfWork,
+        record: ToolJobRecord,
+        result: ToolJobResult,
+        outcome: RunOutcome,
+        unanswered: Sequence[str] | None,
     ) -> dict[str, int]:
         rules = unit.assessments.get_rules(record.assessment_id)
         if rules is None:  # pragma: no cover - rules are created with the assessment
@@ -298,7 +322,9 @@ class ToolRunService:
             inputs=record.job.inputs,
             records=result.records,
             probes=result.wildcard_probes,
-            complete=outcome.status is ToolRunStatus.SUCCEEDED,
+            complete=outcome.status is ToolRunStatus.SUCCEEDED
+            or (outcome.status is ToolRunStatus.PARTIAL and unanswered is not None),
+            unanswered=unanswered or (),
             authorized_at=record.claimed_at or record.created_at,
             observed_at=result.finished_at,
         )
@@ -310,6 +336,41 @@ class ToolRunService:
             "observations": len(plan.observations),
             "relationships": len(plan.relationships),
         }
+
+
+def _unanswered(
+    unit: UnitOfWork, record: ToolJobRecord, result: ToolJobResult, grant_id: str
+) -> list[str] | None:
+    """The origins that httpx asked in vain, if they explain every gap of the run.
+
+    Then all other answers count as usual. Otherwise nobody knows what is missing,
+    and silence proves nothing for any origin.
+    """
+
+    job, report = record.job, result.gateway_report
+    if (
+        TOOL_CAPABILITIES.get(job.tool_id) is not ToolCapability.WEB
+        or report is None
+        or report.complete
+        or report.denied
+        or report.unrecorded
+        or result.records_rejected
+        or result.outcome is not RunnerOutcome.EXITED
+        or result.exit_code != 0
+    ):
+        return None
+    questions = unit.audit.gateway_gaps(record.assessment_id, grant_id)
+    if len(questions) != report.failed + report.truncated:
+        return None
+    asked = {canonical_asset_key(AssetKind.WEB_ORIGIN, value) for value in job.inputs}
+    silent: set[str] = set()
+    for question in questions:
+        web = question["web"]
+        host = f"[{web['host']}]" if ":" in web["host"] else web["host"]
+        silent.add(
+            canonical_asset_key(AssetKind.WEB_ORIGIN, f"{web['scheme']}://{host}:{web['port']}")
+        )
+    return sorted(silent) if silent <= asked else None
 
 
 def _check_line_count(result: ToolJobResult, output: bytes) -> None:
