@@ -12,6 +12,7 @@ from policy_engine.gateway import (
     tool_grant_violations,
     web_violations,
 )
+from policy_engine.validators import origin_violations
 from pydantic import ValidationError
 
 from contracts.assessment import (
@@ -214,3 +215,18 @@ def test_contracts_reject_ambiguous_or_silent_messages() -> None:
         _web(path="/page?token=secret")
     with pytest.raises(ValidationError):
         GatewayResult(decision_id="dec_1", outcome=GatewayOutcome.TRUNCATED, duration_ms=1)
+
+
+def test_the_web_scan_leaves_excluded_hosts_alone_too() -> None:
+    """A wildcard origin covers them, and a page may link to them."""
+
+    rules = _rules()
+    assert not origin_violations(rules, "https://shop.apps.example.test:443")
+    for host in ("pay.apps.example.test", "x.PAY.apps.example.test"):
+        assert origin_violations(rules, f"https://{host}:443"), host
+
+
+def test_a_target_cannot_be_excluded_at_the_same_time() -> None:
+    target = EngagementTarget(origins=["https://pay.apps.example.test:443"], allowed_paths=["/"])
+    with pytest.raises(ValidationError, match="excluded host"):
+        _rules(target=target)

@@ -8,11 +8,13 @@ from typing import Literal, Self
 from pydantic import Field, JsonValue, field_validator, model_validator
 
 from contracts.action import ActionIntent
+from contracts.asm import Asset, ToolRun
 from contracts.assessment import (
     ACTIVE_CHECK_CATEGORIES,
     DEFAULT_ALLOWED_CATEGORIES,
     Assessment,
     AuthProfile,
+    DiscoveryScope,
     EngagementConstraints,
     EngagementRules,
     EngagementTarget,
@@ -23,12 +25,17 @@ from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
 from contracts.enums import (
+    AssetKind,
+    AssetState,
     ErrorCode,
     LoginType,
+    MappingStatus,
     ReportFormat,
     RiskLevel,
     ScanProfile,
+    ScopeStatus,
     SessionTokenSource,
+    TaskStatus,
 )
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
@@ -208,6 +215,8 @@ class CreateAssessmentRequest(ContractModel):
     auth_profiles: list[AuthProfileDraft] = Field(default_factory=list)
     scan_profile: ScanProfile = ScanProfile.PASSIVE
     allow_weaponized: bool = False
+    # Domains to map before the scan. None skips asset mapping.
+    discovery: DiscoveryScope | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("engagement_id")
@@ -261,6 +270,9 @@ class ScopeUpdateRequest(ContractModel):
     allow_wildcard_origins: bool = False
     allow_private_ranges: bool = False
     allowed_private_cidrs: list[str] = Field(default_factory=list)
+    # Left out, the recorded domains and exclusions stay as they are: a client that
+    # does not know this field must not drop an exclusion. Null removes them.
+    discovery: DiscoveryScope | None = None
 
     @model_validator(mode="after")
     def _check_wildcard_opt_in(self) -> Self:
@@ -370,6 +382,57 @@ class AssessmentListResponse(ContractModel):
 class TaskListResponse(ContractModel):
     items: list[Task] = Field(default_factory=list)
     total: int = Field(ge=0)
+
+
+class AssetListResponse(ContractModel):
+    """Assets of the assessment's engagement, which its other assessments share."""
+
+    items: list[Asset] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class AssetCount(ContractModel):
+    kind: AssetKind
+    state: AssetState
+    scope_status: ScopeStatus
+    count: int = Field(ge=1)
+
+
+class MappingRun(ContractModel):
+    """One requested tool run. ``run`` is None until it has an outcome."""
+
+    tool_run_id: str
+    status: Literal["QUEUED", "CLAIMED", "FINISHED"]
+    input_count: int = Field(ge=1)
+    requested_at: datetime
+    claimed_at: datetime | None = None
+    run: ToolRun | None = None
+
+
+class MappingStage(ContractModel):
+    tool_id: str
+    status: TaskStatus
+    objective: str | None = None
+    limitation: str | None = None
+    runs: list[MappingRun] = Field(default_factory=list)
+
+
+class MappingSnapshot(ContractModel):
+    """Progress and result of asset mapping for one assessment."""
+
+    assessment_id: str
+    status: MappingStatus
+    stages: list[MappingStage] = Field(default_factory=list)
+    assets: list[AssetCount] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_complete(self) -> Self:
+        if self.status is MappingStatus.COMPLETE and (
+            not self.stages
+            or any(stage.status is not TaskStatus.SUCCEEDED for stage in self.stages)
+        ):
+            raise ValueError("mapping is complete only when every stage succeeded")
+        return self
 
 
 class EvidenceListResponse(ContractModel):

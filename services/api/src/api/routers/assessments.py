@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from api.auth import require_api_token
 from api.deps import get_assessment_service
@@ -12,6 +12,7 @@ from api.services.assessment_service import AssessmentService
 from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
+    AssetListResponse,
     AuthProfileDraft,
     CancelAssessmentRequest,
     CreateAssessmentRequest,
@@ -20,11 +21,13 @@ from contracts.api_models import (
     HypothesisListResponse,
     InventorySnapshot,
     LifecycleRequest,
+    MappingSnapshot,
     ProbeActionRequest,
     ProbeResponse,
     ScopeUpdateRequest,
     TaskListResponse,
 )
+from contracts.enums import AssetKind, ScopeStatus
 
 router = APIRouter(
     prefix="/assessments",
@@ -105,6 +108,25 @@ def list_tasks(assessment_id: str, service: Service) -> TaskListResponse:
 @router.get("/{assessment_id}/inventory", response_model=InventorySnapshot)
 def get_inventory(assessment_id: str, service: Service) -> InventorySnapshot:
     return service.inventory(assessment_id)
+
+
+@router.get("/{assessment_id}/mapping", response_model=MappingSnapshot)
+def get_mapping(assessment_id: str, service: Service) -> MappingSnapshot:
+    return service.mapping(assessment_id)
+
+
+@router.get("/{assessment_id}/assets", response_model=AssetListResponse)
+def list_assets(
+    assessment_id: str,
+    service: Service,
+    kind: AssetKind | None = None,
+    scope_status: ScopeStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AssetListResponse:
+    return service.list_assets(
+        assessment_id, kind=kind, scope_status=scope_status, limit=limit, offset=offset
+    )
 
 
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)

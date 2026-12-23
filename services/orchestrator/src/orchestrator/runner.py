@@ -70,6 +70,7 @@ from orchestrator.discovery import (
     discover_passive_targets,
     observed_targets,
 )
+from orchestrator.mapping import advance_mapping, mapping_gaps
 from orchestrator.scan_profiles import (
     ProbeCandidate,
     control_action_id,
@@ -79,7 +80,6 @@ from orchestrator.scan_profiles import (
 )
 from orchestrator.state_machine import (
     InvalidAssessmentTransition,
-    next_phase1_state,
     require_transition,
 )
 from orchestrator.worker_client import WorkerClient, WorkerUnavailable
@@ -226,12 +226,12 @@ class Phase1Runner:
         state = row.assessment.state
         if row.paused:
             return False
-        if next_phase1_state(state) is None:
-            return False
         if state is AssessmentState.PREFLIGHT:
             return self._preflight(row)
         if state is AssessmentState.AUTHORIZED:
-            return self._prepare_execution(row)
+            return self._begin(row)
+        if state is AssessmentState.DISCOVERY:
+            return self._map(row)
         if state is AssessmentState.EXECUTION:
             return self._execute(row)
         return False
@@ -553,8 +553,46 @@ class Phase1Runner:
             self._event(unit, assessment_id, now, "PREFLIGHT_PASSED", {"passed": True})
         return True
 
+    def _begin(self, row: AssessmentRow) -> bool:
+        """Map the engagement's domains first, if it names any."""
+
+        assessment_id = row.assessment.assessment_id
+        with self._uow_factory() as unit:
+            rules = unit.assessments.get_rules(assessment_id)
+            if rules is not None and rules.discovery is not None:
+                self._transition(
+                    unit,
+                    assessment_id,
+                    expected=[AssessmentState.AUTHORIZED],
+                    new=AssessmentState.DISCOVERY,
+                    now=self._clock(),
+                )
+                return True
+        return self._prepare_execution(row)
+
+    def _map(self, row: AssessmentRow) -> bool:
+        """One step of asset mapping. False while a tool run is still going."""
+
+        assessment_id = row.assessment.assessment_id
+        with self._uow_factory() as unit:
+            current = unit.assessments.get_for_update(assessment_id)
+            rules = unit.assessments.get_rules(assessment_id)
+            if rules is None:
+                raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
+            if (
+                current is None
+                or current.paused
+                or current.assessment.state is not AssessmentState.DISCOVERY
+            ):
+                return False
+            if not advance_mapping(unit, current, rules, self._clock()):
+                return False
+        # Sessions are opened only now: mapping can take longer than they last.
+        return self._prepare_execution(row)
+
     def _prepare_execution(self, row: AssessmentRow) -> bool:
         assessment_id = row.assessment.assessment_id
+        state = row.assessment.state
         with self._uow_factory() as unit:
             rules = unit.assessments.get_rules(assessment_id)
         if rules is None:
@@ -564,7 +602,7 @@ class Phase1Runner:
         intents = build_intents(assessment_id, rules)
         with self._uow_factory() as unit:
             current = unit.assessments.get(assessment_id)
-            if current is None or current.assessment.state is not AssessmentState.AUTHORIZED:
+            if current is None or current.assessment.state is not state:
                 return False
             for intent in intents:
                 if unit.tasks.get_by_task_id(intent.task_id) is not None:
@@ -602,7 +640,7 @@ class Phase1Runner:
             self._transition(
                 unit,
                 assessment_id,
-                expected=[AssessmentState.AUTHORIZED],
+                expected=[state],
                 new=AssessmentState.EXECUTION,
                 now=now,
             )
@@ -1269,6 +1307,10 @@ class Phase1Runner:
         )
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
         reason: str | None = None
+        gaps = mapping_gaps(unit.tasks.list(assessment_id), assessment_id)
+        if failed is None and gaps is not None:
+            new_state = AssessmentState.COMPLETED_WITH_LIMITATIONS
+            reason = gaps if len(gaps) <= 500 else f"{gaps[:497]}..."
         if failed is not None:
             reason = (
                 failed.error_code.value

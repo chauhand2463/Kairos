@@ -12,14 +12,21 @@ PHASE1_FORWARD: dict[AssessmentState, frozenset[AssessmentState]] = {
     AssessmentState.AUTHORIZED: frozenset({AssessmentState.EXECUTION}),
     AssessmentState.EXECUTION: frozenset({AssessmentState.COMPLETED}),
 }
+# Asset mapping is optional, and a gap in it must show in the final state (ADR 019).
+_MAPPING: dict[AssessmentState, frozenset[AssessmentState]] = {
+    AssessmentState.AUTHORIZED: frozenset({AssessmentState.DISCOVERY}),
+    AssessmentState.DISCOVERY: frozenset({AssessmentState.EXECUTION}),
+    AssessmentState.EXECUTION: frozenset({AssessmentState.COMPLETED_WITH_LIMITATIONS}),
+}
 
 _FAILURE_STATES = frozenset({AssessmentState.BLOCKED, AssessmentState.FAILED})
 
 ALLOWED_TRANSITIONS: dict[AssessmentState, frozenset[AssessmentState]] = {
     state: frozenset(
         set(PHASE1_FORWARD.get(state, ()))
+        | set(_MAPPING.get(state, ()))
         | ({AssessmentState.CANCELLED} if state not in TERMINAL_ASSESSMENT_STATES else set())
-        | (_FAILURE_STATES if state in PHASE1_FORWARD else set())
+        | (_FAILURE_STATES if state in PHASE1_FORWARD or state in _MAPPING else set())
     )
     for state in AssessmentState
 }

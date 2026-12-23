@@ -21,7 +21,7 @@ from contracts.assessment import (
     EngagementTarget,
 )
 from contracts.enums import AssetKind, AssetState, RelationshipBasis, ScopeStatus
-from contracts.runner import DnsAnswer, FoundHost, ToolRecord, WebAnswer
+from contracts.runner import DnsAnswer, FoundHost, ToolRecord, WebAnswer, WildcardProbe
 from contracts.validation import normalize_hostname
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -40,7 +40,12 @@ RULES = EngagementRules(
 
 
 def _plan(
-    tool_id: str, records: list[ToolRecord], *, inputs: tuple[str, ...] = (), complete: bool = True
+    tool_id: str,
+    records: list[ToolRecord],
+    *,
+    inputs: tuple[str, ...] = (),
+    complete: bool = True,
+    probes: tuple[WildcardProbe, ...] = (),
 ) -> AssetPlan:
     return plan_assets(
         RULES,
@@ -48,6 +53,7 @@ def _plan(
         tool_id=tool_id,
         inputs=inputs,
         records=records,
+        probes=probes,
         complete=complete,
         authorized_at=NOW,
         # After the authorization ended: what was found keeps its scope.
@@ -107,8 +113,25 @@ def test_an_excluded_host_is_remembered_but_out_of_scope() -> None:
     )
 
 
+PROBES = tuple(WildcardProbe(zone="example.test", host=f"k{n}.example.test") for n in range(2))
+
+
+def _probed(*answers: list[str], status: str = "NXDOMAIN") -> list[ToolRecord]:
+    """The answers to ``PROBES``, on lines of their own."""
+
+    return [
+        ToolRecord(
+            line=100 + index,
+            dns=DnsAnswer(
+                host=probe.host, status="NOERROR" if addresses else status, addresses=addresses
+            ),
+        )
+        for index, (probe, addresses) in enumerate(zip(PROBES, answers, strict=False))
+    ]
+
+
 def test_dns_answers_become_states_and_links() -> None:
-    plan = _plan("dnsx", _fixture("dnsx"))
+    plan = _plan("dnsx", _fixture("dnsx") + _probed([], []), probes=PROBES)
     assert _host(plan, "app.example.test").state is AssetState.RESOLVED
     assert _host(plan, "missing.example.test").state is AssetState.UNRESOLVED
     assert _host(plan, "dangling.example.test").state is AssetState.UNRESOLVED
@@ -140,8 +163,44 @@ def test_a_missing_address_needs_proof(
     status: str, addresses: list[str], complete: bool, state: AssetState
 ) -> None:
     answer = DnsAnswer(host="app.example.test", status=status, addresses=addresses)
-    plan = _plan("dnsx", [ToolRecord(line=1, dns=answer)], complete=complete)
+    records = [ToolRecord(line=1, dns=answer), *_probed([], [])]
+    plan = _plan("dnsx", records, complete=complete, probes=PROBES)
     assert _host(plan, "app.example.test").state is state
+
+
+@pytest.mark.parametrize(
+    ("probed", "complete", "state"),
+    [
+        # Nobody else gets an answer, so this name was made on purpose.
+        (_probed([], []), False, AssetState.RESOLVED),
+        (_probed(["192.0.2.1"], ["192.0.2.1"]), True, AssetState.WILDCARD_AMBIGUOUS),
+        # A name of its own next to the wildcard.
+        (_probed(["192.0.2.9"], ["192.0.2.9"]), True, AssetState.RESOLVED),
+        # A pool that rotates may give any address to any name.
+        (_probed(["192.0.2.8"], ["192.0.2.9"]), True, AssetState.WILDCARD_AMBIGUOUS),
+        # One lost, or failed: the zone was not checked.
+        (_probed([]), True, AssetState.WILDCARD_AMBIGUOUS),
+        (_probed([], [], status="SERVFAIL"), False, AssetState.WILDCARD_AMBIGUOUS),
+        ([], True, AssetState.WILDCARD_AMBIGUOUS),
+    ],
+)
+def test_a_wildcard_never_passes_for_a_host(
+    probed: list[ToolRecord], complete: bool, state: AssetState
+) -> None:
+    answer = DnsAnswer(host="app.example.test", status="NOERROR", addresses=["192.0.2.1"])
+    records = [ToolRecord(line=1, dns=answer), *probed]
+    plan = _plan("dnsx", records, complete=complete, probes=PROBES)
+    assert _host(plan, "app.example.test").state is state
+    names = {asset.canonical_key for asset in plan.assets.values()}
+    assert not names & {probe.host for probe in PROBES}
+
+
+def test_a_root_domain_is_not_compared_with_a_wildcard() -> None:
+    """Its parent is not ours to ask."""
+
+    answer = DnsAnswer(host="example.test", status="NOERROR", addresses=["192.0.2.1"])
+    plan = _plan("dnsx", [ToolRecord(line=1, dns=answer)])
+    assert _host(plan, "example.test").state is AssetState.RESOLVED
 
 
 def test_web_answers_become_origins_and_technologies() -> None:

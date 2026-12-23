@@ -25,6 +25,8 @@ class Task(ContractModel):
     max_runtime_seconds: int = Field(default=300, ge=1, le=3600)
     expected_evidence: list[EvidenceType] = Field(min_length=1)
     error_code: ErrorCode | None = None
+    # What this task leaves unknown, in words. A SUCCEEDED task leaves nothing.
+    limitation: str | None = Field(default=None, min_length=1, max_length=1000)
     created_at: datetime
     updated_at: datetime
 
@@ -57,4 +59,6 @@ class Task(ContractModel):
                 raise ValueError("FAILED and BLOCKED tasks require an error_code")
         elif self.error_code is not None:
             raise ValueError("error_code is only valid for FAILED or BLOCKED tasks")
+        if self.status is TaskStatus.SUCCEEDED and self.limitation is not None:
+            raise ValueError("a SUCCEEDED task must not carry a limitation")
         return self

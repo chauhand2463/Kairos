@@ -456,6 +456,7 @@ class Task(Base):
     max_runtime_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
     expected_evidence: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(64))
+    limitation: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

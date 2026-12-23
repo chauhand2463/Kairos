@@ -14,6 +14,7 @@ mod records;
 mod run;
 mod sandbox;
 mod tools;
+mod wildcard;
 
 use std::process::{ExitCode, Stdio};
 

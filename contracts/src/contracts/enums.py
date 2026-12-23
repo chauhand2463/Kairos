@@ -389,6 +389,16 @@ class ToolRunStatus(StrEnum):
     BLOCKED = "BLOCKED"
 
 
+class MappingStatus(StrEnum):
+    """How far asset mapping got. Only COMPLETE says that nothing is missing."""
+
+    NOT_REQUESTED = "NOT_REQUESTED"
+    WAITING = "WAITING"
+    RUNNING = "RUNNING"
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
+
+
 class ToolCapability(StrEnum):
     """The one kind of network use a reconnaissance tool is allowed."""
 

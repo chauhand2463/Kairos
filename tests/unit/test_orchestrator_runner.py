@@ -9,6 +9,7 @@ import pytest
 from evidence.hashing import build_integrity, canonical_json_bytes
 from orchestrator.analysis import CHECK_REFLECTED_XSS, SecurityIssue, issues_to_findings
 from orchestrator.discovery import observed_targets
+from orchestrator.mapping import mapping_task_id
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
 from orchestrator.scan_profiles import (
     ProbeCandidate,
@@ -17,6 +18,7 @@ from orchestrator.scan_profiles import (
     plan_control_probes,
     probe_signal,
 )
+from orchestrator.temporal_workflow import TERMINAL_STATE_NAMES
 from orchestrator.worker_client import WorkerUnavailable
 
 from contracts.action import ActionIntent
@@ -24,6 +26,7 @@ from contracts.api_models import PreflightCheck, PreflightReport
 from contracts.assessment import EngagementRules
 from contracts.auth import AuthenticationResult
 from contracts.enums import (
+    TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
     AuthenticationStatus,
     ConfidenceStatus,
@@ -1102,3 +1105,42 @@ def test_failed_model_call_is_still_recorded_with_its_outcome() -> None:
     run = next(iter(store.agent_runs.values()))
     assert run.model_profile == "glm"
     assert run.metadata["model_used"] is False
+
+
+@pytest.mark.parametrize("mapped", [True, False])
+def test_a_gap_in_the_mapping_shows_in_the_final_state(mapped: bool) -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    for intent in build_intents(ASSESSMENT_ID, rules):
+        store.executions[intent.action_id] = _execution(intent)
+    task = Task(
+        task_id=mapping_task_id(ASSESSMENT_ID, "dnsx"),
+        assessment_id=ASSESSMENT_ID,
+        status=TaskStatus.SUCCEEDED if mapped else TaskStatus.FAILED,
+        objective="look up names",
+        auth_profile_id="anonymous",
+        risk_level=RiskLevel.LOW,
+        expected_evidence=[EvidenceType.TOOL_OUTPUT],
+        error_code=None if mapped else ErrorCode.WORKER_FAILURE,
+        limitation=None if mapped else "x" * 900,
+        created_at=UNIT_TEST_NOW,
+        updated_at=UNIT_TEST_NOW,
+    )
+    store.tasks[task.task_id] = task
+
+    assert _runner(store, FakeWorkerClient(report=_report())).run_once() == 1
+    if mapped:
+        assert store.assessment.state is AssessmentState.COMPLETED
+        return
+    assert store.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+    reason = store.assessment.terminal_reason
+    assert reason is not None
+    assert reason.startswith("asset mapping is incomplete: dnsx: x")
+    assert len(reason) <= 500
+    assert AssessmentState.COMPLETED_WITH_LIMITATIONS.value in TERMINAL_STATE_NAMES
+
+
+def test_the_workflow_knows_every_final_state() -> None:
+    """An unknown one would keep its workflow running forever."""
+
+    assert {state.value for state in TERMINAL_ASSESSMENT_STATES} == TERMINAL_STATE_NAMES

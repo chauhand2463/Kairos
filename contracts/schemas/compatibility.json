@@ -95,9 +95,11 @@
       "sha256": "caf7bf6871e74c1423f987244e9e3099042d5050ef93ecd498602e8b8defa8b0"
     },
     "finding_replay": {
-      "notes": {},
+      "notes": {
+        "1.0": "Embedded Task gained the additive, nullable limitation (ADR 019)."
+      },
       "schema_version": "1.0",
-      "sha256": "3f7194d58aebbb836d512638686bd670e97157b415f9189fb1d7f7a6f563e5aa"
+      "sha256": "7729481d29f4be67bd4f5979fe18186feb32a53fb535f93c908bd98b7ca17524"
     },
     "gateway_question": {
       "notes": {
@@ -189,10 +191,10 @@
     },
     "report_bundle": {
       "notes": {
-        "1.0": "Embedded EngagementRules gained the additive, nullable discovery scope. Embedded engagement constraints gain max_total_duration_seconds (default 3600); prior bundles remain valid."
+        "1.0": "Embedded EngagementRules gained the additive, nullable discovery scope. Embedded engagement constraints gain max_total_duration_seconds (default 3600); prior bundles remain valid. Embedded Task gained the additive, nullable limitation (ADR 019)."
       },
       "schema_version": "1.0",
-      "sha256": "77f875ebb0ac235be3e5626535adae4b9c8dde1525b8e6c023a31e29c5b28e98"
+      "sha256": "8d1811f341254405389e7910f813d1283f7c403f6766bda0a2a4acee54a5eacb"
     },
     "report_limitation": {
       "notes": {},
@@ -215,23 +217,25 @@
       "sha256": "5bec96c0dc8adec4d35b70ee6a4d6e06730d13cad94a4cf03af63ad5583dedbb"
     },
     "task": {
-      "notes": {},
+      "notes": {
+        "1.0": "Additive, nullable limitation (ADR 019)."
+      },
       "schema_version": "1.0",
-      "sha256": "b4d497c22593eaa97a8d9af543d67beaf0a6252afbbb7bf5b5c4df4eedc59fc9"
+      "sha256": "458394148fc220fcaecd47fc5a8ed12a9837e1bfe32f852471ac7bb86141de2f"
     },
     "tool_job": {
       "notes": {
-        "1.0": "New contract: one approved tool run for the tool runner (ADR 017)."
+        "1.0": "New contract: one approved tool run for the tool runner (ADR 017). Additive, optional wildcard_zones (ADR 019)."
       },
       "schema_version": "1.0",
-      "sha256": "167b2c69d2c7ee03607514ff38a311240d9177a04ba792e901232d1c8d6941d5"
+      "sha256": "5e5a34edbfa2dc30170ae36879407039421e0603b279bdbc48672662f442a2be"
     },
     "tool_job_result": {
       "notes": {
-        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018)."
+        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018). Additive, optional wildcard_probes (ADR 019)."
       },
       "schema_version": "1.0",
-      "sha256": "6e8927220ca61d67ad411e50cd66b4a411429a39e0a4e7bafed15e987d2171b3"
+      "sha256": "711d6174ecd6c681f12f7393de525580499e64e4a763744a5f5adaa6cd48acff"
     },
     "tool_manifest": {
       "notes": {},

@@ -24,7 +24,8 @@ from sqlalchemy import Engine
 
 from aihacker_database import UnitOfWorkFactory
 from contracts.asm import ToolRun
-from contracts.enums import AssessmentState, ErrorCode, RunnerOutcome, ToolRunStatus
+from contracts.enums import AssessmentState, ErrorCode, GatewayOutcome, RunnerOutcome, ToolRunStatus
+from contracts.gateway import GatewayResult
 from contracts.runner import (
     DnsAnswer,
     FoundHost,
@@ -32,6 +33,7 @@ from contracts.runner import (
     ToolJob,
     ToolJobResult,
     ToolRecord,
+    WildcardProbe,
 )
 from tests.integration.test_tool_gateway import (
     GATEWAY_TOKEN,
@@ -72,6 +74,7 @@ def _result(
     claimed: ClaimedJob,
     output: bytes = OUTPUT,
     records: list[ToolRecord] | None = None,
+    probes: list[WildcardProbe] | None = None,
 ) -> ToolJobResult:
     grant_id = GatewayService(factory).session(claimed.token).grant_id
     build = TOOL_BUILDS[claimed.job.tool_id]
@@ -87,6 +90,7 @@ def _result(
         output_base64=base64.b64encode(output).decode(),
         output_sha256=hashlib.sha256(output).hexdigest(),
         records=[_dns(1)] if records is None else records,
+        wildcard_probes=probes or [],
         gateway_report=GatewayReport(
             grant_id=grant_id,
             complete=True,
@@ -140,16 +144,23 @@ def _assets(factory: UnitOfWorkFactory) -> dict[str, tuple[str, str]]:
 def test_a_run_saves_what_it_found(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
     _create(factory)
     found = FoundHost(host="app.example.test", sources=["crtsh"])
+    probes = [WildcardProbe(zone="example.test", host=f"k{n}.example.test") for n in (1, 2)]
+    unknown = [
+        ToolRecord(line=line, dns=DnsAnswer(host=probe.host, status="NXDOMAIN"))
+        for line, probe in enumerate(probes, 2)
+    ]
     for tool_id, target, records in (
         ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
-        ("dnsx", "app.example.test", [_dns(1)]),
+        ("dnsx", "app.example.test", [_dns(1), *unknown]),
         # Seen again by a weaker source: the resolved state stays.
         ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
     ):
         runs.submit("asmt_1", "task_1", tool_id, [target])
         claimed = runs.claim()
         assert claimed is not None
-        runs.finish(claimed.token, _result(factory, claimed, records=records))
+        asked = probes if tool_id == "dnsx" else []
+        output = OUTPUT * len(records)
+        runs.finish(claimed.token, _result(factory, claimed, output, records, asked))
     assert _assets(factory) == {
         "app.example.test": ("RESOLVED", "IN_SCOPE"),
         "example.test": ("CANDIDATE", "IN_SCOPE"),
@@ -164,6 +175,49 @@ def test_a_run_saves_what_it_found(factory: UnitOfWorkFactory, runs: ToolRunServ
             "SUBDOMAIN_OF": 3,
             "RESOLVES_TO": 1,
         }
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "reason"),
+    [
+        ({"completed": 1, "unresolved": 1}, None, "1 not found"),
+        ({"completed": 0}, None, "no public source answered"),
+        ({}, 502, "1 answered with an error"),
+        ({}, 200, None),
+    ],
+)
+def test_silent_public_sources_are_not_an_empty_result(
+    factory: UnitOfWorkFactory,
+    runs: ToolRunService,
+    changes: dict[str, int],
+    status: int | None,
+    reason: str | None,
+) -> None:
+    _create(factory)
+    tool_run_id = runs.submit("asmt_1", "task_1", "subfinder", ["example.test"])
+    claimed = runs.claim()
+    assert claimed is not None
+    if status is not None:
+        GatewayService(factory).record(
+            claimed.token,
+            GatewayResult(
+                decision_id="dec_1",
+                outcome=GatewayOutcome.COMPLETED,
+                http_status=status,
+                duration_ms=1,
+            ),
+        )
+    result = _result(factory, claimed, b"", [])
+    assert result.gateway_report is not None
+    report = result.gateway_report.model_copy(update=changes)
+    runs.finish(claimed.token, result.model_copy(update={"gateway_report": report}))
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    if reason is None:
+        assert run.status is ToolRunStatus.SUCCEEDED
+        return
+    assert run.status is ToolRunStatus.PARTIAL
+    assert reason in (run.limitation or "")
 
 
 def test_a_failed_tool_adds_no_assets(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:

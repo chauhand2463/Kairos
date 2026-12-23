@@ -49,6 +49,14 @@
     "tool_run_id": {
       "title": "Tool Run Id",
       "type": "string"
+    },
+    "wildcard_zones": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 1000,
+      "title": "Wildcard Zones",
+      "type": "array"
     }
   },
   "required": [

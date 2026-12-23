@@ -21,6 +21,7 @@ use crate::contract::{Job, JobResult, Outcome, version};
 use crate::gateway::Gateway;
 use crate::records;
 use crate::tools::{self, Build, Files};
+use crate::wildcard;
 
 const MAX_MESSAGES: usize = 4096;
 const MAX_DETAIL: usize = 500;
@@ -36,17 +37,28 @@ struct Finished {
 pub async fn job(config: &Config, gateway: &Gateway, job: &Job, grant: &str) -> JobResult {
     let started = OffsetDateTime::now_utc();
     let build = tools::build(&job.tool_id);
-    let finished = execute(config, gateway, job, grant)
-        .await
-        .unwrap_or_else(|detail| Finished {
-            outcome: Outcome::NotStarted,
-            exit_code: None,
-            output: Vec::new(),
-            detail: Some(detail),
-        });
+    let mut wildcard_probes = Vec::new();
+    // What the tool is asked: the job's inputs and the runner's own random names.
+    let mut asked = job.clone();
+    let ended = match wildcard::probes(job) {
+        Ok(probes) => {
+            asked
+                .inputs
+                .extend(probes.iter().map(|probe| probe.host.clone()));
+            wildcard_probes = probes;
+            execute(config, gateway, &asked, grant).await
+        }
+        Err(error) => Err(format!("no random names: {error}")),
+    };
+    let finished = ended.unwrap_or_else(|detail| Finished {
+        outcome: Outcome::NotStarted,
+        exit_code: None,
+        output: Vec::new(),
+        detail: Some(detail),
+    });
     // The tool is gone by now, so nothing can still use the session.
     let gateway_report = gateway.close(grant).await;
-    let parsed = records::parse(job, &finished.output);
+    let parsed = records::parse(&asked, &finished.output);
     let build = build.unwrap_or(Build {
         version: "0.0.0".to_owned(),
         image_digest: format!("sha256:{}", "0".repeat(64)),
@@ -69,6 +81,7 @@ pub async fn job(config: &Config, gateway: &Gateway, job: &Job, grant: &str) -> 
         output_base64: STANDARD.encode(&finished.output),
         records: parsed.records,
         records_rejected: parsed.rejected,
+        wildcard_probes,
         gateway_report,
         detail: finished.detail.map(|detail| plain(&detail, grant)),
     }

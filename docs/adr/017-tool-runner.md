@@ -78,7 +78,7 @@ host, and ADR 007 forbids it for workers.
 
 - Step 5 (done, ADR 018): parse each tool's output before the `ToolRun` is
   recorded.
-- Step 6 must treat a run without a `ToolRun` as unfinished, and must show runs
+- Step 6 (done, ADR 019) must treat a run without a `ToolRun` as unfinished, and must show runs
   that wait because no runner is up.
 - Before production: add both services to `docker-compose.prod.yml` with secret
   files, and build and publish the runner image in CI.

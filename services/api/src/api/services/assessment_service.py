@@ -7,10 +7,11 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from evidence.hashing import verify_integrity
+from orchestrator.mapping import STAGES, mapping_task_id, stop_mapping
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.redaction import redact_bytes
 from policy_engine.secrets import EncryptedLocalSecretStore
@@ -23,6 +24,8 @@ from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
     AssessmentSummary,
+    AssetCount,
+    AssetListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
     AuthProfileDraft,
@@ -34,6 +37,9 @@ from contracts.api_models import (
     HypothesisListResponse,
     InventorySnapshot,
     LifecycleRequest,
+    MappingRun,
+    MappingSnapshot,
+    MappingStage,
     OutboxMessage,
     PreflightReport,
     ProbeActionRequest,
@@ -54,16 +60,22 @@ from contracts.assessment import (
 from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
+    TERMINAL_TASK_STATUSES,
     ActionType,
     AssessmentState,
+    AssetKind,
     LoginType,
+    MappingStatus,
     ScanProfile,
+    ScopeStatus,
+    TaskStatus,
 )
 from contracts.interfaces import ObjectStore, WorkflowEngine
 
 logger = logging.getLogger(__name__)
 
 Clock = Callable[[], datetime]
+JobStatus = Literal["QUEUED", "CLAIMED", "FINISHED"]
 
 
 def _object_key(ref: str) -> str:
@@ -71,6 +83,28 @@ def _object_key(ref: str) -> str:
     if not ref.startswith(prefix):
         raise ValueError(f"not an object reference: {ref!r}")
     return ref[len(prefix) :]
+
+
+def _mapping_status(state: AssessmentState, stages: list[MappingStage]) -> MappingStatus:
+    if not stages:
+        return MappingStatus.NOT_REQUESTED
+    if all(stage.status is TaskStatus.SUCCEEDED for stage in stages):
+        return MappingStatus.COMPLETE
+    if state in TERMINAL_ASSESSMENT_STATES or all(
+        stage.status in TERMINAL_TASK_STATUSES for stage in stages
+    ):
+        return MappingStatus.INCOMPLETE
+    if all(stage.status is TaskStatus.PENDING for stage in stages):
+        return MappingStatus.WAITING
+    return MappingStatus.RUNNING
+
+
+def _discovery_payload(rules: EngagementRules) -> dict[str, Any] | None:
+    """Domains and exclusions are part of the authorization, so the audit keeps them."""
+
+    if rules.discovery is None:
+        return None
+    return rules.discovery.model_dump(mode="json", exclude={"schema_version"})
 
 
 class AssessmentService:
@@ -143,6 +177,73 @@ class AssessmentService:
         with self._uow_factory() as unit:
             self._require(unit, assessment_id)
             return build_inventory_snapshot(unit, assessment_id)
+
+    def list_assets(
+        self,
+        assessment_id: str,
+        *,
+        kind: AssetKind | None = None,
+        scope_status: ScopeStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> AssetListResponse:
+        with self._uow_factory() as unit:
+            engagement_id = self._require(unit, assessment_id).assessment.engagement_id
+            return AssetListResponse(
+                items=unit.assets.list(
+                    engagement_id,
+                    kind=kind,
+                    scope_status=scope_status,
+                    limit=limit,
+                    offset=offset,
+                ),
+                total=unit.assets.count(engagement_id, kind=kind, scope_status=scope_status),
+            )
+
+    def mapping(self, assessment_id: str) -> MappingSnapshot:
+        """What asset mapping did so far. Unfinished and failed runs are part of it."""
+
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            rules = self._rules(unit, assessment_id)
+            engagement_id = row.assessment.engagement_id
+            runs = {run.tool_run_id: run for run in unit.tool_runs.list(assessment_id)}
+            jobs = unit.tool_jobs.list(assessment_id)
+            stages = []
+            for tool_id in STAGES if rules.discovery is not None else ():
+                task = unit.tasks.get(mapping_task_id(assessment_id, tool_id))
+                if task is None:
+                    stages.append(MappingStage(tool_id=tool_id, status=TaskStatus.PENDING))
+                    continue
+                stages.append(
+                    MappingStage(
+                        tool_id=tool_id,
+                        status=task.status,
+                        objective=task.objective,
+                        limitation=task.limitation,
+                        runs=[
+                            MappingRun(
+                                tool_run_id=job.job.tool_run_id,
+                                status=cast("JobStatus", job.status),
+                                input_count=len(job.job.inputs),
+                                requested_at=job.created_at,
+                                claimed_at=job.claimed_at,
+                                run=runs.get(job.job.tool_run_id),
+                            )
+                            for job in jobs
+                            if job.task_id == task.task_id
+                        ],
+                    )
+                )
+            return MappingSnapshot(
+                assessment_id=assessment_id,
+                status=_mapping_status(row.assessment.state, stages),
+                stages=stages,
+                assets=[
+                    AssetCount(kind=kind, state=state, scope_status=scope, count=count)
+                    for kind, state, scope, count in unit.assets.summary(engagement_id)
+                ],
+            )
 
     def list_audit(
         self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0
@@ -225,6 +326,7 @@ class AssessmentService:
             allowed_private_cidrs=request.allowed_private_cidrs,
             scan_profile=request.scan_profile,
             allow_weaponized=request.allow_weaponized,
+            discovery=request.discovery,
             notes=request.notes,
         )
         assessment = Assessment(
@@ -251,6 +353,7 @@ class AssessmentService:
                     "engagement_id": engagement_id,
                     "origins": list(request.target_origins),
                     "expires_at": request.expires_at.isoformat(),
+                    "discovery": _discovery_payload(rules),
                 },
             )
             unit.outbox.append(
@@ -282,6 +385,11 @@ class AssessmentService:
                         "allow_wildcard_origins": request.allow_wildcard_origins,
                         "allow_private_ranges": request.allow_private_ranges,
                         "allowed_private_cidrs": list(request.allowed_private_cidrs),
+                        "discovery": (
+                            request.discovery
+                            if "discovery" in request.model_fields_set
+                            else rules.discovery
+                        ),
                     }
                 ).model_dump()
             )
@@ -297,6 +405,7 @@ class AssessmentService:
                     "origins": list(request.target.origins),
                     "allowed_paths": list(request.target.allowed_paths),
                     "excluded_paths": list(request.target.excluded_paths),
+                    "discovery": _discovery_payload(updated),
                 },
             )
             unit.outbox.append(
@@ -459,6 +568,7 @@ class AssessmentService:
                 paused=False,
                 finished_at=now,
             )
+            stop_mapping(unit, assessment_id, now)
             self._record(
                 unit,
                 assessment_id,
