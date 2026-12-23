@@ -106,6 +106,7 @@
     ],
     "GatewayOutcome": [
       "COMPLETED",
+      "REFUSED",
       "FAILED",
       "TRUNCATED"
     ],

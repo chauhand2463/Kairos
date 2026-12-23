@@ -41,6 +41,19 @@ within the engagement's limits, and never look finished when it is not.
    down. The control plane therefore also counts sources without an address and
    HTTP errors in the gateway's audit events, and marks the run `PARTIAL`.
 
+9. **Refused is an answer, silence is not.** When every address of a host refuses
+   the connection, the gateway reports `REFUSED` and the origin becomes `NO_HTTP`.
+   A silent address is tried once more. Any other failure leaves the origin
+   unknown and is named in the limitation. If the gateway's audit events explain
+   every gap of a run, the other origins count as usual; otherwise silence proves
+   nothing for any of them.
+10. **Shared domains cannot be mapped.** Requests are checked against a copy of the
+    Public Suffix List (`co.uk`, `github.io`). Recorded engagements stay readable
+    when the list grows, but policy refuses their tools.
+11. **A missing runner is shown before the start.** Every poll of a runner updates a
+    heartbeat, `GET /health` reports it, and the TUI warns. The heartbeat is a hint
+    only: a runner that polls but never gets a job must not extend the wait.
+
 ## Alternatives considered
 
 - **Mapping next to the scan instead of before it.** Rejected: both would compete
@@ -55,9 +68,12 @@ within the engagement's limits, and never look finished when it is not.
   is common behind a CDN, and it is stated as uncertainty, not as absence.
 - Mapping needs a running tool runner. In development this is Compose profile
   `asm`; without it mapping waits ten minutes and ends as incomplete.
-- A host that has an address but refuses web connections makes the httpx run
-  `PARTIAL`: the gateway cannot tell "no web server" from "blocked here". Many
-  real engagements will therefore end with limitations.
+- A host that never answers still makes the httpx run `PARTIAL`, so an engagement
+  behind a silent firewall ends with limitations. From outside, nobody can tell a
+  dead host from a blocked one. A firewall that refuses actively reads as `NO_HTTP`.
+- A host with an IPv6 address stays unknown when the gateway has no IPv6 route.
+- Owners of a domain on the Public Suffix List cannot map it as a whole. They can
+  name the domains below it. The copy of the list must be updated by hand.
 - A source that answers 200 with a quota message cannot be recognised.
 - Subfinder's sources are public services. When one fails, the run is `PARTIAL` and
   the assessment ends with limitations.
@@ -67,4 +83,4 @@ within the engagement's limits, and never look finished when it is not.
 - Step 7: Katana, starting from the live origins.
 - `STALE` and `RETIRED` still need a rule for repeated runs.
 - Before production: the gateway and runner are missing from
-  `docker-compose.prod.yml`, and root domains such as `co.uk` are not rejected.
+  `docker-compose.prod.yml`.

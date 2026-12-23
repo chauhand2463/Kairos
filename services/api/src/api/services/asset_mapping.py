@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Final
@@ -65,10 +65,12 @@ def plan_assets(
     records: Iterable[ToolRecord],
     probes: Iterable[WildcardProbe] = (),
     complete: bool,
+    unanswered: Collection[str] = (),
     authorized_at: datetime,
     observed_at: datetime,
 ) -> AssetPlan:
-    """Map one run. ``complete`` means that a missing answer really is "nothing".
+    """Map one run. ``complete`` means that a missing answer really is "nothing",
+    except for the ``unanswered`` origins, which may or may not have a web server.
 
     ``authorized_at`` is when the run was allowed. Scope is judged for that moment,
     so an authorization that ends during a run does not relabel what it found.
@@ -92,7 +94,7 @@ def plan_assets(
             answered.add(record.web.origin)
             mapper.web(record.line, record.web)
     if complete:
-        mapper.silent(inputs, answered)
+        mapper.silent(inputs, answered, frozenset(unanswered))
     return mapper.plan
 
 
@@ -257,7 +259,7 @@ class _Mapper:
             basis=RelationshipBasis.INFERRED,
         )
 
-    def silent(self, inputs: Iterable[str], answered: set[str]) -> None:
+    def silent(self, inputs: Iterable[str], answered: set[str], unknown: frozenset[str]) -> None:
         """A complete run asked about every input, so silence is an answer too."""
 
         for value in inputs:
@@ -266,13 +268,16 @@ class _Mapper:
                     canonical_asset_key(AssetKind.HOSTNAME, value), AssetState.UNRESOLVED
                 )
             elif self._tool_id == "httpx":
-                asset = self._origin(
-                    canonical_asset_key(AssetKind.WEB_ORIGIN, value), AssetState.NO_HTTP
-                )
+                origin = canonical_asset_key(AssetKind.WEB_ORIGIN, value)
+                state = AssetState.CANDIDATE if origin in unknown else AssetState.NO_HTTP
+                asset = self._origin(origin, state)
             else:
                 return
             if asset.canonical_key not in answered:
-                self._observe(0, asset, asset.canonical_key, MEASURED, {"answered": False})
+                known = asset.canonical_key not in unknown
+                self._observe(
+                    0, asset, asset.canonical_key, MEASURED, {"answered": False, "known": known}
+                )
 
     def _host(self, name: str, state: AssetState = AssetState.CANDIDATE) -> Asset:
         outside = dns_violations(

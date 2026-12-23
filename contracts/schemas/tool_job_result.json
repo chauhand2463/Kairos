@@ -117,6 +117,12 @@
           "title": "Grant Id",
           "type": "string"
         },
+        "refused": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Refused",
+          "type": "integer"
+        },
         "schema_version": {
           "default": "1.0",
           "description": "Contract schema version. Bump on any incompatible change.",

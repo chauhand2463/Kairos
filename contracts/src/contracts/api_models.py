@@ -56,6 +56,7 @@ from contracts.inventory import (
     InventorySnapshot as InventorySnapshot,
 )
 from contracts.policy import PolicyDecision
+from contracts.public_suffixes import refuse_shared_root_domains
 from contracts.reporting import ReportArtifact
 from contracts.task import Task
 from contracts.validation import (
@@ -219,6 +220,11 @@ class CreateAssessmentRequest(ContractModel):
     discovery: DiscoveryScope | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
+    @field_validator("discovery")
+    @classmethod
+    def _refuse_shared_domains(cls, value: DiscoveryScope | None) -> DiscoveryScope | None:
+        return refuse_shared_root_domains(value)
+
     @field_validator("engagement_id")
     @classmethod
     def _validate_eng_id(cls, value: str | None) -> str | None:
@@ -273,6 +279,11 @@ class ScopeUpdateRequest(ContractModel):
     # Left out, the recorded domains and exclusions stay as they are: a client that
     # does not know this field must not drop an exclusion. Null removes them.
     discovery: DiscoveryScope | None = None
+
+    @field_validator("discovery")
+    @classmethod
+    def _refuse_shared_domains(cls, value: DiscoveryScope | None) -> DiscoveryScope | None:
+        return refuse_shared_root_domains(value)
 
     @model_validator(mode="after")
     def _check_wildcard_opt_in(self) -> Self:
@@ -538,6 +549,8 @@ class SystemHealth(ContractModel):
     egress_proxy_ok: bool
     workflow_engine: str
     audit_chain_valid: bool
+    # Only asset mapping needs one. None: unknown, never "yes".
+    tool_runner_online: bool | None = None
     audit_event_count: int = Field(ge=0)
     active_assessments: int = Field(ge=0)
     version: str = "0.1.0"

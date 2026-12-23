@@ -1,9 +1,10 @@
 {
   "$defs": {
     "GatewayOutcome": {
-      "description": "How an allowed gateway request ended. Only COMPLETED is a full answer.",
+      "description": "How an allowed gateway request ended. Only COMPLETED is a full answer.\n\nREFUSED means that every address of the host actively refused the connection:\nthe question is answered, and no web server is there for us.",
       "enum": [
         "COMPLETED",
+        "REFUSED",
         "FAILED",
         "TRUNCATED"
       ],

@@ -16,6 +16,7 @@ from urllib.parse import unquote_to_bytes
 from contracts.assessment import EngagementRules
 from contracts.enums import ActionType, ErrorCode, ToolCapability
 from contracts.gateway import GatewayDnsQuery, GatewayWebRequest
+from contracts.public_suffixes import shared_root_domains
 from contracts.validation import normalize_hostname
 from policy_engine.validators import (
     Violation,
@@ -95,6 +96,11 @@ def tool_grant_violations(
     violations = list(engagement_violations(rules, now=now))
     if ActionType.TOOL_RUN not in rules.allowed_action_types:
         violations.append(_scope("action type TOOL_RUN is not allowed"))
+    # Refused on creation, but a recorded engagement may be older than the list.
+    violations.extend(
+        _scope(f"anyone can register names below root domain {root!r}")
+        for root in shared_root_domains(rules.discovery)
+    )
     capability = TOOL_CAPABILITIES.get(tool_id)
     if capability is None:
         violations.append(_unauthorized(f"tool {tool_id!r} is not approved for the gateway"))

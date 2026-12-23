@@ -110,7 +110,7 @@
     },
     "gateway_result": {
       "notes": {
-        "1.0": "New contract: how an allowed gateway request ended (ADR 016)."
+        "1.0": "New contract: how an allowed gateway request ended (ADR 016). Additive outcome REFUSED (ADR 019)."
       },
       "schema_version": "1.0",
       "sha256": "d91dffd5ec73bc10e01a9de7d6a6823407e8509bcaecc1b867a80f8404cbfef3"
@@ -232,7 +232,7 @@
     },
     "tool_job_result": {
       "notes": {
-        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018). Additive, optional wildcard_probes (ADR 019)."
+        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018). Additive, optional wildcard_probes and gateway_report.refused (ADR 019)."
       },
       "schema_version": "1.0",
       "sha256": "711d6174ecd6c681f12f7393de525580499e64e4a763744a5f5adaa6cd48acff"

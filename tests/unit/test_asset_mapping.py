@@ -234,7 +234,8 @@ def test_silence_counts_only_after_a_complete_run() -> None:
     assert _host(dns, "app.example.test").state is AssetState.UNRESOLVED
     web = _plan("httpx", [], inputs=(origin,))
     assert _asset(web, AssetKind.WEB_ORIGIN, origin).state is AssetState.NO_HTTP
-    assert next(iter(web.observations.values())).attributes == {"answered": False, "line": None}
+    said = next(iter(web.observations.values())).attributes
+    assert said == {"answered": False, "known": True, "line": None}
     # A root domain without known names still exists.
     assert not _plan("subfinder", [], inputs=("example.test",)).assets
     assert not _plan("dnsx", [], inputs=("app.example.test",), complete=False).assets

@@ -86,6 +86,7 @@ pub struct GatewayReport {
     pub completed: u64,
     pub denied: u64,
     pub unresolved: u64,
+    pub refused: u64,
     pub failed: u64,
     pub truncated: u64,
     pub unrecorded: u64,

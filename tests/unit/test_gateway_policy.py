@@ -230,3 +230,10 @@ def test_a_target_cannot_be_excluded_at_the_same_time() -> None:
     target = EngagementTarget(origins=["https://pay.apps.example.test:443"], allowed_paths=["/"])
     with pytest.raises(ValidationError, match="excluded host"):
         _rules(target=target)
+
+
+@pytest.mark.parametrize("tool_id", ["subfinder", "dnsx", "httpx"])
+def test_no_tool_runs_for_a_recorded_shared_domain(tool_id: str) -> None:
+    rules = _rules(discovery=DiscoveryScope(root_domains=["example.test", "co.uk"]))
+    reasons = [violation.message for violation in tool_grant_violations(rules, tool_id, now=NOW)]
+    assert reasons == ["anyone can register names below root domain 'co.uk'"]
