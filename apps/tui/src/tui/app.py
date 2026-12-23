@@ -328,6 +328,252 @@ def _gateway_activity(
     return None
 
 
+_MODERN_SPLASH_STEPS: tuple[str, ...] = (
+    "Loading operator shell",
+    "Binding typed contract boundary",
+    "Preparing scope & policy guardrails",
+    "Preparing API client session",
+    "Opening live assessment workspace",
+)
+_MODERN_EMBLEM_FRAMES: tuple[str, ...] = (
+    "\n".join(
+        [
+            "[#223042]┌──\u2571──┐[/]",
+            "[#223042]│ \u2571 · ╲ │[/]",
+            "[#223042]│ ╲   \u2571 │[/]",
+            "[#223042]└──╲──┘[/]",
+        ]
+    ),
+    "\n".join(
+        [
+            "[#5a6b7f]┌──[/][#2dd4bf]\u2571[/][#5a6b7f]──┐[/]",
+            "[#5a6b7f]│ [/][#2dd4bf]\u2571[/] [#223042]·[/] [#2dd4bf]╲[/][#5a6b7f] │[/]",
+            "[#5a6b7f]│ [/][#2dd4bf]╲[/]   [#2dd4bf]\u2571[/][#5a6b7f] │[/]",
+            "[#5a6b7f]└──[/][#2dd4bf]╲[/][#5a6b7f]──┘[/]",
+        ]
+    ),
+    "\n".join(
+        [
+            "[#38bdf8]┌──[/][#2dd4bf]\u2571[/][#38bdf8]──┐[/]",
+            "[#38bdf8]│ [/][#2dd4bf]\u2571[/][bold #38bdf8] ◆ [/][#2dd4bf]╲[/][#38bdf8] │[/]",
+            "[#38bdf8]│ [/][#2dd4bf]╲   \u2571[/][#38bdf8] │[/]",
+            "[#38bdf8]└──[/][#2dd4bf]╲[/][#38bdf8]──┘[/]",
+        ]
+    ),
+)
+
+
+class KairosModernSplash(KairosSplash):
+    """V4-styled startup splash screen for the live API-backed Kairos TUI."""
+
+    _STEP_INTERVAL = 0.22
+    _REVEAL_INTERVAL = 0.14
+    _READY_HOLD = 0.35
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._emblem_stage = 0
+        self._active_step = -1
+        self._completed_steps = 0
+        self._ready = False
+        self._boot_timers: list[Timer] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="splash-container"):
+            with Horizontal(id="modern-splash-ribbon"):
+                yield Static("KAIROS WORKSTATION", id="modern-splash-ribbon-left")
+                yield Static("API-BACKED  ·  POLICY-CONTROLLED", id="modern-splash-ribbon-right")
+            with Vertical(id="modern-splash-hero"):
+                yield Static(_MODERN_EMBLEM_FRAMES[0], id="modern-splash-emblem")
+                yield Static("[#8fa0b3]K  A  I  R  O  S[/]", id="modern-splash-wordmark")
+                yield Static(
+                    "[#38bdf8]SECURITY ENGINEERING WORKSTATION[/]",
+                    id="modern-splash-role",
+                )
+                yield Static(
+                    "[#8fa0b3]Evidence-driven, policy-controlled black-box assessment platform[/]",
+                    id="modern-splash-desc",
+                )
+            yield Static("─" * 64, id="modern-splash-rule")
+            yield Static("", id="modern-splash-steps")
+            yield Static("", id="splash-bar")
+            yield Static("", id="modern-splash-ready")
+            yield Static(
+                f"[{TEXT_MUTED}]Enter / Space / Esc / Click to skip[/]",
+                id="splash-hint",
+            )
+
+    def on_mount(self) -> None:
+        self._sync_splash_size(self.size.width, self.size.height)
+        self._render_steps()
+        self._render_progress()
+        self._render_ready(False)
+        self._schedule(self._REVEAL_INTERVAL, self._reveal_1)
+        self._schedule(self._REVEAL_INTERVAL * 2, self._reveal_2)
+        self._schedule(self._REVEAL_INTERVAL * 3, self._start_steps)
+
+    def on_resize(self, event: Resize) -> None:
+        self._sync_splash_size(event.size.width, event.size.height)
+
+    def _sync_splash_size(self, width: int, height: int) -> None:
+        self.set_class(width < 88, "-compact")
+        self.set_class(height < 34, "-short")
+        self.set_class(height < 26, "-tiny")
+
+    def _tick(self) -> None:
+        return
+
+    def _render_frame(self) -> None:
+        return
+
+    def on_unmount(self) -> None:
+        self._cancel_boot_timers()
+        super().on_unmount()
+
+    def _schedule(self, delay: float, callback: Callable[[], None]) -> None:
+        self._boot_timers.append(self.set_timer(delay, callback))
+
+    def _cancel_boot_timers(self) -> None:
+        for timer in self._boot_timers:
+            timer.stop()
+        self._boot_timers.clear()
+
+    def _reveal_1(self) -> None:
+        if self._dismissing or not self.is_mounted:
+            return
+        self._emblem_stage = 1
+        self.query_one("#modern-splash-emblem", Static).update(_MODERN_EMBLEM_FRAMES[1])
+
+    def _reveal_2(self) -> None:
+        if self._dismissing or not self.is_mounted:
+            return
+        self._emblem_stage = 2
+        self.query_one("#modern-splash-emblem", Static).update(_MODERN_EMBLEM_FRAMES[2])
+        self.query_one("#modern-splash-wordmark", Static).update(
+            "[bold #eef2f6]K  A  I  R  O  S[/]"
+        )
+
+    def _start_steps(self) -> None:
+        if self._dismissing or not self.is_mounted:
+            return
+        self._active_step = 0
+        self._render_steps()
+        self._render_progress()
+        self._schedule(self._STEP_INTERVAL, self._advance_step)
+
+    def _advance_step(self) -> None:
+        if self._dismissing or not self.is_mounted:
+            return
+        self._completed_steps += 1
+        if self._completed_steps < len(_MODERN_SPLASH_STEPS):
+            self._active_step = self._completed_steps
+            self._render_steps()
+            self._render_progress()
+            self._schedule(self._STEP_INTERVAL, self._advance_step)
+            return
+        self._active_step = -1
+        self._ready = True
+        self._render_steps()
+        self._render_progress()
+        self._render_ready(True)
+        self._schedule(self._READY_HOLD, self._begin_dismiss)
+
+    def _render_steps(self) -> None:
+        if self._dismissing:
+            return
+        lines: list[str] = []
+        for idx, label in enumerate(_MODERN_SPLASH_STEPS):
+            if idx < self._completed_steps:
+                marker, text, state = (
+                    f"[{COLOR_SUCCESS}]✓[/]",
+                    f"[{TEXT_PRIMARY}]{label:<36}[/]",
+                    f"[{COLOR_SUCCESS}]DONE[/]",
+                )
+            elif idx == self._active_step:
+                marker, text, state = (
+                    f"[{ACCENT_CYAN}]▸[/]",
+                    f"[bold {TEXT_PRIMARY}]{label:<36}[/]",
+                    f"[{ACCENT_CYAN}]INIT...[/]",
+                )
+            else:
+                marker, text, state = (
+                    f"[{TEXT_MUTED}]·[/]",
+                    f"[{TEXT_MUTED}]{label:<36}[/]",
+                    f"[{TEXT_MUTED}]PENDING[/]",
+                )
+            lines.append(f"  {marker}  {text}  {state}")
+        try:
+            self.query_one("#modern-splash-steps", Static).update("\n".join(lines))
+        except NoMatches:
+            return
+
+    def _render_progress(self) -> None:
+        if self._dismissing:
+            return
+        total = len(_MODERN_SPLASH_STEPS)
+        ratio = 1.0 if self._ready else self._completed_steps / total
+        seg_width = 9
+        parts: list[str] = []
+        for idx in range(total):
+            if self._ready or idx < self._completed_steps:
+                parts.append(f"[{COLOR_SUCCESS}]{'━' * seg_width}[/]")
+            elif idx == self._active_step:
+                half = seg_width // 2
+                parts.append(
+                    f"[{ACCENT_CYAN}]{'━' * half}[/][#223042]{'━' * (seg_width - half)}[/]"
+                )
+            else:
+                parts.append(f"[#223042]{'━' * seg_width}[/]")
+        pct = round(ratio * 100)
+        pct_color = COLOR_SUCCESS if self._ready else ACCENT_CYAN
+        try:
+            self.query_one("#splash-bar", Static).update(
+                "  ".join(parts) + f"   [bold {pct_color}]{pct:3d}%[/]"
+            )
+        except NoMatches:
+            return
+
+    def _render_ready(self, ready: bool) -> None:
+        if self._dismissing:
+            return
+        try:
+            band = self.query_one("#modern-splash-ready", Static)
+            hint = self.query_one("#splash-hint", Static)
+        except NoMatches:
+            return
+        if ready:
+            band.add_class("is-ready")
+            band.update(
+                f"[bold {COLOR_SUCCESS}]● READY[/]   "
+                f"[{TEXT_PRIMARY}]Opening live API-backed workspace[/]"
+            )
+            hint.update(f"[{COLOR_SUCCESS}]Launching KAIROS…[/]")
+        else:
+            band.remove_class("is-ready")
+            band.update(f"[{TEXT_MUTED}]○ INITIALIZING WORKSTATION…[/]")
+            hint.update(f"[{TEXT_MUTED}]Enter / Space / Esc / Click to skip[/]")
+
+    def _begin_dismiss(self) -> None:
+        if self._dismissing:
+            return
+        self._dismissing = True
+        self._cancel_boot_timers()
+        if not self.is_mounted:
+            return
+        frame = self.query_one("#splash-container", Vertical)
+        frame.styles.animate(
+            "opacity",
+            value=0.0,
+            duration=0.18,
+            easing="in_quad",
+            on_complete=lambda: self.dismiss(None),
+        )
+
+    def action_skip(self) -> None:
+        self._cancel_boot_timers()
+        super().action_skip()
+
+
 class KairosApp(App[None]):
     """A live client of the Application API; no target or repository access."""
 
@@ -809,14 +1055,18 @@ class KairosApp(App[None]):
         self._apply_responsive_classes(self.size.width, self.size.height)
         self._update_create_preview()
         if not self._skip_splash:
+            self.screen.add_class("-splash-active")
             self.run_worker(self._show_splash(), exclusive=True)
         else:
             self._refresh_all()
 
     async def _show_splash(self) -> None:
-        """Show animated splash screen, then load live data and start subtle pulse."""
+        """Show exclusive modern splash screen, then reveal workspace and load live data."""
 
-        await self.push_screen_wait(KairosSplash())
+        try:
+            await self.push_screen_wait(KairosModernSplash())
+        finally:
+            self.screen.remove_class("-splash-active")
         self._refresh_all()
         self._start_pulse()
         self._animate_tab_entrance("assessments")
@@ -1086,10 +1336,13 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#assessments-table")
     def _on_assessment_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
-        assessment_id = str(event.row_key.value)
-        self._render_assessment_inspector(self._find_summary(assessment_id))
+        try:
+            assessment_id = str(event.row_key.value)
+            self._render_assessment_inspector(self._find_summary(assessment_id))
+        except NoMatches:
+            return
 
     @on(Input.Changed, "#assessments-search")
     def _on_assessments_search_changed(self, event: Input.Changed) -> None:
@@ -1125,9 +1378,12 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#evidence-table")
     def _on_evidence_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
-        self._load_evidence_inspector(str(event.row_key.value))
+        try:
+            self._load_evidence_inspector(str(event.row_key.value))
+        except NoMatches:
+            return
 
     def _load_evidence_inspector(self, evidence_id: str) -> None:
         preview = self.query_one("#evidence-preview", Static)
@@ -1229,9 +1485,12 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#audit-table")
     def _on_audit_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
-        self._render_audit_inspector(self._audit_by_id.get(str(event.row_key.value)))
+        try:
+            self._render_audit_inspector(self._audit_by_id.get(str(event.row_key.value)))
+        except NoMatches:
+            return
 
     def _render_audit_inspector(self, audit_event: AuditEvent | None) -> None:
         head = self.query_one("#audit-inspector-head", Static)
@@ -1437,12 +1696,15 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#proxy-table")
     def _on_proxy_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
         exchange_id = str(event.row_key.value)
         exchange = next((e for e in self._proxy_items if e.exchange_id == exchange_id), None)
         if exchange is not None:
-            self._render_proxy_inspector(exchange)
+            try:
+                self._render_proxy_inspector(exchange)
+            except NoMatches:
+                return
 
     @on(DataTable.RowSelected, "#proxy-table")
     def _on_proxy_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -1549,19 +1811,25 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#reports-findings-table")
     def _on_finding_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
         finding_id = str(event.row_key.value)
         finding = next((f for f in self._findings_list if f.finding_id == finding_id), None)
-        self._render_finding_inspector(finding)
+        try:
+            self._render_finding_inspector(finding)
+        except NoMatches:
+            return
 
     @on(DataTable.RowHighlighted, "#reports-table")
     def _on_report_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
         report_id = str(event.row_key.value)
         artifact = next((r for r in self._reports_list if r.report_id == report_id), None)
-        self._render_report_inspector(artifact)
+        try:
+            self._render_report_inspector(artifact)
+        except NoMatches:
+            return
 
     @on(Checkbox.Changed, "#create-private")
     def _on_private_changed(self, event: Checkbox.Changed) -> None:
@@ -3219,9 +3487,12 @@ class KairosApp(App[None]):
 
     @on(DataTable.RowHighlighted, "#events-table")
     def _on_event_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        if event.row_key is None:
+        if not self.is_running or event.row_key is None:
             return
-        self._render_event_inspector(self._events_by_id.get(str(event.row_key.value)))
+        try:
+            self._render_event_inspector(self._events_by_id.get(str(event.row_key.value)))
+        except NoMatches:
+            return
 
     @on(DataTable.RowSelected, "#scope-table")
     def _on_scope_selected(self, event: DataTable.RowSelected) -> None:
