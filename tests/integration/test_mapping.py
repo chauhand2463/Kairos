@@ -320,7 +320,8 @@ def test_a_pause_delays_mapping_but_loses_nothing(lab: _Lab) -> None:
     lab.api.pause(lab.id, LifecycleRequest())
     lab.report(claimed, complete=False)
     lab.api.resume(lab.id, LifecycleRequest())
-    lab.now += timedelta(seconds=1)
+    # Ahead of the database code's own clock, as after a clock correction.
+    lab.now += timedelta(minutes=5)
     lab.step()
     stage = lab.snapshot.stages[0]
     assert [run.run.status if run.run else None for run in stage.runs] == [

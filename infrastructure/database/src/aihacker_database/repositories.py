@@ -621,7 +621,9 @@ class TaskRepository:
                 status=status.value,
                 error_code=error_code.value if error_code else None,
                 limitation=limitation,
-                updated_at=datetime.now(UTC),
+                # The creator's clock may be ahead of this one. A task that seems
+                # to end before it began could never be loaded again.
+                updated_at=func.greatest(models.Task.created_at, datetime.now(UTC)),
             )
             .returning(models.Task)
         )
