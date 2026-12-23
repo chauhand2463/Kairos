@@ -149,7 +149,17 @@ class KairosClient(Protocol):
 
     def verify_audit(self) -> AuditVerificationResult: ...
 
-    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList: ...
+    def list_proxy_traffic(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+    ) -> ProxyTrafficList: ...
 
     def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange: ...
 
@@ -392,11 +402,32 @@ class HttpKairosClient:
     def verify_audit(self) -> AuditVerificationResult:
         return self._validate(AuditVerificationResult, self._post("/audit/verify"))
 
-    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList:
-        """List captured proxy exchanges from the Application API (Burp Suite-style history)."""
+    def list_proxy_traffic(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+    ) -> ProxyTrafficList:
+        """List captured proxy exchanges from the Application API with server-side filters."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if assessment_id:
+            params["assessment_id"] = assessment_id
+        if method:
+            params["method"] = method.upper()
+        if status_code is not None:
+            params["status_code"] = status_code
+        if decision:
+            params["decision"] = decision.upper()
+        if search:
+            params["search"] = search
         return self._validate(
             ProxyTrafficList,
-            self._get("/proxy/traffic", params={"limit": limit, "offset": offset}),
+            self._get("/proxy/traffic", params=params),
         )
 
     def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange:
@@ -434,6 +465,7 @@ class FakeKairosClient:
         self._inventory: dict[str, InventorySnapshot] = {}
         self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
         self._findings: dict[str, list[Finding]] = {}
+        self._proxy_exchanges: list[ProxyExchange] = []
         self._next = 0
 
     @classmethod
@@ -976,10 +1008,40 @@ class FakeKairosClient:
             verified_events=len(self._audit_events),
         )
 
-    def list_proxy_traffic(self, *, limit: int = 100, offset: int = 0) -> ProxyTrafficList:
-        return ProxyTrafficList(items=[], total=0, limit=limit, offset=offset)
+    def list_proxy_traffic(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        assessment_id: str | None = None,
+        method: str | None = None,
+        status_code: int | None = None,
+        decision: str | None = None,
+        search: str | None = None,
+    ) -> ProxyTrafficList:
+        needle = search.strip().lower() if search else ""
+        items = [
+            ex
+            for ex in self._proxy_exchanges
+            if (not assessment_id or ex.assessment_id == assessment_id)
+            and (not method or ex.method.upper() == method.upper())
+            and (status_code is None or ex.status_code == status_code)
+            and (not decision or ex.decision.value.upper() == decision.upper())
+            and (
+                not needle
+                or needle in ex.url.lower()
+                or needle in ex.method.lower()
+                or needle in (ex.error_code or "").lower()
+                or needle in ex.assessment_id.lower()
+            )
+        ]
+        page = items[offset : offset + limit]
+        return ProxyTrafficList(items=page, total=len(items), limit=limit, offset=offset)
 
     def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange:
+        for exchange in self._proxy_exchanges:
+            if exchange.exchange_id == exchange_id:
+                return exchange
         raise KairosClientError(f"proxy exchange {exchange_id!r} does not exist in the fake client")
 
     async def stream_events(

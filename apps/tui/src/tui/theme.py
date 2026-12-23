@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import re
+from collections.abc import Mapping
+
 from rich.markup import escape
 from rich.text import Text
 from textual.theme import Theme
@@ -155,12 +160,22 @@ def render_progress_bar(ratio: float, width: int = 38, *, show_percent: bool = F
 
 
 def render_budget_bar(used: int, maximum: int, width: int = 8) -> Text:
-    """Compact inline budget bar for DataTable cells."""
+    """Compact inline budget bar for DataTable cells.
 
-    safe_max = max(1, maximum)
-    ratio = min(1.0, max(0.0, used / safe_max))
-    filled = round(ratio * width)
-    if used > 0 and filled == 0:
+    Safely handles zero, negative, or over-budget values without raising.
+    """
+
+    safe_used = max(0, int(used))
+    safe_max = max(0, int(maximum))
+    safe_width = max(1, int(width))
+    if safe_max <= 0:
+        text = Text(no_wrap=True)
+        text.append("─" * safe_width, style=BORDER_SUBTLE)
+        text.append(f" {safe_used}/—", style=TEXT_MUTED)
+        return text
+    ratio = min(1.0, max(0.0, safe_used / safe_max))
+    filled = round(ratio * safe_width)
+    if safe_used > 0 and filled == 0:
         filled = 1
     if ratio >= 0.9:
         color = COLOR_DANGER
@@ -170,8 +185,8 @@ def render_budget_bar(used: int, maximum: int, width: int = 8) -> Text:
         color = ACCENT_CYAN
     text = Text(no_wrap=True)
     text.append("█" * filled, style=color)
-    text.append("░" * (width - filled), style=BORDER_SUBTLE)
-    text.append(f" {used}/{maximum}", style=TEXT_SECONDARY)
+    text.append("░" * (safe_width - filled), style=BORDER_SUBTLE)
+    text.append(f" {safe_used}/{safe_max}", style=TEXT_SECONDARY)
     return text
 
 
@@ -310,6 +325,94 @@ def short_timestamp(iso_value: str) -> str:
     return f"{date_part} {time_core}"
 
 
+_SENSITIVE_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "x-auth-token",
+        "x-kairos-gateway-token",
+        "x-kairos-runner-token",
+        "x-kairos-tool-grant",
+    }
+)
+_SENSITIVE_JSON_KEYS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "set-cookie",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "session_token",
+        "x-api-key",
+        "x-auth-token",
+        "private_key",
+    }
+)
+
+
+def redact_sensitive_json(value: object) -> object:
+    """Recursively redact sensitive keys before displaying JSON payloads in the TUI."""
+
+    if isinstance(value, dict):
+        return {
+            key: (
+                "[REDACTED]"
+                if str(key).lower() in _SENSITIVE_JSON_KEYS
+                else redact_sensitive_json(val)
+            )
+            for key, val in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_sensitive_json(item) for item in value]
+    return value
+
+
+def redact_headers(headers: Mapping[str, object]) -> dict[str, str]:
+    """Return a copy of HTTP headers with sensitive credentials redacted."""
+
+    redacted: dict[str, str] = {}
+    for name, value in headers.items():
+        if name.strip().lower() in _SENSITIVE_HEADERS:
+            redacted[str(name)] = "[REDACTED]"
+        else:
+            redacted[str(name)] = str(value)
+    return redacted
+
+
+def decode_safe_body_preview(body_b64: str | None, *, max_chars: int = 2000) -> tuple[str, bool]:
+    """Decode a base64 HTTP body defensively, redacting JSON secrets and truncating.
+
+    Returns ``(preview_text, was_truncated)``.
+    """
+
+    if not body_b64:
+        return "", False
+    try:
+        raw_bytes = base64.b64decode(body_b64, validate=False)
+    except Exception:
+        return "(unable to decode base64 body)", False
+    text = raw_bytes.decode("utf-8", errors="replace")
+    stripped = text.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            parsed = json.loads(text)
+            text = json.dumps(redact_sensitive_json(parsed), indent=2, sort_keys=True, default=str)
+        except ValueError:
+            pass
+    if len(text) > max_chars:
+        return text[:max_chars], True
+    return text, False
+
+
 def format_http_preview(raw_preview: str) -> str:
     """Apply subtle, safe Rich syntax tinting to a redacted HTTP exchange preview."""
 
@@ -337,9 +440,221 @@ def format_http_preview(raw_preview: str) -> str:
             continue
         if not in_body and ":" in line:
             name, rest = line.split(":", 1)
-            output.append(f"[{ACCENT_INDIGO}]{escape(name)}[/][{TEXT_MUTED}]:[/]{escape(rest)}")
+            if name.strip().lower() in _SENSITIVE_HEADERS:
+                output.append(
+                    f"[{ACCENT_INDIGO}]{escape(name)}[/][{TEXT_MUTED}]:[/] "
+                    f"[bold {COLOR_WARNING}]\\[REDACTED][/]"
+                )
+            else:
+                output.append(f"[{ACCENT_INDIGO}]{escape(name)}[/][{TEXT_MUTED}]:[/]{escape(rest)}")
         elif in_body:
             output.append(f"[{TEXT_PRIMARY}]{escaped}[/]")
         else:
             output.append(escaped)
     return "\n".join(output)
+
+
+# ---------------------------------------------------------------------------
+# V4 design-system helpers (all dynamic inputs escaped via rich.markup.escape)
+# ---------------------------------------------------------------------------
+_STEPPER_STAGES: tuple[tuple[str, frozenset[str]], ...] = (
+    ("CREATED", frozenset({"CREATED"})),
+    ("PREFLIGHT", frozenset({"PREFLIGHT", "AUTHORIZED"})),
+    ("DISCOVERY", frozenset({"DISCOVERY", "AUTHENTICATION", "CONTEXT_BUILD", "PLANNING"})),
+    ("EXECUTION", frozenset({"EXECUTION", "VALIDATION", "CORRELATION", "REPORTING"})),
+    ("COMPLETED", frozenset({"COMPLETED"})),
+)
+
+
+def kv(label: str, value: object, width: int = 16) -> str:
+    """Format an aligned key-value metadata row with escaped Rich markup."""
+
+    safe_label = markup(f"{label:<{width}}")
+    safe_value = markup("—" if value is None or value == "" else value)
+    return f"[{TEXT_MUTED}]{safe_label}[/] [{TEXT_PRIMARY}]{safe_value}[/]"
+
+
+def sev_badge(severity: str) -> str:
+    """Format a semantic severity label with escaped Rich markup."""
+
+    upper = severity.upper()
+    colors = {
+        "CRITICAL": COLOR_DANGER,
+        "HIGH": "#fb923c",
+        "MEDIUM": COLOR_WARNING,
+        "LOW": ACCENT_BLUE,
+        "INFO": TEXT_SECONDARY,
+    }
+    color = colors.get(upper, TEXT_SECONDARY)
+    return f"[bold {color}]{markup(upper or 'UNKNOWN')}[/]"
+
+
+def status_badge(value: str, *, paused: bool = False) -> str:
+    """Format a semantic state/decision/verification label with escaped markup."""
+
+    upper = value.upper()
+    if paused:
+        return f"[bold {COLOR_WARNING}]◆ {markup(upper)} (PAUSED)[/]"
+    if upper in {
+        "VERIFIED",
+        "VALID",
+        "COMPLETED",
+        "COMPLETE",
+        "GENERATED",
+        "ALLOW",
+        "SUCCEEDED",
+        "ESTABLISHED",
+        "OK",
+        "HEALTHY",
+        "AUTHENTICATED",
+        "PASSED",
+    }:
+        return f"[bold {COLOR_SUCCESS}]● {markup(upper)}[/]"
+    if upper in {
+        "PREFLIGHT",
+        "AUTHORIZED",
+        "DISCOVERY",
+        "AUTHENTICATION",
+        "CONTEXT_BUILD",
+        "PLANNING",
+        "EXECUTION",
+        "VALIDATION",
+        "CORRELATION",
+        "REPORTING",
+        "RUNNING",
+        "ACTIVE",
+        "IN_PROGRESS",
+        "INVESTIGATING",
+        "PROBABLE",
+    }:
+        return f"[bold {ACCENT_TEAL}]◉ {markup(upper)}[/]"
+    if upper in {"CREATED", "PENDING", "QUEUED"}:
+        return f"[bold {ACCENT_CYAN}]○ {markup(upper)}[/]"
+    if upper in {
+        "PAUSED",
+        "INCOMPLETE",
+        "COMPLETED_WITH_LIMITATIONS",
+        "PARTIAL_FAILURE",
+        "PARTIAL",
+        "DETECTED",
+        "DEGRADED",
+        "TRUNCATED",
+    }:
+        return f"[bold {COLOR_WARNING}]◆ {markup(upper)}[/]"
+    if upper in {
+        "DENY",
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED",
+        "ERROR",
+        "REJECTED",
+        "UNAVAILABLE",
+        "INVALID",
+    }:
+        return f"[bold {COLOR_DANGER}]▲ {markup(upper)}[/]"
+    return f"[{TEXT_SECONDARY}]{markup(upper or '—')}[/]"
+
+
+def bar_meter(
+    count: int,
+    total: int,
+    width: int = 16,
+    color: str = ACCENT_CYAN,
+) -> str:
+    """Render a segmented Unicode meter with safe zero/negative clamping."""
+
+    safe_count = max(0, int(count))
+    safe_total = max(0, int(total))
+    safe_width = max(1, int(width))
+    if safe_total <= 0:
+        return f"[{BORDER_SUBTLE}]{'━' * safe_width}[/]"
+    ratio = min(max(safe_count / safe_total, 0.0), 1.0)
+    filled = round(ratio * safe_width)
+    if safe_count > 0 and filled == 0:
+        filled = 1
+    empty = safe_width - filled
+    return f"[{color}]{'━' * filled}[/][{BORDER_SUBTLE}]{'━' * empty}[/]"
+
+
+def lifecycle_stepper(state: str, *, paused: bool = False) -> str:
+    """Render a lifecycle stepper grounded in AssessmentState values.
+
+    Never fabricates completion for blocked, failed, cancelled, partial, or
+    limitation-bearing states.
+    """
+
+    upper = state.upper()
+    if upper in {"BLOCKED", "FAILED", "CANCELLED"}:
+        return (
+            f"[{COLOR_SUCCESS}]● CREATED[/] [{BORDER_SUBTLE}]───[/] "
+            f"[bold {COLOR_DANGER}]▲ {markup(upper)}[/] [{BORDER_SUBTLE}]───[/] "
+            f"[{TEXT_MUTED}]○ COMPLETED (halted — never reported clean)[/]"
+        )
+    if upper in {"COMPLETED_WITH_LIMITATIONS", "PARTIAL_FAILURE"}:
+        return (
+            f"[{COLOR_SUCCESS}]● CREATED[/] [{BORDER_SUBTLE}]───[/] "
+            f"[{COLOR_SUCCESS}]● PREFLIGHT[/] [{BORDER_SUBTLE}]───[/] "
+            f"[{COLOR_SUCCESS}]● DISCOVERY[/] [{BORDER_SUBTLE}]───[/] "
+            f"[{COLOR_SUCCESS}]● EXECUTION[/] [{BORDER_SUBTLE}]───[/] "
+            f"[bold {COLOR_WARNING}]◆ {markup(upper)}[/]"
+        )
+
+    active_idx = -1
+    for idx, (_label, states) in enumerate(_STEPPER_STAGES):
+        if upper in states:
+            active_idx = idx
+            break
+
+    if active_idx == -1:
+        return f"[bold {COLOR_WARNING}]◆ {markup(upper or 'UNKNOWN')}[/]"
+
+    parts: list[str] = []
+    for idx, (label, _states) in enumerate(_STEPPER_STAGES):
+        is_completed = idx < active_idx or (label == "COMPLETED" and upper == "COMPLETED")
+        if is_completed:
+            parts.append(f"[{COLOR_SUCCESS}]● {label}[/]")
+        elif idx == active_idx:
+            suffix = f" ({markup(upper)})" if upper != label else ""
+            if paused:
+                parts.append(f"[bold {COLOR_WARNING}]◆ {label}{suffix} PAUSED[/]")
+            else:
+                parts.append(f"[bold {ACCENT_CYAN}]◉ {label}{suffix}[/]")
+        else:
+            parts.append(f"[{TEXT_MUTED}]○ {label}[/]")
+    return f" [{BORDER_SUBTLE}]───[/] ".join(parts)
+
+
+def block_markup(title: str, body: object) -> str:
+    """Render a labeled technical content section with escaped Rich markup."""
+
+    return f"[bold {ACCENT_CYAN}]{markup(title)}[/]\n[{TEXT_SECONDARY}]{markup(body)}[/]"
+
+
+def format_json_preview(payload: object) -> str:
+    """Apply safe Rich syntax highlighting to structured JSON data."""
+
+    raw = json.dumps(redact_sensitive_json(payload), indent=2, sort_keys=True, default=str)
+    out: list[str] = []
+    for line in raw.splitlines():
+        if '": ' in line:
+            left, right = line.split('": ', 1)
+            safe_key = escape(left)
+            safe_val = escape(right)
+            if re.match(r'^".*",?$', right):
+                out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [{COLOR_SUCCESS}]{safe_val}[/]')
+            elif right.rstrip(",") in {"true", "false", "null"}:
+                out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [{COLOR_WARNING}]{safe_val}[/]')
+            else:
+                out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [#fb923c]{safe_val}[/]')
+        else:
+            out.append(f"[{TEXT_SECONDARY}]{escape(line)}[/]")
+    return "\n".join(out)
+
+
+def workspace_header_markup(title: str, subtitle: str, meta: str = "") -> str:
+    """Render a compact workspace header with safely escaped markup."""
+
+    head = f"[bold {TEXT_PRIMARY}]{markup(title)}[/]   [{TEXT_SECONDARY}]{markup(subtitle)}[/]"
+    if meta:
+        head += f"   [bold {ACCENT_TEAL}]· {markup(meta)}[/]"
+    return head

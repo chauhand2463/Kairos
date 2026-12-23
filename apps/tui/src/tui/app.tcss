@@ -221,7 +221,7 @@ Screen.-wide .detail-pair > .section-card {
     width: 1fr;
 }
 
-Screen.-wide .detail-pair > .section-card:first-child {
+Screen.-wide .detail-pair > .section-card:first-of-type {
     margin-right: 1;
 }
 
@@ -437,7 +437,7 @@ Screen.-compact #create-grid {
     margin-bottom: 0;
 }
 
-.form-col:first-child {
+.form-col:first-of-type {
     margin-right: 1;
 }
 
@@ -447,7 +447,7 @@ Screen.-compact .form-col {
     padding: 0 1 1 1;
 }
 
-Screen.-compact .form-col:first-child {
+Screen.-compact .form-col:first-of-type {
     margin-right: 0;
 }
 
@@ -748,4 +748,367 @@ Toast.-error {
     background: #1c1218;
     border: round #5f2331;
     border-left: heavy #fb7185;
+}
+
+/* ------------------------------------------- assessments workspace (V4) */
+#assessments-toolbar {
+    height: 3;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+#assessments-search {
+    width: 1fr;
+    margin-bottom: 0;
+    margin-right: 1;
+}
+
+#assessments-filter-clear {
+    width: 8;
+    min-width: 7;
+    margin-right: 1;
+}
+
+.filter-chip {
+    min-width: 6;
+    width: auto;
+    height: 3;
+    margin-right: 1;
+    padding: 0 1;
+    background: #0f1520;
+    color: #94a3b8;
+    border: solid #253046;
+}
+
+.filter-chip:hover {
+    background: #161e2e;
+    color: #eef2f6;
+}
+
+.filter-chip.-active {
+    background: #162436;
+    color: #38bdf8;
+    border: solid #38bdf8;
+    text-style: bold;
+}
+
+#assessments-inspector {
+    background: #0f1520;
+    border: round #1f2a3d;
+    border-left: heavy #2dd4bf;
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 1;
+    padding: 0 2 1 2;
+    width: 1fr;
+}
+
+#assessments-stepper {
+    background: #0a0e14;
+    border: solid #1f2a3d;
+    height: auto;
+    margin: 1 0;
+    padding: 0 1;
+    width: 1fr;
+}
+
+#assessments-budget {
+    height: auto;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+#assessments-meta-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact #assessments-meta-grid {
+    layout: vertical;
+}
+
+.asmt-meta-col {
+    width: 1fr;
+    height: auto;
+    padding-right: 2;
+}
+
+/* ------------------------------------ Phase 2: core workspace inspectors */
+.workspace-inspector {
+    background: #0f1520;
+    border: round #1f2a3d;
+    border-left: heavy #2dd4bf;
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 1;
+    padding: 0 2 1 2;
+    width: 1fr;
+}
+
+.workspace-inspector:focus-within {
+    border: round #38bdf8;
+    border-left: heavy #38bdf8;
+}
+
+#events-categories,
+#findings-toolbar {
+    height: 3;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+#findings-search {
+    width: 1fr;
+    margin-bottom: 0;
+    margin-right: 1;
+}
+
+.inspector-meta-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact .inspector-meta-grid {
+    layout: vertical;
+}
+
+.inspector-meta-col {
+    width: 1fr;
+    height: auto;
+    padding-right: 2;
+}
+
+#evidence-http-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact #evidence-http-grid {
+    layout: vertical;
+}
+
+.evidence-http-pane {
+    background: #0a0e14;
+    border: solid #1f2a3d;
+    height: auto;
+    margin-top: 1;
+    margin-right: 1;
+    padding: 0 1 1 1;
+    width: 1fr;
+}
+
+Screen.-compact .evidence-http-pane {
+    margin-right: 0;
+}
+
+/* ------------------------ Phase 3: dashboard, proxy dual-pane, settings */
+#dashboard-panel {
+    background: #0f1520;
+    border: round #1f2a3d;
+    border-left: heavy #38bdf8;
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 2 1 2;
+    width: 1fr;
+}
+
+#dashboard-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact #dashboard-grid {
+    layout: vertical;
+}
+
+.dash-col {
+    width: 1fr;
+    height: auto;
+    padding-right: 2;
+}
+
+#proxy-toolbar {
+    height: 3;
+    margin-bottom: 1;
+    width: 1fr;
+}
+
+#proxy-search {
+    width: 1fr;
+    margin-bottom: 0;
+    margin-right: 1;
+}
+
+#proxy-clear {
+    width: 8;
+    min-width: 7;
+    margin-right: 1;
+}
+
+#proxy-split {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+Screen.-compact #proxy-split {
+    layout: vertical;
+}
+
+#proxy-list-pane {
+    width: 55%;
+    height: auto;
+    margin-right: 1;
+}
+
+#proxy-inspector-pane {
+    width: 45%;
+    height: auto;
+    margin-top: 0;
+}
+
+Screen.-compact #proxy-list-pane,
+Screen.-compact #proxy-inspector-pane {
+    width: 1fr;
+    margin-right: 0;
+}
+
+Screen.-compact #proxy-inspector-pane {
+    margin-top: 1;
+}
+
+#runtime-settings-card {
+    background: #0f1520;
+    border: round #1f2a3d;
+    border-left: heavy #2dd4bf;
+    height: auto;
+    margin: 1 1 1 1;
+    padding: 0 2 1 2;
+    width: 1fr;
+}
+
+/* ------------------------------------------- modern V4 startup splash */
+Screen.-splash-active Header,
+Screen.-splash-active #tabs,
+Screen.-splash-active Footer {
+    visibility: hidden;
+}
+
+KairosModernSplash {
+    background: #06090f;
+    align: center middle;
+}
+
+KairosModernSplash #splash-container {
+    background: #0c121d;
+    border: round #223042;
+    border-top: heavy #38bdf8;
+    border-bottom: heavy #2dd4bf;
+    height: auto;
+    max-height: 100%;
+    width: 72;
+    max-width: 96%;
+    padding: 1 3;
+}
+
+KairosModernSplash.-short #splash-container {
+    padding: 0 2;
+}
+
+KairosModernSplash.-short #modern-splash-ribbon,
+KairosModernSplash.-short #modern-splash-hero,
+KairosModernSplash.-short #modern-splash-rule,
+KairosModernSplash.-short #modern-splash-steps {
+    margin-bottom: 0;
+}
+
+KairosModernSplash.-short #modern-splash-wordmark,
+KairosModernSplash.-short #modern-splash-ready {
+    margin-top: 0;
+}
+
+KairosModernSplash.-tiny #modern-splash-emblem,
+KairosModernSplash.-tiny #modern-splash-rule {
+    display: none;
+}
+
+KairosModernSplash.-tiny #modern-splash-ready {
+    border: none;
+    padding: 0 1;
+}
+
+#modern-splash-ribbon {
+    height: 1;
+    width: 1fr;
+    margin-bottom: 1;
+}
+
+#modern-splash-ribbon-left {
+    color: #38bdf8;
+    text-style: bold;
+    width: 1fr;
+}
+
+#modern-splash-ribbon-right {
+    color: #2dd4bf;
+    width: auto;
+    text-align: right;
+}
+
+#modern-splash-hero {
+    height: auto;
+    width: 1fr;
+    content-align: center middle;
+    text-align: center;
+    margin-bottom: 1;
+}
+
+#modern-splash-emblem,
+#modern-splash-wordmark,
+#modern-splash-role,
+#modern-splash-desc,
+#modern-splash-rule,
+#modern-splash-steps,
+#modern-splash-ready {
+    height: auto;
+    width: 1fr;
+}
+
+#modern-splash-emblem,
+#modern-splash-wordmark,
+#modern-splash-role,
+#modern-splash-desc,
+#modern-splash-rule {
+    text-align: center;
+}
+
+#modern-splash-wordmark {
+    margin-top: 1;
+}
+
+#modern-splash-rule {
+    color: #223042;
+    margin-bottom: 1;
+}
+
+#modern-splash-steps {
+    padding: 0 2;
+    margin-bottom: 1;
+}
+
+#modern-splash-ready {
+    text-align: center;
+    margin-top: 1;
+    padding: 0 1;
+    border: solid #223042;
+    background: #0a0e14;
+}
+
+#modern-splash-ready.is-ready {
+    border: solid #1f4e3d;
+    background: #0d1d18;
 }

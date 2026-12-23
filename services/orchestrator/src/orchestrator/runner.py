@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -95,6 +95,22 @@ class RunnerError(RuntimeError):
 
 
 PAUSED_SENTINEL = "PAUSED"
+DEFAULT_CLAIM_LEASE_GRACE_SECONDS = 30
+
+
+def _claim_is_active(task: Task, intent: ActionIntent, now: datetime) -> bool:
+    """Return True when ``task`` holds an unexpired in-flight claim lease."""
+
+    if task.status is not TaskStatus.RUNNING:
+        return False
+    lease_seconds = max(intent.timeout_seconds, 1) + DEFAULT_CLAIM_LEASE_GRACE_SECONDS
+    updated_at = (
+        task.updated_at
+        if task.updated_at.tzinfo is not None
+        else task.updated_at.replace(tzinfo=UTC)
+    )
+    current = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return (current - updated_at) < timedelta(seconds=lease_seconds)
 
 
 def deterministic_id(prefix: str, *parts: object) -> str:
@@ -256,6 +272,8 @@ class Phase1Runner:
             updated = unit.assessments.get(assessment_id)
         if updated is None:
             raise RunnerError(f"assessment {assessment_id!r} disappeared during processing")
+        if updated.paused and updated.assessment.state not in TERMINAL_ASSESSMENT_STATES:
+            return PAUSED_SENTINEL
         return updated.assessment.state.value
 
     def _read_object(self, ref: str) -> bytes:
@@ -480,9 +498,14 @@ class Phase1Runner:
                     f"worker returned an invalid authentication result: {exc}"
                 ) from exc
             with self._uow_factory() as unit:
-                current = unit.assessments.get(assessment_id)
+                current = unit.assessments.get_for_update(assessment_id)
                 if current is None or current.assessment.state is not AssessmentState.AUTHORIZED:
                     return
+                existing_sessions = {
+                    session.profile_id for session in unit.auth_sessions.list(assessment_id)
+                }
+                if profile.profile_id in existing_sessions:
+                    continue
                 session_id = deterministic_id("ses", assessment_id, profile.profile_id)
                 unit.auth_sessions.upsert(session_id, result)
                 for item in evidence:
@@ -518,10 +541,16 @@ class Phase1Runner:
             origin=intent.target.origin,
         )
         report = PreflightReport.model_validate(response["report"])
+        if report.assessment_id != assessment_id:
+            raise RunnerError("worker returned a preflight report for a different assessment")
         now = self._clock()
         with self._uow_factory() as unit:
-            current = unit.assessments.get(assessment_id)
-            if current is None or current.assessment.state is not AssessmentState.PREFLIGHT:
+            current = unit.assessments.get_for_update(assessment_id)
+            if (
+                current is None
+                or current.paused
+                or current.assessment.state is not AssessmentState.PREFLIGHT
+            ):
                 return False
             unit.assessments.set_preflight(assessment_id, report.model_dump(mode="json"))
             if not report.passed:
@@ -601,8 +630,8 @@ class Phase1Runner:
         self._authenticate_profiles(assessment_id, rules, now)
         intents = build_intents(assessment_id, rules)
         with self._uow_factory() as unit:
-            current = unit.assessments.get(assessment_id)
-            if current is None or current.assessment.state is not state:
+            current = unit.assessments.get_for_update(assessment_id)
+            if current is None or current.paused or current.assessment.state is not state:
                 return False
             for intent in intents:
                 if unit.tasks.get_by_task_id(intent.task_id) is not None:
@@ -651,14 +680,19 @@ class Phase1Runner:
         now = self._clock()
         completed = False
         pending: ActionIntent | None = None
+        claim_updated_at: datetime | None = None
         with self._uow_factory() as unit:
+            current = unit.assessments.get_for_update(assessment_id)
+            if (
+                current is None
+                or current.paused
+                or current.assessment.state is not AssessmentState.EXECUTION
+            ):
+                return False
             rules = unit.assessments.get_rules(assessment_id)
             if rules is None:
                 raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
             intents = self._build_intents(unit, assessment_id, rules, now)
-            current = unit.assessments.get(assessment_id)
-            if current is None or current.assessment.state is not AssessmentState.EXECUTION:
-                return False
             self._ensure_intent_tasks(unit, assessment_id, intents, now)
             stored = [unit.executions.get_by_action_id(intent.action_id) for intent in intents]
             for intent, execution in zip(intents, stored, strict=True):
@@ -684,8 +718,13 @@ class Phase1Runner:
                     for intent, execution in zip(intents, stored, strict=True)
                     if execution is None
                 )
-                if unit.tasks.get_by_task_id(pending.task_id) is None:
+                pending_task = unit.tasks.get_by_task_id(pending.task_id)
+                if pending_task is None:
                     raise RunnerError("execution state reached without a committed task")
+                if _claim_is_active(pending_task, pending, now):
+                    return False
+                claimed_task = unit.tasks.update_status(pending.task_id, TaskStatus.RUNNING)
+                claim_updated_at = claimed_task.updated_at
 
         if completed:
             self._run_model_pass(assessment_id)
@@ -693,27 +732,50 @@ class Phase1Runner:
         if pending is None:  # pragma: no cover - defensive, planning always leaves one
             raise RunnerError("no pending action after planning")
 
-        response = self._worker.execute(intent=pending.model_dump(mode="json"))
-        execution = ExecutionResult.model_validate(response["execution"])
-        evidence = (
-            None
-            if response.get("evidence") is None
-            else Evidence.model_validate(response["evidence"])
-        )
-        decision = PolicyDecision.model_validate(response["decision"])
-        if execution.action_id != pending.action_id:
-            raise RunnerError("worker returned an execution for a different action")
+        try:
+            response = self._worker.execute(intent=pending.model_dump(mode="json"))
+            execution = ExecutionResult.model_validate(response["execution"])
+            evidence = (
+                None
+                if response.get("evidence") is None
+                else Evidence.model_validate(response["evidence"])
+            )
+            decision = PolicyDecision.model_validate(response["decision"])
+            if execution.action_id != pending.action_id:
+                raise RunnerError("worker returned an execution for a different action")
+            if execution.assessment_id != pending.assessment_id:
+                raise RunnerError("worker returned an execution for a different assessment")
+            if execution.task_id != pending.task_id:
+                raise RunnerError("worker returned an execution for a different task")
+            if evidence is not None and (
+                evidence.assessment_id != pending.assessment_id
+                or evidence.task_id != pending.task_id
+            ):
+                raise RunnerError("worker returned evidence for a different assessment or task")
+            if decision.intent_id != pending.action_id or (
+                decision.assessment_id != pending.assessment_id
+            ):
+                raise RunnerError("worker returned a policy decision for a different action")
+        except Exception:
+            self._release_claim(
+                assessment_id,
+                pending.task_id,
+                pending.action_id,
+                expected_updated_at=claim_updated_at,
+            )
+            raise
 
         with self._uow_factory() as unit:
-            current = unit.assessments.get(assessment_id)
+            current = unit.assessments.get_for_update(assessment_id)
             if current is None or current.assessment.state is not AssessmentState.EXECUTION:
                 return False
-            if unit.tasks.get_by_task_id(pending.task_id) is None:
+            stored_task = unit.tasks.get_by_task_id(pending.task_id)
+            if stored_task is None:
                 raise RunnerError("committed task disappeared during execution")
             if unit.executions.get_by_action_id(pending.action_id) is not None:
                 return True
             unit.executions.create(execution)
-            if evidence is not None:
+            if evidence is not None and unit.evidence.get(evidence.evidence_id) is None:
                 unit.evidence.create(evidence)
                 response_bytes = self._record_inventory(unit, evidence, rules, now)
                 if response_bytes is not None:
@@ -722,12 +784,14 @@ class Phase1Runner:
                 unit,
                 assessment_id,
                 pending,
-                False,
+                stored_task.status in TERMINAL_TASK_STATUSES,
                 execution,
                 evidence,
                 decision,
                 now,
             )
+            if current.paused:
+                return True
             # A verified response can reveal new passive targets. Refresh the
             # plan in the same transaction so the assessment cannot complete
             # while a newly observed, in-scope target is still unexecuted.
@@ -742,6 +806,41 @@ class Phase1Runner:
         if completed:
             self._run_model_pass(assessment_id)
         return True
+
+    def _release_claim(
+        self,
+        assessment_id: str,
+        task_id: str,
+        action_id: str,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Release an in-flight RUNNING claim only if this runner still owns it."""
+
+        try:
+            with self._uow_factory() as unit:
+                current = unit.assessments.get_for_update(assessment_id)
+                if current is None or current.assessment.state is not AssessmentState.EXECUTION:
+                    return
+                if unit.executions.get_by_action_id(action_id) is not None:
+                    return
+                stored_task = unit.tasks.get_by_task_id(task_id)
+                if stored_task is None or stored_task.status is not TaskStatus.RUNNING:
+                    return
+                if (
+                    expected_updated_at is not None
+                    and stored_task.updated_at != expected_updated_at
+                ):
+                    # Another runner has already reclaimed this task with a newer lease.
+                    return
+                unit.tasks.update_status(task_id, TaskStatus.PENDING)
+        except Exception:
+            logger.warning(
+                "failed to release task claim %s for assessment %s; lease will expire",
+                task_id,
+                assessment_id,
+                exc_info=True,
+            )
 
     def _run_model_pass(self, assessment_id: str) -> None:
         """Run the optional model-backed hypothesis pass after completion.
@@ -1281,6 +1380,8 @@ class Phase1Runner:
             return 0
         result = self._hypothesis_loop.run_sync(context, provider or self._model_provider)
         with self._uow_factory() as unit:
+            if unit.assessments.get_for_update(assessment_id) is None:
+                return 0
             return self._persist_hypotheses(unit, assessment_id, context, result, now)
 
     def _complete(
@@ -1346,7 +1447,7 @@ class Phase1Runner:
     ) -> bool:
         now = self._clock()
         with self._uow_factory() as unit:
-            current = unit.assessments.get(assessment_id)
+            current = unit.assessments.get_for_update(assessment_id)
             if current is None or current.assessment.state is not state:
                 return False
             self._transition(
