@@ -4,13 +4,6 @@ An evidence-driven, policy-controlled **black-box** security assessment platform
 The platform observes targets only from the outside; it never reads a target's
 source code, architecture documents, or internals.
 
-> **Status:** Phase 0 complete. Phase 1 walking skeleton implemented: token-authenticated
-> Application API, local durable runner, isolated worker, scope-aware egress proxy,
-> hashed evidence, ordered outbox events, and an API-backed Textual TUI.
-> See [`STATUS.md`](STATUS.md) for the authoritative build status and named stubs.
-> Temporal is the target workflow architecture (ADR 002); the current runner is
-> `local-durable-runner`, not Temporal.
-
 ---
 
 ## Prerequisites
