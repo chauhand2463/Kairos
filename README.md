@@ -1,171 +1,196 @@
-# AI Hacker (Kairos)
+<div align="center">
 
-An evidence-driven, policy-controlled **black-box** security assessment platform.
-The platform observes targets only from the outside; it never reads a target's
-source code, architecture documents, or internals.
+# KAIROS
 
-> **Status:** Phase 0 complete. Phase 1 walking skeleton implemented: token-authenticated
-> Application API, local durable runner, isolated worker, scope-aware egress proxy,
-> hashed evidence, ordered outbox events, and an API-backed Textual TUI.
-> See [`STATUS.md`](STATUS.md) for the authoritative build status and named stubs.
-> Temporal is the target workflow architecture (ADR 002); the current runner is
-> `local-durable-runner`, not Temporal.
+**Evidence-driven, policy-controlled black-box security assessment platform**
+
+![Python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/packaging-uv-DE5FE9)
+![Docker](https://img.shields.io/badge/runtime-Docker-2496ED?logo=docker&logoColor=white)
+![Approach](https://img.shields.io/badge/testing-black--box-black)
+
+[Quick Start](#quick-start) · [Architecture](#architecture) · [Terminal UI](#terminal-ui) · [Development](#development) · [Safety](#safety-model) · [Troubleshooting](#troubleshooting)
+
+</div>
 
 ---
 
-## Prerequisites
+## Overview
 
-| Tool | Version | Why |
+Kairos observes targets **only from the outside**. It never reads a target's source code, architecture documents, or internals. Every request is checked against the rules of engagement before a connection is made, and every finding is tied to stored, hashed evidence.
+
+> [!IMPORTANT]
+> Only assess systems you are explicitly authorized to test.
+
+### Core principles
+
+| Principle | What it means |
+|---|---|
+| **Black-box only** | Nothing is inferred from target internals. |
+| **Policy first** | Each request is evaluated before any connection is opened. |
+| **Evidence driven** | Request/response bytes are stored, hashed, and re-verified. |
+| **Separation of duties** | Agents propose. Only isolated workers touch targets. |
+| **Honest results** | Failed, partial, or skipped work is never shown as clean. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    TUI[Textual TUI] --> API[Application API]
+    API --> RUN[Orchestrator / Durable Runner]
+    API --> DB[(PostgreSQL)]
+    RUN --> DB
+    RUN --> WRK[Isolated Worker]
+    WRK --> PROXY[Scope-aware Egress Proxy]
+    PROXY --> LAB[Lab Targets on lab-net]
+    WRK --> OBJ[(Shared Object Volume)]
+    RUN --> OBJ
+```
+
+## Quick Start
+
+### Prerequisites
+
+| Tool | Version | Purpose |
 |---|---|---|
-| Python | 3.12+ | all workspace packages require `>=3.12` |
-| [uv](https://docs.astral.sh/uv/) | current | workspace sync, lockfile, running tools |
-| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | current | Postgres/MinIO, platform services, and the isolated lab stack |
+| [Python](https://www.python.org/) | 3.12+ | Required by all workspace packages |
+| [uv](https://docs.astral.sh/uv/) | Current | Workspace sync, lockfile, running tools |
+| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Current | Postgres, MinIO, platform services, lab stack |
 
-> The TUI needs a **real interactive terminal**. Use `uv run kairos --check` for the
-> headless CI/smoke path.
+The TUI needs a **real interactive terminal**. For CI or headless environments, use `uv run kairos --check`.
 
----
+### Installation
 
-## 1. Download and install
+**1. Clone and sync**
 
 ```bash
-# 1. Clone the repo
 git clone <this-repository-url>
 cd ai-hacker
-
-# 2. Sync the uv workspace (installs every package + dev tools)
 uv sync --all-packages
+```
 
-# 3. Create a local, untracked API token. Never commit it.
-mkdir -p .kairos
-# Write any local-development token into .kairos/api-token (one line, no trailing newline required).
+**2. Create a local API token**
 
-# 4. Start the platform + lab stack
+```bash
+mkdir .kairos
+uv run python -c "import secrets, pathlib; pathlib.Path('.kairos/api-token').write_text(secrets.token_urlsafe(32))"
+```
+
+**3. Start the stack and apply migrations**
+
+```bash
 docker compose -f docker-compose.dev.yml up -d --wait
-
-# 5. Apply database migrations
 uv run alembic upgrade head
 ```
 
-The API and TUI both read `.kairos/api-token` by default. `KAIROS_API_TOKEN` or
-`KAIROS_API_TOKEN_FILE` overrides it. The `.kairos/` directory is ignored by git.
-
-### On Windows (PowerShell)
-
-PowerShell does not understand `&&` or `2>/dev/null`. Run each command on its own
-line, and use `mkdir .kairos` (or `New-Item -ItemType Directory -Force -Path .kairos`)
-instead of `mkdir -p .kairos`. Everything else in this README works as written.
-
----
-
-## 2. What the stack starts
-
-```bash
-docker compose -f docker-compose.dev.yml up -d --wait
-```
-
-Compose starts:
-
-| Service | Host URL | Notes |
-|---|---|---|
-| `api` | `http://127.0.0.1:8000` | Application API (loopback only) |
-| `egress-proxy` | `http://127.0.0.1:8118` | Scope-aware proxy control route (loopback only) |
-| `postgres` (pgvector) | `localhost:5432` | Platform database |
-| `minio` | `localhost:9000` / `9001` | Object store + console |
-| `temporal` | `127.0.0.1:7233` | Workflow engine (dev) |
-| `temporal-ui` | `http://127.0.0.1:8233` | Temporal web UI |
-| `worker` / `runner` | internal only | Isolated worker network |
-| `juice-shop` | `http://juice-shop:3000` | Lab target, `lab-net` only |
-| `crapi-web` | `http://crapi-web:80` | Lab target, `lab-net` only |
-| `mailhog` | `http://mailhog:8025` | Lab target, `lab-net` only |
-| `aegis-shop` | `http://aegis-shop:8000` | Lab target, `lab-net` only |
-| `aegis-shop-fixed` | `http://aegis-shop-fixed:8000` | Fixed twin, `lab-net` only |
-
-All lab containers stay on the internal `lab-net` network (`internal: true`): they
-publish **no host ports** and have **no internet route**. Host browser access to labs
-is intentionally unavailable — do not add lab host ports, that weakens the
-worker-isolation invariant. The egress proxy is the sole bridge into `lab-net`.
-
-Stop the stack with:
-
-```bash
-docker compose -f docker-compose.dev.yml down
-```
-
-Remove stateful volumes with `down -v`. After editing compose, use
-`up -d --force-recreate --wait`.
-
----
-
-## 3. Run the TUI
+**4. Launch**
 
 ```bash
 uv run kairos
 ```
 
-The shell talks only to the local Application API. It never imports a service,
-worker, agent, or database module, and never contacts a target directly.
+> [!NOTE]
+> The API and TUI read `.kairos/api-token` by default. Override it with `KAIROS_API_TOKEN` or `KAIROS_API_TOKEN_FILE`. The `.kairos/` directory is git-ignored. Never commit a token.
 
-| Key | Screen |
+> [!TIP]
+> **Windows (PowerShell):** run each command on its own line. PowerShell 5 does not support `&&`, and `2>/dev/null` should be written as `2>$null`.
+
+## Services
+
+| Service | Address | Notes |
+|---|---|---|
+| `api` | `http://127.0.0.1:8000` | Application API (loopback only) |
+| `egress-proxy` | `http://127.0.0.1:8118` | Scope-aware proxy control route (loopback only) |
+| `postgres` | `localhost:5432` | Platform database (pgvector) |
+| `minio` | `localhost:9000` / `9001` | Object store and console |
+| `temporal` | `127.0.0.1:7233` | Workflow engine (dev) |
+| `temporal-ui` | `http://127.0.0.1:8233` | Temporal web UI |
+| `worker`, `runner` | Internal only | Isolated worker network |
+
+### Lab targets
+
+| Target | Address (inside `lab-net`) |
 |---|---|
-| `1` | Assessments - live list, health, state and request budget |
-| `2` | Detail - scope, tasks, executions, inventory and discovered objects |
-| `3` | Events - durable outbox replay plus live WebSocket updates |
-| `4` | Evidence - stored artifacts and redacted previews |
-| `5` | Audit - hash-chain verification and full audit records |
-| `6` | Reports and replay - findings, artifacts and generated reports |
-| `7` | Proxy - captured egress proxy HTTP history |
-| `8` | Gateway - tool-gateway grant, egress, result and tool-run activity from the audit trail |
-| `9` | Create - assessment wizard with explicit private-range opt-in |
-| `0` / `?` | Help |
-| `r` | Refresh from the API |
-| `s` / `p` / `u` / `c` | Start / pause / resume / cancel selected assessment |
-| `k` | Run a passive policy check (no execution) |
+| `juice-shop` | `http://juice-shop:3000` |
+| `crapi-web` | `http://crapi-web:80` |
+| `mailhog` | `http://mailhog:8025` |
+| `aegis-shop` | `http://aegis-shop:8000` |
+| `aegis-shop-fixed` (fixed twin) | `http://aegis-shop-fixed:8000` |
 
-Headless check (fake client, no network):
+Lab containers run on an internal network (`internal: true`) with **no host ports** and **no internet route**. The egress proxy is the only bridge into `lab-net`.
+
+> [!WARNING]
+> Do not publish lab ports to the host. Doing so weakens worker isolation.
+
+### Managing the stack
 
 ```bash
-uv run kairos --check
+docker compose -f docker-compose.dev.yml down                        # stop
+docker compose -f docker-compose.dev.yml down -v                     # stop and delete volumes
+docker compose -f docker-compose.dev.yml up -d --force-recreate --wait   # apply compose edits
 ```
 
-If the API is not running or the token is missing, the shell renders `API UNAVAILABLE`
-with a safe error message instead of crashing. Failed or partial reads are never shown
-as a clean assessment list.
+## Terminal UI
 
----
+The TUI talks only to the local Application API. It never imports service, worker, agent, or database modules, and never contacts a target directly.
 
-## 4. End-to-end flow (walking skeleton)
+| Key | Screen or action |
+|:---:|---|
+| `1` | **Assessments:** live list, health, state, request budget |
+| `2` | **Detail:** scope, tasks, executions, asset mapping, inventory, discovered objects |
+| `3` | **Events:** durable outbox replay and live WebSocket updates |
+| `4` | **Evidence:** stored artifacts and redacted previews |
+| `5` | **Audit:** hash-chain verification and full records |
+| `6` | **Reports and replay:** findings, artifacts, generated reports |
+| `7` | **Proxy:** captured egress HTTP history |
+| `8` | **Gateway:** tool grants, egress, results, and tool runs |
+| `9` | **Create:** assessment wizard, private-range opt-in, domains to map |
+| `0` / `?` | Help |
+| `r` | Refresh |
+| `s` `p` `u` `c` | Start, pause, resume, or cancel the selected assessment |
+| `k` | Passive policy check (no execution) |
 
-1. Create an assessment in screen `6`. For lab targets, enable **Allow private lab
-   ranges** and provide the Docker `lab-net` CIDR (for example `172.16.0.0/12`).
-2. Start it in screen `1`. Expired or unapproved authorization moves the assessment to
-   `BLOCKED`; it is never silently started.
-3. The local durable runner performs preflight, commits a deterministic, capped set of
-   passive `GET` tasks derived from the authorized paths, and asks the isolated worker
-   to execute them through the egress proxy. Every request is policy-evaluated before
-   any connection.
-4. The worker stores canonical request/response bytes in the shared object volume and
-   returns a hashed `Evidence` record. The runner re-hashes those bytes, extracts
-   in-scope HTML/JSON/JS URL candidates, templates identifier-like path segments, and
-   re-checks every derived target against the engagement.
-5. The runner writes task, execution, evidence, route/object inventory, audit and
-   outbox state in committed transactions. The API exposes the inventory and the TUI
-   renders those records; nothing is inferred from target internals.
-6. The deterministic Validator re-hashes the stored bytes and checks scope. It can
-   raise a candidate to `PROBABLE`, but cannot produce `CONFIRMED` without an
-   independent differential control.
+If the API is down or the token is missing, the TUI shows `API UNAVAILABLE` with a safe error message.
 
----
+### Attack surface mapping (optional)
 
-## 5. Verify the project
+Domain mapping needs the tool gateway and runner, which are off by default:
+
+```bash
+docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait
+```
+
+> [!CAUTION]
+> Subfinder queries public internet sources about the domains you name. Only map domains you are authorized to assess. Discovered hosts are listed, not scanned, unless their origin is in scope.
+
+## How an Assessment Works
+
+1. **Create** an assessment on screen `9`. For lab targets, enable **Allow private lab ranges** and provide the `lab-net` CIDR (for example `172.16.0.0/12`).
+2. **Start** it with `s` on screen `1`. Expired or unapproved authorization moves it to `BLOCKED`.
+3. **Plan and execute:** the runner performs preflight, commits a capped, deterministic set of passive `GET` tasks from the authorized paths, and sends them to the isolated worker.
+4. **Collect evidence:** the worker stores canonical request/response bytes and returns a hashed `Evidence` record.
+5. **Expand inventory:** the runner re-hashes the bytes, extracts in-scope URLs from HTML, JSON, and JavaScript, templates identifier-like path segments, and re-checks each derived target against the engagement.
+6. **Record:** task, execution, evidence, inventory, audit, and outbox state are committed transactionally.
+7. **Validate:** the deterministic Validator can raise a candidate to `PROBABLE`. It cannot produce `CONFIRMED` without an independent differential control.
+
+## Safety Model
+
+- No assessment runs without a recorded, unexpired `EngagementRules` authorization.
+- Agents propose; they never execute or confirm.
+- Only `workers` open target sockets, and only through the scope-aware egress proxy.
+- `Confirmed` requires stored, hashed, reproducible evidence **and** an independent control.
+- Credentials are always `secret://...` references outside the SecretStore.
+- Credential values are never printed, logged, committed, or placed in API payloads.
+- `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
+
+## Development
+
+### Quality checks
 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy contracts/src services/policy_engine/src services/evidence/src \
-  services/verification/src services/reporting/src infrastructure/database/src \
-  services/api/src services/orchestrator/src services/model_gateway/src \
-  services/skill_registry/src workers/src apps/tui/src
+uv run mypy contracts/src services/policy_engine/src services/evidence/src services/verification/src services/reporting/src infrastructure/database/src services/api/src services/orchestrator/src services/model_gateway/src services/skill_registry/src workers/src apps/tui/src
 uv run lint-imports
 uv run python scripts/run_gitleaks.py
 uv run pytest -q tests/unit
@@ -174,71 +199,59 @@ uv run python scripts/export_schemas.py --check
 uv run python scripts/check_schema_compat.py
 ```
 
-Integration tests need a reachable PostgreSQL:
+### Integration tests
+
+These require a reachable PostgreSQL instance.
+
+**Linux / macOS**
 
 ```bash
-set AIHACKER_TEST_DATABASE_URL=postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker
+export AIHACKER_TEST_DATABASE_URL="postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker"
 uv run pytest -q tests/integration
 ```
 
-> On PowerShell use `$env:AIHACKER_TEST_DATABASE_URL="..."` before `uv run pytest`.
-> Exact pass counts and any environment limitations are recorded in `STATUS.md`. A
-> skipped test is not a pass, and a partial run is never shown as clean.
+**Windows (PowerShell)**
 
----
+```powershell
+$env:AIHACKER_TEST_DATABASE_URL="postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker"
+uv run pytest -q tests/integration
+```
 
-## 6. Repository layout
+Exact pass counts and environment limitations are recorded in [`STATUS.md`](STATUS.md). A skipped test is not a pass.
+
+## Repository Layout
 
 | Path | Contents |
 |---|---|
-| `contracts/` | frozen Pydantic v2 boundary models, enums, Protocols, shared API DTOs, exported JSON Schemas |
-| `services/api/` | local token-authenticated FastAPI application and lifecycle service |
-| `services/orchestrator/` | deterministic state machine and local durable runner (Temporal deferred) |
-| `services/policy_engine/` | pure rules-of-engagement validators and evaluator |
-| `services/evidence/` | canonical hashing, object store and audit helpers |
-| `workers/` | isolated worker control API and sole scope-aware lab egress proxy |
+| `contracts/` | Frozen Pydantic v2 models, enums, Protocols, shared DTOs, JSON Schemas |
+| `services/api/` | Token-authenticated FastAPI application and lifecycle service |
+| `services/orchestrator/` | Deterministic state machine and local durable runner (Temporal integration deferred) |
+| `services/policy_engine/` | Pure rules-of-engagement validators and evaluator |
+| `services/evidence/` | Canonical hashing, object store, audit helpers |
+| `workers/` | Isolated worker control API and scope-aware egress proxy |
 | `infrastructure/database/` | SQLAlchemy 2 models, Alembic migrations, append-only triggers, repositories |
-| `skills/` | skill manifest v1 valid packages and invalid fixtures |
-| `apps/tui/` | API-backed Textual assessment shell |
-| `labs/` | black-box benchmark targets and scoring-only ground truth |
-| `agents/`, `services/*` other than API/orchestrator | mostly Phase 1+ stubs; see `STATUS.md` |
-| `docs/adr/` | architecture decisions 001–012 |
-| `scripts/` | schema export/compat gate, gitleaks runner, golden-fixture writer |
-| `tests/` | unit, integration, benchmark, e2e and security suites |
+| `skills/` | Skill manifest v1 packages and invalid fixtures |
+| `apps/tui/` | API-backed Textual shell |
+| `labs/` | Black-box benchmark targets and scoring-only ground truth |
+| `agents/`, other `services/*` | Mostly Phase 1+ stubs (see `STATUS.md`) |
+| `docs/adr/` | Architecture decision records |
+| `scripts/` | Schema gates, gitleaks runner, golden-fixture writer |
+| `tests/` | Unit, integration, benchmark, e2e, and security suites |
 
----
-
-## 7. Safety rules
-
-- Never assess a target without a recorded, unexpired `EngagementRules`
-  authorization.
-- Agents propose; they never execute or confirm. Only `workers` opens target sockets,
-  and only through the scope-aware egress proxy.
-- `Confirmed` requires stored, hashed, reproducible evidence plus an independent
-  control; the current Validator can verify evidence but cannot produce `Confirmed`
-  by itself.
-- Credentials are always references (`secret://...`) outside the SecretStore.
-- `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
-- Credential values must never be printed, logged, committed, or put in API payloads.
-
----
-
-## 8. Troubleshooting
+## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `uv sync` fails | Ensure Python 3.12+ and a current `uv` are installed, then re-run `uv sync --all-packages`. |
-| API healthcheck times out | The first start runs DB init and token provisioning; give it a few minutes, then `docker compose -f docker-compose.dev.yml logs api`. |
-| TUI shows `API UNAVAILABLE` | Confirm the stack is up and `.kairos/api-token` exists; check `http://127.0.0.1:8000/health`. |
-| `mypy` reports errors | Run mypy against the exact source paths listed in §5 (not the whole repo). |
-| Labs can't be reached from the browser | Expected — lab ports are not published. Access them only through the egress proxy from an authorized assessment. |
-| Windows/PowerShell command errors | PowerShell doesn't support `&&` or `2>/dev/null`; run commands on separate lines and use `2>$null` for stderr suppression. |
+| `uv sync` fails | Check for Python 3.12+ and a current `uv`, then re-run `uv sync --all-packages`. |
+| API healthcheck times out | First start takes a few minutes. Check `docker compose -f docker-compose.dev.yml logs api`. |
+| TUI shows `API UNAVAILABLE` | Confirm the stack is up, `.kairos/api-token` exists, and `http://127.0.0.1:8000/health` responds. |
+| `mypy` reports errors | Run it against the source paths listed under [Quality checks](#quality-checks), not the whole repo. |
+| Labs unreachable from browser | Expected. Access them only through an authorized assessment. |
+| PowerShell command errors | Run commands on separate lines and use `2>$null` to suppress stderr. |
 
----
+## Documentation
 
-## More docs
-
-- Architecture decisions: `docs/adr/` (001–012)
-- Build status and stubs: `STATUS.md`
-- Public API: `docs/public-api.md`
-- Cloudflare/DNS/Tunnel runbook: `docs/deployment-cloudflare.md`
+- [Architecture decisions](docs/adr/)
+- [Build status and stubs](STATUS.md)
+- [Public API](docs/public-api.md)
+- [Cloudflare, DNS, and Tunnel runbook](docs/deployment-cloudflare.md)

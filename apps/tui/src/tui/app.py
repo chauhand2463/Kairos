@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import os
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
@@ -40,13 +41,23 @@ from contracts.api_models import (
     CreateAssessmentRequest,
     GenerateReportRequest,
     InventorySnapshot,
+    MappingStage,
     OutboxMessage,
     ProbeActionRequest,
     SystemHealth,
 )
+from contracts.asm import Asset
+from contracts.assessment import DiscoveryScope
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
-from contracts.enums import AssessmentState, Decision, ReportFormat
+from contracts.enums import (
+    AssessmentState,
+    AssetKind,
+    AssetState,
+    Decision,
+    MappingStatus,
+    ReportFormat,
+)
 from contracts.finding import Finding
 from contracts.proxy import ProxyExchange
 from contracts.reporting import FindingReplay, ReportArtifact
@@ -151,6 +162,13 @@ No lab target is contacted from this process.
 - Generate JSON / Markdown / HTML / PDF / SARIF artifacts for the selected
   assessment. Incomplete assessments always render with their limitations.
 
+## Asset mapping (screens 9 and 2)
+
+- Create: name the domains to map and hosts to leave alone. Mapping runs before
+  the scan and needs the tool runner (Compose profile `asm`).
+- Detail: progress, what is unknown, and the assets found. An incomplete mapping
+  ends the assessment as `COMPLETED_WITH_LIMITATIONS`.
+
 ## Tool Gateway (screen 8)
 
 - Audit-backed tool-gateway activity: grant decisions, DNS/web egress decisions,
@@ -179,6 +197,55 @@ def _contract_fields(model: ContractModel) -> list[tuple[str, object]]:
         else:
             fields.append((name, value))
     return fields
+
+
+# What a tester looks at first comes first.
+_ASSET_ORDER = (
+    AssetKind.WEB_ORIGIN,
+    AssetKind.HOSTNAME,
+    AssetKind.TECHNOLOGY,
+    AssetKind.IP_ADDRESS,
+)
+_ASSET_COLUMNS = ("Kind", "Asset", "State", "Scope", "Last seen")
+_MAPPING_COLUMNS = ("Tool", "Status", "Runs", "What")
+_ASSET_STATES = {
+    AssetState.CANDIDATE: "not confirmed",
+    AssetState.WILDCARD_AMBIGUOUS: "unsure: may be a wildcard answer",
+    AssetState.HTTP_LIVE: "answers HTTP",
+    AssetState.NO_HTTP: "no HTTP answer",
+}
+
+
+def _runner_warning(health: SystemHealth | None) -> str | None:
+    """Markup to show before mapping starts, unless a tool runner is known to be up."""
+
+    online = health.tool_runner_online if health is not None else None
+    if online:
+        return None
+    problem = (
+        "Cannot tell whether a tool runner is running."
+        if online is None
+        else "No tool runner is running."
+    )
+    return (
+        f"[bold {COLOR_WARNING}]◆ {problem}[/] [{TEXT_SECONDARY}]Without one, mapping waits "
+        "10 minutes and ends incomplete. Start it with:[/]\n"
+        "docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait"
+    )
+
+
+def _run_summary(stage: MappingStage) -> str:
+    """Runs by outcome. A run without one is waiting or running, never left out."""
+
+    if not stage.runs:
+        return "—"
+    counts = Counter(
+        item.run.status.value.lower()
+        if item.run is not None
+        else {"QUEUED": "waiting", "CLAIMED": "running"}.get(item.status, "unknown")
+        for item in stage.runs
+    )
+    return ", ".join(f"{count} {name}" for name, count in sorted(counts.items()))
 
 
 def _payload_str(payload: Mapping[str, Any], key: str) -> str:
@@ -432,6 +499,13 @@ class KairosApp(App[None]):
                             classes="status-table compact-table",
                             cursor_type="row",
                         )
+                with Vertical(classes="section-card"):
+                    yield Static("Asset mapping", id="mapping-title", classes="section-title")
+                    yield Static(id="mapping-status", classes="footnote-tight")
+                    yield DataTable(
+                        id="mapping-table", classes="status-table compact-table", cursor_type="row"
+                    )
+                    yield DataTable(id="assets-table", classes="status-table", cursor_type="row")
                 with Vertical(classes="section-card"):
                     yield Static("Discovered routes", id="routes-title", classes="section-title")
                     yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
@@ -704,6 +778,17 @@ class KairosApp(App[None]):
                             placeholder="172.16.0.0/12",
                             disabled=True,
                         )
+                with Vertical(classes="form-col"):
+                    yield Label("Domains to map (optional)", classes="field-label")
+                    yield Input(id="create-domains", placeholder="example.com, example.org")
+                    yield Label("Never touch these hosts", classes="field-label")
+                    yield Input(id="create-excluded", placeholder="pay.example.com")
+                    yield Static(
+                        f"[{TEXT_MUTED}]Looks for names below these domains before the scan. "
+                        f"Only the target origin above is visited; other hosts are listed, "
+                        f"not scanned.[/]",
+                        classes="form-hint",
+                    )
                 yield Static(id="create-preview", classes="preview-card")
                 with Horizontal(id="create-actions"):
                     yield Button("Create assessment", id="create-submit", variant="primary")
@@ -917,9 +1002,21 @@ class KairosApp(App[None]):
                 self._mutate(self._client.start, "started")
 
         self.push_screen(
-            ConfirmStartScreen(detail.assessment.name, detail.rules.target.origins),
+            ConfirmStartScreen(
+                detail.assessment.name,
+                detail.rules.target.origins,
+                warning=self._mapping_warning() if detail.rules.discovery is not None else None,
+            ),
             _after_confirm,
         )
+
+    def _mapping_warning(self) -> str | None:
+        """Ask again: a runner may have started or stopped since the last refresh."""
+
+        try:
+            return _runner_warning(self._client.health())
+        except KairosClientError:
+            return _runner_warning(None)
 
     def action_pause(self) -> None:
         self._mutate(self._client.pause, "paused")
@@ -1474,7 +1571,8 @@ class KairosApp(App[None]):
 
     @on(
         Input.Changed,
-        "#create-name, #create-origin, #create-path, #create-approver, #create-hours, #create-cidr",
+        "#create-name, #create-origin, #create-path, #create-approver, #create-hours, "
+        "#create-cidr, #create-domains, #create-excluded",
     )
     def _on_create_input_changed(self, _event: Input.Changed) -> None:
         self._update_create_preview()
@@ -1489,6 +1587,8 @@ class KairosApp(App[None]):
         self.query_one("#create-private", Checkbox).value = False
         self.query_one("#create-cidr", Input).value = "172.16.0.0/12"
         self.query_one("#create-cidr", Input).disabled = True
+        self.query_one("#create-domains", Input).value = ""
+        self.query_one("#create-excluded", Input).value = ""
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-submit")
@@ -1510,6 +1610,10 @@ class KairosApp(App[None]):
                     raise ValueError("an allowed private CIDR is required")
                 ipaddress.ip_network(cidr_raw, strict=False)
                 cidrs = [cidr_raw]
+            domains = self._create_list("#create-domains")
+            excluded = self._create_list("#create-excluded")
+            if excluded and not domains:
+                raise ValueError("hosts to leave alone need a domain to map")
             request = CreateAssessmentRequest(
                 name=name,
                 target_origins=[origin],
@@ -1518,6 +1622,9 @@ class KairosApp(App[None]):
                 expires_at=datetime.now(UTC) + timedelta(hours=hours),
                 allow_private_ranges=allow_private,
                 allowed_private_cidrs=cidrs,
+                discovery=DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
+                if domains
+                else None,
             )
             detail = self._client.create_assessment(request)
         except (ValueError, KairosClientError) as exc:
@@ -1527,6 +1634,11 @@ class KairosApp(App[None]):
         self._select_assessment(detail.assessment.assessment_id)
         self.action_show_tab("assessments")
         self.notify("Assessment created", severity="information")
+
+    def _create_list(self, selector: str) -> list[str]:
+        """Names from one field, separated by commas or spaces."""
+
+        return self.query_one(selector, Input).value.replace(",", " ").split()
 
     def _update_create_preview(self) -> None:
         if not self.is_running:
@@ -1545,13 +1657,25 @@ class KairosApp(App[None]):
             if allow_private
             else f"[{COLOR_SUCCESS}]public origins only[/]"
         )
+        domains = self._create_list("#create-domains")
+        excluded = self._create_list("#create-excluded")
+        mapping = f"[{TEXT_MUTED}]off[/]"
+        warning = None
+        if domains:
+            mapping = f"[{ACCENT_TEAL}]{markup(', '.join(domains))}[/]"
+            warning = _runner_warning(self._last_health)
+        if excluded:
+            mapping += f" [{COLOR_WARNING}]except {markup(', '.join(excluded))}[/]"
+        if warning:
+            mapping += f"\n{warning}"
         self.query_one("#create-preview", Static).update(
             f"[bold {ACCENT_CYAN}]AUTHORIZATION PREVIEW[/]\n"
             f"[{TEXT_SECONDARY}]Name:[/] [bold]{markup(name)}[/]   "
             f"[{TEXT_SECONDARY}]Approver:[/] {markup(approver)}   "
             f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h\n"
             f"[{TEXT_SECONDARY}]Scope:[/] [{ACCENT_TEAL}]{markup(origin)}{markup(path)}[/]   "
-            f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}"
+            f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
+            f"[{TEXT_SECONDARY}]Mapping:[/] {mapping}"
         )
 
     # ------------------------------------------------------------------ helpers
@@ -2182,6 +2306,8 @@ class KairosApp(App[None]):
             keys=[execution.execution_id for execution in detail.executions],
         )
 
+        self._load_mapping(assessment_id)
+
         # Inventory
         try:
             inventory = self._client.get_inventory(assessment_id)
@@ -2299,6 +2425,79 @@ class KairosApp(App[None]):
                 Text(short_timestamp(item.observed_at.isoformat()), style=TEXT_SECONDARY),
                 key=item.evidence_id,
             )
+
+    def _load_mapping(self, assessment_id: str) -> None:
+        """Asset mapping. A failed read is shown as unknown, never as empty."""
+
+        status = self.query_one("#mapping-status", Static)
+        title = self.query_one("#mapping-title", Static)
+        assets: list[Asset] = []
+        total = 0
+        try:
+            mapping = self._client.get_mapping(assessment_id)
+            if mapping.status is not MappingStatus.NOT_REQUESTED:
+                for kind in _ASSET_ORDER:
+                    page = self._client.list_assets(assessment_id, kind=kind)
+                    assets += page.items
+                    total += page.total
+        except KairosClientError as exc:
+            title.update(self._section_heading("Asset mapping", 0))
+            status.update(
+                f"[bold {COLOR_DANGER}]▲ Mapping is unknown, not empty:[/] {escape(str(exc))}"
+            )
+            self._fill_table("#mapping-table", _MAPPING_COLUMNS, [])
+            self._fill_table("#assets-table", _ASSET_COLUMNS, [])
+            return
+        title.update(self._section_heading("Asset mapping", total))
+        lines = [state_text(mapping.status.value).markup]
+        if mapping.status is MappingStatus.NOT_REQUESTED:
+            lines[0] = f"[{TEXT_MUTED}]No domain to map was given for this assessment.[/]"
+        elif mapping.status is MappingStatus.INCOMPLETE:
+            lines[0] += f" [{COLOR_WARNING}]Assets may be missing below.[/]"
+        elif mapping.status is not MappingStatus.COMPLETE:
+            warning = _runner_warning(self._last_health)
+            if warning:
+                lines.append(warning)
+        lines += [
+            f"[{COLOR_WARNING}]{escape(stage.tool_id)}: {escape(stage.limitation)}[/]"
+            for stage in mapping.stages
+            if stage.limitation
+        ]
+        if total > len(assets):
+            lines.append(f"[{COLOR_WARNING}]Showing {len(assets)} of {total} assets.[/]")
+        status.update("\n".join(lines))
+        self._fill_table(
+            "#mapping-table",
+            _MAPPING_COLUMNS,
+            [
+                (
+                    Text(stage.tool_id, style=ACCENT_CYAN),
+                    state_text(stage.status.value),
+                    Text(_run_summary(stage), style=TEXT_SECONDARY),
+                    Text(stage.objective or "—", style=TEXT_PRIMARY),
+                )
+                for stage in mapping.stages
+            ],
+            keys=[stage.tool_id for stage in mapping.stages],
+        )
+        self._fill_table(
+            "#assets-table",
+            _ASSET_COLUMNS,
+            [
+                (
+                    Text(asset.kind.value, style=ACCENT_INDIGO),
+                    Text(asset.canonical_key, style=ACCENT_CYAN),
+                    Text(
+                        _ASSET_STATES.get(asset.state, asset.state.value.lower()),
+                        style=TEXT_PRIMARY,
+                    ),
+                    Text(asset.scope_status.value.replace("_", " ").lower(), style=TEXT_SECONDARY),
+                    Text(short_timestamp(asset.last_seen_at.isoformat()), style=TEXT_MUTED),
+                )
+                for asset in assets
+            ],
+            keys=[asset.asset_id for asset in assets],
+        )
 
     def _fill_table(
         self,

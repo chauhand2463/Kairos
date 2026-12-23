@@ -1,36 +1,36 @@
-"""Queue, hand out and close tool runs (ADR 017), and save what they found (ADR 018).
+"""Hand out and close tool runs (ADR 017), and save what they found (ADR 018).
 
-A job ends in exactly one ``ToolRun``, whatever happens to its runner. Only this
-module decides whether a run was complete; the runner just reports what it saw.
+Only this module decides whether a run was complete; the runner just reports what it saw.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
-from policy_engine.evaluator import POLICY_VERSION
-from policy_engine.gateway import (
-    TOOL_BUILDS,
-    ToolBuild,
-    tool_grant_violations,
-    tool_input_violations,
+from orchestrator.tool_runs import (
+    RunOutcome,
+    close_next_overdue,
+    finish_tool_run,
+    queue_tool_run,
 )
+from policy_engine.gateway import TOOL_BUILDS, TOOL_CAPABILITIES, ToolBuild
 
 from aihacker_database import RecordNotFound, UnitOfWork, UnitOfWorkFactory
 from aihacker_database.asm_repositories import ToolJobRecord
-from api.services.asset_mapping import AssetPlan, plan_assets
+from api.services.asset_mapping import plan_assets
 from api.services.gateway_service import GatewayService, GrantRejected, token_digest
-from contracts.asm import ToolRun
+from contracts.asm import canonical_asset_key
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
-    Decision,
+    AssetKind,
     ErrorCode,
     RunnerOutcome,
+    ToolCapability,
     ToolRunStatus,
 )
 from contracts.interfaces import ObjectStore
@@ -64,26 +64,32 @@ class ClaimedJob:
     token: str = field(repr=False)
 
 
-@dataclass(frozen=True, slots=True)
-class _Outcome:
-    status: ToolRunStatus
-    error_code: ErrorCode | None = None
-    limitation: str | None = None
+def judge(
+    job: ToolJob,
+    result: ToolJobResult,
+    *,
+    grant_id: str,
+    active: bool,
+    error_answers: int = 0,
+    unanswered: Sequence[str] | None = None,
+) -> RunOutcome:
+    """Decide what a finished run is worth. Every doubt lowers the status.
 
-
-def judge(job: ToolJob, result: ToolJobResult, *, grant_id: str, active: bool) -> _Outcome:
-    """Decide what a finished run is worth. Every doubt lowers the status."""
+    ``error_answers`` counts the HTTP errors that the gateway recorded for this run.
+    ``unanswered`` names the origins behind every gap in the gateway's report. None
+    means that they are not all known.
+    """
 
     build = TOOL_BUILDS.get(job.tool_id)
     detail = result.detail or "no detail"
     if build != ToolBuild(result.tool_version, result.image_digest):
-        return _Outcome(
+        return RunOutcome(
             ToolRunStatus.FAILED,
             ErrorCode.WORKER_FAILURE,
             f"the runner used an unapproved build: {result.tool_version} {result.image_digest}",
         )
     if result.outcome is RunnerOutcome.NOT_STARTED:
-        return _Outcome(
+        return RunOutcome(
             ToolRunStatus.FAILED, ErrorCode.WORKER_FAILURE, f"the tool did not start: {detail}"
         )
 
@@ -93,11 +99,27 @@ def judge(job: ToolJob, result: ToolJobResult, *, grant_id: str, active: bool) -
         gaps.append("the gateway session was not closed, so its traffic is unknown")
     elif report.grant_id != grant_id:
         gaps.append("the gateway report belongs to another session")
+    elif not report.complete and unanswered is not None:
+        more = f" and {len(unanswered) - 5} more" if len(unanswered) > 5 else ""
+        gaps.append(
+            f"no clear answer from {len(unanswered)} of {len(job.inputs)} origins: "
+            f"{', '.join(unanswered[:5])}{more}"
+        )
     elif not report.complete:
         gaps.append(
             f"gateway: {report.denied} denied, {report.failed} failed, "
             f"{report.truncated} cut off, {report.unrecorded} unrecorded"
         )
+    # A target without an address, or with an error page, is a finding. A public
+    # source like that says nothing, and its tool still ends well with no names.
+    if report is not None and TOOL_CAPABILITIES[job.tool_id] is ToolCapability.PASSIVE_SOURCE:
+        if report.unresolved or report.refused or error_answers:
+            gaps.append(
+                f"public sources: {report.unresolved} not found, {report.refused} refused, "
+                f"{error_answers} answered with an error"
+            )
+        elif not report.completed:
+            gaps.append("no public source answered")
     if result.outcome is RunnerOutcome.OUTPUT_LIMIT:
         gaps.append(f"output was cut off at {job.max_output_bytes} bytes")
     if result.records_rejected:
@@ -107,26 +129,26 @@ def judge(job: ToolJob, result: ToolJobResult, *, grant_id: str, active: bool) -
         result.exit_code == 0 or result.outcome is RunnerOutcome.OUTPUT_LIMIT
     )
     if not active and (gaps or not ended_well):
-        return _Outcome(
+        return RunOutcome(
             ToolRunStatus.CANCELLED,
             ErrorCode.ASSESSMENT_INTERRUPTED,
             "the assessment stopped during the run",
         )
     if result.outcome is RunnerOutcome.TIMED_OUT:
-        return _Outcome(
+        return RunOutcome(
             ToolRunStatus.TIMED_OUT,
             ErrorCode.RESOURCE_LIMIT_EXCEEDED,
             "; ".join([f"stopped after {job.timeout_seconds} seconds", *gaps]),
         )
     if not ended_well:
-        return _Outcome(
+        return RunOutcome(
             ToolRunStatus.FAILED,
             ErrorCode.WORKER_FAILURE,
             "; ".join([f"exit code {result.exit_code}: {detail}", *gaps]),
         )
     if gaps:
-        return _Outcome(ToolRunStatus.PARTIAL, limitation="; ".join(gaps))
-    return _Outcome(ToolRunStatus.SUCCEEDED)
+        return RunOutcome(ToolRunStatus.PARTIAL, limitation="; ".join(gaps))
+    return RunOutcome(ToolRunStatus.SUCCEEDED)
 
 
 class ToolRunService:
@@ -155,65 +177,27 @@ class ToolRunService:
     ) -> str:
         """Queue one run and return its id. There is no ``ToolRun`` until it ends."""
 
-        now = self._clock()
         with self._uow_factory() as unit:
-            row = unit.assessments.get(assessment_id)
-            rules = unit.assessments.get_rules(assessment_id)
-            task = unit.tasks.get(task_id)
-            if row is None or rules is None or task is None or task.assessment_id != assessment_id:
-                raise RecordNotFound(f"assessment {assessment_id!r} or task {task_id!r} not found")
-            violations = tool_grant_violations(rules, tool_id, now=now)
-            violations += tool_input_violations(rules, tool_id, inputs, now=now)
-            reasons = list(
-                dict.fromkeys(f"{item.code.value}: {item.message}" for item in violations)
+            queued = queue_tool_run(
+                unit,
+                assessment_id,
+                task_id,
+                tool_id,
+                inputs,
+                now=self._clock(),
+                timeout_seconds=timeout_seconds,
+                max_output_bytes=max_output_bytes,
             )
-            rate = int(rules.constraints.max_requests_per_second)
-            if rate < 1:
-                # Slower than any of these tools can go: its requests would pile up.
-                reasons.append(
-                    f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: tools need at least "
-                    "one request per second"
-                )
-            tool_run_id = f"trn_{uuid.uuid4().hex}"
-            if not reasons:
-                job = ToolJob(
-                    tool_run_id=tool_run_id,
-                    tool_id=tool_id,
-                    inputs=list(inputs),
-                    requests_per_second=min(rate, 1000),
-                    concurrency=min(rules.constraints.max_concurrent_requests, 100),
-                    timeout_seconds=timeout_seconds,
-                    max_output_bytes=max_output_bytes,
-                )
-                unit.tool_jobs.create(
-                    job,
-                    engagement_id=row.assessment.engagement_id,
-                    assessment_id=assessment_id,
-                    task_id=task_id,
-                    now=now,
-                )
-            unit.audit.append(
-                event_type="POLICY_DECISION",
-                actor=_ACTOR,
-                action="tool_submit",
-                timestamp=now,
-                assessment_id=assessment_id,
-                decision=(Decision.DENY if reasons else Decision.ALLOW).value,
-                policy_version=POLICY_VERSION,
-                payload={
-                    "tool_id": tool_id,
-                    "tool_run_id": tool_run_id,
-                    "input_count": len(inputs),
-                    "reasons": reasons[:20],
-                },
-            )
-        if reasons:
-            raise ToolRunRefused("; ".join(reasons[:20]))
-        return tool_run_id
+        # Raised after commit so that the refusal stays in the audit chain.
+        if queued.reasons:
+            raise ToolRunRefused("; ".join(queued.reasons))
+        return queued.tool_run_id
 
     def claim(self) -> ClaimedJob | None:
         """Give the oldest job that policy still allows to one runner."""
 
+        with self._uow_factory() as unit:
+            unit.tool_jobs.record_poll(self._clock())
         self.close_overdue()
         while True:
             now = self._clock()
@@ -241,13 +225,14 @@ class ToolRunService:
                     )
                     return ClaimedJob(job, issued.token)
                 reason = "; ".join(decision.reasons)
-                self._close(
+                finish_tool_run(
                     unit,
                     record,
-                    _Outcome(ToolRunStatus.BLOCKED, _error_code(reason), reason[:1000]),
+                    RunOutcome(ToolRunStatus.BLOCKED, _error_code(reason), reason[:1000]),
                     decision_id=decision.decision_id,
                     started_at=now,
                     finished_at=now,
+                    now=now,
                 )
 
     def close_overdue(self) -> int:
@@ -255,23 +240,9 @@ class ToolRunService:
 
         closed = 0
         while True:
-            now = self._clock()
             with self._uow_factory() as unit:
-                record = unit.tool_jobs.next_overdue(now)
-                if record is None:
+                if not close_next_overdue(unit, self._clock()):
                     return closed
-                self._close(
-                    unit,
-                    record,
-                    _Outcome(
-                        ToolRunStatus.FAILED,
-                        ErrorCode.WORKER_FAILURE,
-                        "the runner stopped without reporting a result",
-                    ),
-                    decision_id=record.policy_decision_id or "",
-                    started_at=record.claimed_at or record.created_at,
-                    finished_at=now,
-                )
             closed += 1
 
     def finish(self, token: str, result: ToolJobResult) -> None:
@@ -291,6 +262,7 @@ class ToolRunService:
             if len(output) > record.job.max_output_bytes:
                 raise ValueError("output is larger than the job allows")
             _check_line_count(result, output)
+            _check_probes(record.job, result)
             output_ref = None
             if result.outcome is not RunnerOutcome.NOT_STARTED:
                 # Stored before the record that points to it (ADR 005).
@@ -308,93 +280,38 @@ class ToolRunService:
                 and not row.paused
                 and row.assessment.state not in TERMINAL_ASSESSMENT_STATES
             )
-            self._close(
+            unanswered = _unanswered(unit, record, result, grant.grant_id)
+            outcome = judge(
+                record.job,
+                result,
+                grant_id=grant.grant_id,
+                active=active,
+                error_answers=unit.audit.gateway_errors(record.assessment_id, grant.grant_id),
+                unanswered=unanswered,
+            )
+            save = None
+            if outcome.status in _TRUSTED:
+                save = partial(self._save_assets, unit, record, result, outcome, unanswered)
+            finish_tool_run(
                 unit,
                 record,
-                judge(record.job, result, grant_id=grant.grant_id, active=active),
-                decision_id=record.policy_decision_id or "",
+                outcome,
                 started_at=result.started_at,
                 finished_at=result.finished_at,
+                now=self._clock(),
                 result=result,
                 output_ref=output_ref,
+                save=save,
             )
-
-    def _close(
-        self,
-        unit: UnitOfWork,
-        record: ToolJobRecord,
-        outcome: _Outcome,
-        *,
-        decision_id: str,
-        started_at: datetime,
-        finished_at: datetime,
-        result: ToolJobResult | None = None,
-        output_ref: str | None = None,
-    ) -> None:
-        job = record.job
-        build = TOOL_BUILDS[job.tool_id]
-        inputs = "\n".join(job.inputs).encode("utf-8")
-        unit.tool_runs.record(
-            ToolRun(
-                tool_run_id=job.tool_run_id,
-                engagement_id=record.engagement_id,
-                assessment_id=record.assessment_id,
-                task_id=record.task_id,
-                policy_decision_id=decision_id,
-                tool_id=job.tool_id,
-                tool_version=result.tool_version if result else build.version,
-                image_digest=result.image_digest if result else build.image_digest,
-                options={
-                    "input_count": len(job.inputs),
-                    "inputs_sha256": hashlib.sha256(inputs).hexdigest(),
-                    "requests_per_second": job.requests_per_second,
-                    "concurrency": job.concurrency,
-                    "timeout_seconds": job.timeout_seconds,
-                    "max_output_bytes": job.max_output_bytes,
-                },
-                status=outcome.status,
-                started_at=started_at,
-                finished_at=finished_at,
-                exit_code=result.exit_code if result else None,
-                output_ref=output_ref,
-                output_sha256=result.output_sha256 if result and output_ref else None,
-                records_parsed=len(result.records) if result else 0,
-                records_rejected=result.records_rejected if result else 0,
-                output_truncated=result is not None
-                and result.outcome is RunnerOutcome.OUTPUT_LIMIT,
-                error_code=outcome.error_code,
-                limitation=outcome.limitation[:1000] if outcome.limitation else None,
-            )
-        )
-        plan = AssetPlan()
-        if result is not None and outcome.status in _TRUSTED:
-            plan = self._save_assets(unit, record, result, outcome)
-        unit.tool_jobs.finish(job.tool_run_id)
-        now = self._clock()
-        if record.grant_id is not None:
-            unit.tool_grants.revoke(record.grant_id, now=now)
-        unit.audit.append(
-            event_type="TOOL_RUN_FINISHED",
-            actor=_ACTOR,
-            action="tool_run",
-            timestamp=now,
-            assessment_id=record.assessment_id,
-            payload={
-                "tool_run_id": job.tool_run_id,
-                "tool_id": job.tool_id,
-                "status": outcome.status.value,
-                "output_sha256": result.output_sha256 if result and output_ref else None,
-                "grant_id": record.grant_id,
-                "assets": len(plan.assets),
-                "observations": len(plan.observations),
-                "relationships": len(plan.relationships),
-            },
-        )
 
     @staticmethod
     def _save_assets(
-        unit: UnitOfWork, record: ToolJobRecord, result: ToolJobResult, outcome: _Outcome
-    ) -> AssetPlan:
+        unit: UnitOfWork,
+        record: ToolJobRecord,
+        result: ToolJobResult,
+        outcome: RunOutcome,
+        unanswered: Sequence[str] | None,
+    ) -> dict[str, int]:
         rules = unit.assessments.get_rules(record.assessment_id)
         if rules is None:  # pragma: no cover - rules are created with the assessment
             raise RecordNotFound(f"assessment {record.assessment_id!r} has no engagement rules")
@@ -404,14 +321,56 @@ class ToolRunService:
             tool_id=record.job.tool_id,
             inputs=record.job.inputs,
             records=result.records,
-            complete=outcome.status is ToolRunStatus.SUCCEEDED,
+            probes=result.wildcard_probes,
+            complete=outcome.status is ToolRunStatus.SUCCEEDED
+            or (outcome.status is ToolRunStatus.PARTIAL and unanswered is not None),
+            unanswered=unanswered or (),
             authorized_at=record.claimed_at or record.created_at,
             observed_at=result.finished_at,
         )
         unit.assets.upsert_many(plan.assets.values())
         unit.asset_observations.record_many(plan.observations.values())
         unit.asset_relationships.upsert_many(plan.relationships.values())
-        return plan
+        return {
+            "assets": len(plan.assets),
+            "observations": len(plan.observations),
+            "relationships": len(plan.relationships),
+        }
+
+
+def _unanswered(
+    unit: UnitOfWork, record: ToolJobRecord, result: ToolJobResult, grant_id: str
+) -> list[str] | None:
+    """The origins that httpx asked in vain, if they explain every gap of the run.
+
+    Then all other answers count as usual. Otherwise nobody knows what is missing,
+    and silence proves nothing for any origin.
+    """
+
+    job, report = record.job, result.gateway_report
+    if (
+        TOOL_CAPABILITIES.get(job.tool_id) is not ToolCapability.WEB
+        or report is None
+        or report.complete
+        or report.denied
+        or report.unrecorded
+        or result.records_rejected
+        or result.outcome is not RunnerOutcome.EXITED
+        or result.exit_code != 0
+    ):
+        return None
+    questions = unit.audit.gateway_gaps(record.assessment_id, grant_id)
+    if len(questions) != report.failed + report.truncated:
+        return None
+    asked = {canonical_asset_key(AssetKind.WEB_ORIGIN, value) for value in job.inputs}
+    silent: set[str] = set()
+    for question in questions:
+        web = question["web"]
+        host = f"[{web['host']}]" if ":" in web["host"] else web["host"]
+        silent.add(
+            canonical_asset_key(AssetKind.WEB_ORIGIN, f"{web['scheme']}://{host}:{web['port']}")
+        )
+    return sorted(silent) if silent <= asked else None
 
 
 def _check_line_count(result: ToolJobResult, output: bytes) -> None:
@@ -422,6 +381,15 @@ def _check_line_count(result: ToolJobResult, output: bytes) -> None:
     last = result.records[-1].line if result.records else 0
     if len(result.records) + result.records_rejected != filled or last > len(lines):
         raise ValueError("the records do not account for every output line")
+
+
+def _check_probes(job: ToolJob, result: ToolJobResult) -> None:
+    """A probe's answers are not saved as a host, so no real name may pass as one."""
+
+    asked = {host.lower().rstrip(".") for host in job.inputs}
+    for probe in result.wildcard_probes:
+        if probe.zone not in job.wildcard_zones or probe.host in asked:
+            raise ValueError("a wildcard probe does not belong to this job")
 
 
 def _error_code(reason: str) -> ErrorCode:

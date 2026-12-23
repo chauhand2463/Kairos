@@ -26,7 +26,12 @@ from orchestrator.workflow_engine import ensure_assessment_workflow
 logger = logging.getLogger(__name__)
 
 _STARTABLE_STATES = frozenset(
-    {AssessmentState.PREFLIGHT, AssessmentState.AUTHORIZED, AssessmentState.EXECUTION}
+    {
+        AssessmentState.PREFLIGHT,
+        AssessmentState.AUTHORIZED,
+        AssessmentState.DISCOVERY,
+        AssessmentState.EXECUTION,
+    }
 )
 
 

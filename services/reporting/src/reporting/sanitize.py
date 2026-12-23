@@ -43,7 +43,12 @@ def sanitize_scope_entry(entry: ScopeEntry) -> ScopeEntry:
 
 
 def sanitize_task(task: Task) -> Task:
-    return task.model_copy(update={"objective": safe_text(task.objective)})
+    return task.model_copy(
+        update={
+            "objective": safe_text(task.objective),
+            "limitation": safe_optional_text(task.limitation),
+        }
+    )
 
 
 def sanitize_execution(execution: ExecutionResult) -> ExecutionResult:

@@ -389,6 +389,16 @@ class ToolRunStatus(StrEnum):
     BLOCKED = "BLOCKED"
 
 
+class MappingStatus(StrEnum):
+    """How far asset mapping got. Only COMPLETE says that nothing is missing."""
+
+    NOT_REQUESTED = "NOT_REQUESTED"
+    WAITING = "WAITING"
+    RUNNING = "RUNNING"
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
+
+
 class ToolCapability(StrEnum):
     """The one kind of network use a reconnaissance tool is allowed."""
 
@@ -398,9 +408,14 @@ class ToolCapability(StrEnum):
 
 
 class GatewayOutcome(StrEnum):
-    """How an allowed gateway request ended. Only COMPLETED is a full answer."""
+    """How an allowed gateway request ended. Only COMPLETED is a full answer.
+
+    REFUSED means that every address of the host actively refused the connection:
+    the question is answered, and no web server is there for us.
+    """
 
     COMPLETED = "COMPLETED"
+    REFUSED = "REFUSED"
     FAILED = "FAILED"
     TRUNCATED = "TRUNCATED"
 

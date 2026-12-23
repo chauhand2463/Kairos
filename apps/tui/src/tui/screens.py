@@ -261,9 +261,12 @@ class ConfirmStartScreen(ModalScreen[bool]):
         Binding("escape", "cancel", "Cancel", show=True),
     ]
 
-    def __init__(self, assessment_name: str, origins: Sequence[str]) -> None:
+    def __init__(
+        self, assessment_name: str, origins: Sequence[str], *, warning: str | None = None
+    ) -> None:
         super().__init__()
         self._assessment_name = assessment_name
+        self._warning = warning
         self._origins = list(origins)
         self._expected = expected_hostname(self._origins)
 
@@ -284,6 +287,8 @@ class ConfirmStartScreen(ModalScreen[bool]):
                 f"[{TEXT_SECONDARY}]Authorized origins:[/] [{ACCENT_CYAN}]{markup(origins)}[/]",
                 classes="modal-meta",
             )
+            if self._warning:
+                yield Static(self._warning, id="confirm-warning", classes="modal-copy")
             yield Label("Authorized hostname", classes="field-label")
             yield Input(id="confirm-hostname", placeholder=self._expected)
             yield Static(

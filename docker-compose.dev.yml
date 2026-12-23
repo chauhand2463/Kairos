@@ -423,7 +423,7 @@ services:
       start_period: 300s
     restart: unless-stopped
 
-  # Opt-in until ASM step 6 can start tool runs from the API and TUI:
+  # Needed only for assessments with domains to map (ADR 019):
   #   docker compose -f docker-compose.dev.yml --profile asm up -d --build
   tool-gateway:
     profiles: ["asm"]

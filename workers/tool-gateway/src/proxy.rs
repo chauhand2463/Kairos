@@ -39,6 +39,7 @@ type ProxyResponse = Response<ProxyBody>;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_ATTEMPTS: usize = 2;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 /// Matches `MAX_RUNNER_RESULT_BYTES` in the API.
 const MAX_RUNNER_BODY: usize = 27_000_000;
@@ -430,7 +431,12 @@ async fn forward(
     let response = match sent {
         Ok(response) => response,
         Err(error) => {
-            exchange.incomplete(Outcome::Failed, &error.to_string());
+            let outcome = if error.is::<Refused>() {
+                Outcome::Refused
+            } else {
+                Outcome::Failed
+            };
+            exchange.incomplete(outcome, &error.to_string());
             return Err(error);
         }
     };
@@ -471,6 +477,44 @@ async fn ask(
     }
 }
 
+/// Every address answered that nothing listens on this port.
+#[derive(Debug)]
+pub struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("connection refused")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Tries every address, and those that stay silent once more. One silent or
+/// unreachable address is enough to leave the question open.
+pub async fn connect(addresses: &[IpAddr], port: u16) -> Result<(IpAddr, TcpStream), BoxError> {
+    if addresses.is_empty() {
+        return Err(closed("no address"));
+    }
+    let mut waiting = addresses.to_vec();
+    let mut failure = None;
+    for _ in 0..CONNECT_ATTEMPTS {
+        let mut silent = Vec::new();
+        for address in waiting {
+            match timeout(CONNECT_TIMEOUT, TcpStream::connect((address, port))).await {
+                Ok(Ok(stream)) => return Ok((address, stream)),
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Ok(Err(error)) => failure = Some(closed(format!("connection failed: {error}"))),
+                Err(_) => silent.push(address),
+            }
+        }
+        waiting = silent;
+    }
+    if !waiting.is_empty() {
+        return Err(closed("connection timed out"));
+    }
+    Err(failure.unwrap_or_else(|| Box::new(Refused)))
+}
+
 /// Connects to an approved address only; the hostname is never resolved again.
 async fn send(
     state: &State,
@@ -479,23 +523,7 @@ async fn send(
     exchange: &mut Exchange,
     request: &Request<Incoming>,
 ) -> Result<Response<Incoming>, BoxError> {
-    let mut connected = Err(closed("no address"));
-    for address in addresses {
-        connected = match timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect((*address, destination.port)),
-        )
-        .await
-        {
-            Ok(Ok(stream)) => Ok((*address, stream)),
-            Ok(Err(error)) => Err(closed(format!("connection failed: {error}"))),
-            Err(_) => Err(closed("connection timed out")),
-        };
-        if connected.is_ok() {
-            break;
-        }
-    }
-    let (address, stream) = connected?;
+    let (address, stream) = connect(addresses, destination.port).await?;
     exchange.connected(address, None);
     if destination.scheme == "http" {
         return exchange_http(stream, destination, request).await;

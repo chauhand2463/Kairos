@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 from datetime import datetime
 from typing import Final, Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
@@ -188,10 +189,22 @@ class EngagementRules(ContractModel):
     def _validate_profiles(cls, values: list[str]) -> list[str]:
         return [validate_token(value) for value in values]
 
+    def _check_excluded_origins(self) -> None:
+        if self.discovery is None:
+            return
+        for origin in self.target.origins:
+            host = (urlsplit(origin).hostname or "").lower()
+            # A wildcard origin may cover an excluded host; policy refuses that host.
+            if "*" not in host and any(
+                host_in_domain(host, excluded) for excluded in self.discovery.excluded_hosts
+            ):
+                raise ValueError(f"target origin {origin!r} is on an excluded host")
+
     @model_validator(mode="after")
     def _check_scan_profile(self) -> Self:
         if self.scan_profile is ScanProfile.WEAPONIZED and not self.allow_weaponized:
             raise ValueError("WEAPONIZED scan profile requires allow_weaponized=true")
+        self._check_excluded_origins()
         if self.allow_private_ranges and not self.allowed_private_cidrs:
             raise ValueError(
                 "allow_private_ranges=true requires a non-empty allowed_private_cidrs list"

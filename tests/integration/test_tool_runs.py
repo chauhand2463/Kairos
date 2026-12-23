@@ -24,7 +24,15 @@ from sqlalchemy import Engine
 
 from aihacker_database import UnitOfWorkFactory
 from contracts.asm import ToolRun
-from contracts.enums import AssessmentState, ErrorCode, RunnerOutcome, ToolRunStatus
+from contracts.enums import (
+    AssessmentState,
+    Decision,
+    ErrorCode,
+    GatewayOutcome,
+    RunnerOutcome,
+    ToolRunStatus,
+)
+from contracts.gateway import GatewayQuestion, GatewayResult, GatewayWebRequest
 from contracts.runner import (
     DnsAnswer,
     FoundHost,
@@ -32,6 +40,8 @@ from contracts.runner import (
     ToolJob,
     ToolJobResult,
     ToolRecord,
+    WebAnswer,
+    WildcardProbe,
 )
 from tests.integration.test_tool_gateway import (
     GATEWAY_TOKEN,
@@ -72,6 +82,7 @@ def _result(
     claimed: ClaimedJob,
     output: bytes = OUTPUT,
     records: list[ToolRecord] | None = None,
+    probes: list[WildcardProbe] | None = None,
 ) -> ToolJobResult:
     grant_id = GatewayService(factory).session(claimed.token).grant_id
     build = TOOL_BUILDS[claimed.job.tool_id]
@@ -87,6 +98,7 @@ def _result(
         output_base64=base64.b64encode(output).decode(),
         output_sha256=hashlib.sha256(output).hexdigest(),
         records=[_dns(1)] if records is None else records,
+        wildcard_probes=probes or [],
         gateway_report=GatewayReport(
             grant_id=grant_id,
             complete=True,
@@ -140,16 +152,23 @@ def _assets(factory: UnitOfWorkFactory) -> dict[str, tuple[str, str]]:
 def test_a_run_saves_what_it_found(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
     _create(factory)
     found = FoundHost(host="app.example.test", sources=["crtsh"])
+    probes = [WildcardProbe(zone="example.test", host=f"k{n}.example.test") for n in (1, 2)]
+    unknown = [
+        ToolRecord(line=line, dns=DnsAnswer(host=probe.host, status="NXDOMAIN"))
+        for line, probe in enumerate(probes, 2)
+    ]
     for tool_id, target, records in (
         ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
-        ("dnsx", "app.example.test", [_dns(1)]),
+        ("dnsx", "app.example.test", [_dns(1), *unknown]),
         # Seen again by a weaker source: the resolved state stays.
         ("subfinder", "example.test", [ToolRecord(line=1, found=found)]),
     ):
         runs.submit("asmt_1", "task_1", tool_id, [target])
         claimed = runs.claim()
         assert claimed is not None
-        runs.finish(claimed.token, _result(factory, claimed, records=records))
+        asked = probes if tool_id == "dnsx" else []
+        output = OUTPUT * len(records)
+        runs.finish(claimed.token, _result(factory, claimed, output, records, asked))
     assert _assets(factory) == {
         "app.example.test": ("RESOLVED", "IN_SCOPE"),
         "example.test": ("CANDIDATE", "IN_SCOPE"),
@@ -164,6 +183,49 @@ def test_a_run_saves_what_it_found(factory: UnitOfWorkFactory, runs: ToolRunServ
             "SUBDOMAIN_OF": 3,
             "RESOLVES_TO": 1,
         }
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "reason"),
+    [
+        ({"completed": 1, "unresolved": 1}, None, "1 not found"),
+        ({"completed": 0}, None, "no public source answered"),
+        ({}, 502, "1 answered with an error"),
+        ({}, 200, None),
+    ],
+)
+def test_silent_public_sources_are_not_an_empty_result(
+    factory: UnitOfWorkFactory,
+    runs: ToolRunService,
+    changes: dict[str, int],
+    status: int | None,
+    reason: str | None,
+) -> None:
+    _create(factory)
+    tool_run_id = runs.submit("asmt_1", "task_1", "subfinder", ["example.test"])
+    claimed = runs.claim()
+    assert claimed is not None
+    if status is not None:
+        GatewayService(factory).record(
+            claimed.token,
+            GatewayResult(
+                decision_id="dec_1",
+                outcome=GatewayOutcome.COMPLETED,
+                http_status=status,
+                duration_ms=1,
+            ),
+        )
+    result = _result(factory, claimed, b"", [])
+    assert result.gateway_report is not None
+    report = result.gateway_report.model_copy(update=changes)
+    runs.finish(claimed.token, result.model_copy(update={"gateway_report": report}))
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    if reason is None:
+        assert run.status is ToolRunStatus.SUCCEEDED
+        return
+    assert run.status is ToolRunStatus.PARTIAL
+    assert reason in (run.limitation or "")
 
 
 def test_a_failed_tool_adds_no_assets(factory: UnitOfWorkFactory, runs: ToolRunService) -> None:
@@ -364,3 +426,102 @@ for my $path ("/", @EXTRA@) {
         "app.example.test": ("CANDIDATE", "IN_SCOPE"),
         "example.test": ("CANDIDATE", "IN_SCOPE"),
     }
+
+
+def _web_run(
+    factory: UnitOfWorkFactory,
+    runs: ToolRunService,
+    outcomes: dict[str, GatewayOutcome],
+    **counts: int,
+) -> ToolRun:
+    """Run httpx for all hosts; the gateway reports the given outcomes."""
+
+    _create(factory, origins=[f"https://{host}:443" for host in ("live.example.test", *outcomes)])
+    rules_inputs = [f"https://{host}:443" for host in ("live.example.test", *outcomes)]
+    tool_run_id = runs.submit("asmt_1", "task_1", "httpx", rules_inputs)
+    claimed = runs.claim()
+    assert claimed is not None
+    gateway = GatewayService(factory)
+    for host, outcome in outcomes.items():
+        web = GatewayWebRequest(
+            method="GET", scheme="https", host=host, port=443, path="/", resolved_ips=["1.1.1.1"]
+        )
+        verdict = gateway.decide(claimed.token, GatewayQuestion(web=web))
+        assert verdict.decision is Decision.ALLOW, verdict.reasons
+        gateway.record(
+            claimed.token,
+            GatewayResult(
+                decision_id=verdict.decision_id, outcome=outcome, duration_ms=1, detail="scripted"
+            ),
+        )
+    live = ToolRecord(line=1, web=WebAnswer(origin=rules_inputs[0], status_code=200))
+    result = _result(factory, claimed, OUTPUT, [live])
+    assert result.gateway_report is not None
+    totals = {
+        "refused": sum(value is GatewayOutcome.REFUSED for value in outcomes.values()),
+        "failed": sum(value is GatewayOutcome.FAILED for value in outcomes.values()),
+    } | counts
+    gaps = totals["failed"] + totals.get("denied", 0)
+    report = result.gateway_report.model_copy(update=totals | {"complete": gaps == 0})
+    runs.finish(claimed.token, result.model_copy(update={"gateway_report": report}))
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    return run
+
+
+def test_a_refused_connection_means_no_web_server(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    run = _web_run(factory, runs, {"mail.example.test": GatewayOutcome.REFUSED})
+    assert (run.status, run.limitation) == (ToolRunStatus.SUCCEEDED, None)
+    assert _assets(factory)["https://mail.example.test:443"] == ("NO_HTTP", "IN_SCOPE")
+
+
+def test_a_silent_host_leaves_only_itself_unknown(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    run = _web_run(
+        factory,
+        runs,
+        {"mail.example.test": GatewayOutcome.REFUSED, "slow.example.test": GatewayOutcome.FAILED},
+    )
+    assert run.status is ToolRunStatus.PARTIAL, "one unknown host is still a gap"
+    assert run.limitation == "no clear answer from 1 of 3 origins: https://slow.example.test:443"
+    assets = _assets(factory)
+    assert assets["https://live.example.test:443"][0] == "HTTP_LIVE"
+    assert assets["https://mail.example.test:443"][0] == "NO_HTTP"
+    assert assets["https://slow.example.test:443"][0] == "CANDIDATE"
+
+
+@pytest.mark.parametrize("counts", [{"failed": 2}, {"denied": 1}])
+def test_an_unexplained_gap_proves_nothing_for_any_host(
+    factory: UnitOfWorkFactory, runs: ToolRunService, counts: dict[str, int]
+) -> None:
+    run = _web_run(
+        factory,
+        runs,
+        {"mail.example.test": GatewayOutcome.REFUSED, "slow.example.test": GatewayOutcome.FAILED},
+        **counts,
+    )
+    assert run.status is ToolRunStatus.PARTIAL
+    assert "gateway:" in (run.limitation or "")
+    assert "https://mail.example.test:443" not in _assets(factory)
+
+
+def test_an_idle_runner_is_online_until_it_stops_asking(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    now = datetime.now(UTC)
+
+    def online(after: timedelta) -> bool:
+        with factory() as unit:
+            return unit.tool_jobs.runner_is_online(now + after)
+
+    assert not online(timedelta())
+    assert runs.claim() is None
+    assert online(timedelta(seconds=90))
+    assert not online(timedelta(minutes=3))
+    _create(factory)
+    runs.submit("asmt_1", "task_1", "dnsx", ["app.example.test"])
+    assert runs.claim() is not None
+    assert online(timedelta(minutes=30)), "a working runner does not ask for more"

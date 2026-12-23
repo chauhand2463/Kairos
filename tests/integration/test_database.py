@@ -26,6 +26,7 @@ EXPECTED_TABLES = {
     "tool_runs",
     "tool_grants",
     "tool_jobs",
+    "tool_runner_heartbeat",
     "routes",
     "route_parameters",
     "forms",

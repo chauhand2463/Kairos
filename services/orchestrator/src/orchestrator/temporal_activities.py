@@ -9,6 +9,7 @@ from temporalio import activity
 
 from aihacker_database import UnitOfWorkFactory
 from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
+from orchestrator.mapping import stop_mapping
 from orchestrator.runner import Phase1Runner
 
 
@@ -51,6 +52,7 @@ class AssessmentActivities:
                 paused=False,
                 finished_at=now,
             )
+            stop_mapping(unit, assessment_id, now)
             unit.audit.append(
                 event_type="ASSESSMENT_CANCELLED",
                 actor="workflow",

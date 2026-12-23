@@ -27,12 +27,14 @@ pub struct Counters {
     pub completed: AtomicU64,
     pub denied: AtomicU64,
     pub unresolved: AtomicU64,
+    pub refused: AtomicU64,
     pub failed: AtomicU64,
     pub truncated: AtomicU64,
     pub unrecorded: AtomicU64,
 }
 
 /// `complete` is false whenever the tool may have seen less than it asked for.
+/// A name without an address and a refused connection are answers.
 #[derive(Debug, Serialize)]
 pub struct SessionReport {
     pub schema_version: String,
@@ -41,6 +43,7 @@ pub struct SessionReport {
     pub completed: u64,
     pub denied: u64,
     pub unresolved: u64,
+    pub refused: u64,
     pub failed: u64,
     pub truncated: u64,
     pub unrecorded: u64,
@@ -85,6 +88,7 @@ impl Session {
             completed: read(&counters.completed),
             denied: read(&counters.denied),
             unresolved: read(&counters.unresolved),
+            refused: read(&counters.refused),
             failed: read(&counters.failed),
             truncated: read(&counters.truncated),
             unrecorded: read(&counters.unrecorded) + u64::from(!drained),
@@ -315,6 +319,7 @@ impl Exchange {
         let counters = &self.session.counters;
         count(match outcome {
             Outcome::Completed => &counters.completed,
+            Outcome::Refused => &counters.refused,
             Outcome::Failed => &counters.failed,
             Outcome::Truncated => &counters.truncated,
         });

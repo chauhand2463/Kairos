@@ -42,6 +42,17 @@ class ToolJob(ContractModel):
     concurrency: int = Field(ge=1, le=100)
     timeout_seconds: int = Field(ge=1, le=MAX_TOOL_SECONDS)
     max_output_bytes: int = Field(ge=1, le=MAX_TOOL_OUTPUT_BYTES)
+    # Domains below which dnsx also asks for random names (ADR 019). A zone that
+    # answers for a name nobody created answers for every name.
+    wildcard_zones: list[str] = Field(default_factory=list, max_length=MAX_TOOL_INPUTS)
+
+    @field_validator("wildcard_zones")
+    @classmethod
+    def _validate_zones(cls, values: list[str]) -> list[str]:
+        zones = [canonical_asset_key(AssetKind.HOSTNAME, value) for value in values]
+        if len(set(zones)) != len(zones):
+            raise ValueError("wildcard_zones must not repeat a zone")
+        return zones
 
     @field_validator("tool_run_id")
     @classmethod
@@ -168,6 +179,24 @@ class ToolRecord(ContractModel):
         return self
 
 
+class WildcardProbe(ContractModel):
+    """A random name the runner made up. Its records describe the zone, not a host."""
+
+    zone: str
+    host: str
+
+    @field_validator("zone", "host")
+    @classmethod
+    def _validate_names(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.HOSTNAME, value)
+
+    @model_validator(mode="after")
+    def _check_parent(self) -> Self:
+        if self.host.partition(".")[2] != self.zone:
+            raise ValueError("a wildcard probe must be directly below its zone")
+        return self
+
+
 class GatewayReport(ContractModel):
     """The gateway's closing count for one session."""
 
@@ -176,6 +205,8 @@ class GatewayReport(ContractModel):
     completed: int = Field(ge=0)
     denied: int = Field(ge=0)
     unresolved: int = Field(ge=0)
+    # Like an unresolved name, an answer about the target and not a gap.
+    refused: int = Field(default=0, ge=0)
     failed: int = Field(ge=0)
     truncated: int = Field(ge=0)
     unrecorded: int = Field(ge=0)
@@ -207,6 +238,9 @@ class ToolJobResult(ContractModel):
     records: list[ToolRecord] = Field(default_factory=list, max_length=MAX_TOOL_RECORDS)
     # Lines that are not a valid record, or answer a question nobody asked.
     records_rejected: int = Field(default=0, ge=0)
+    wildcard_probes: list[WildcardProbe] = Field(
+        default_factory=list, max_length=MAX_TOOL_INPUTS * 2
+    )
     # None when the session could not be closed: its traffic is then unknown.
     gateway_report: GatewayReport | None = None
     detail: str | None = Field(default=None, min_length=1, max_length=500)

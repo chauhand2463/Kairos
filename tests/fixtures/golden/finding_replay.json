@@ -156,6 +156,7 @@
       "HTTP_EXCHANGE",
       "VALIDATION_CONTROL"
     ],
+    "limitation": null,
     "max_iterations": 8,
     "max_runtime_seconds": 300,
     "objective": "Test object-level authorization on the orders API.",

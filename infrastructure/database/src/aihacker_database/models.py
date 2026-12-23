@@ -285,6 +285,16 @@ class ToolJob(Base):
     policy_decision_id: Mapped[str | None] = mapped_column(String(128))
 
 
+class ToolRunnerHeartbeat(Base):
+    """When any tool runner last asked for work. One row, overwritten."""
+
+    __tablename__ = "tool_runner_heartbeat"
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AssetObservation(Base):
     """One report about one asset; append-only via the migration trigger."""
 
@@ -456,6 +466,7 @@ class Task(Base):
     max_runtime_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
     expected_evidence: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(64))
+    limitation: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

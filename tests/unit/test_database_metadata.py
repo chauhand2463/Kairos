@@ -49,6 +49,7 @@ EXPECTED_TABLES = {
     "objects",
     "validation_results",
     "proxy_exchanges",
+    "tool_runner_heartbeat",
 }
 
 

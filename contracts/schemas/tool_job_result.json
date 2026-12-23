@@ -117,6 +117,12 @@
           "title": "Grant Id",
           "type": "string"
         },
+        "refused": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Refused",
+          "type": "integer"
+        },
         "schema_version": {
           "default": "1.0",
           "description": "Contract schema version. Bump on any incompatible change.",
@@ -316,6 +322,34 @@
       "title": "WebAnswer",
       "type": "object",
       "x-schema-version": "1.0"
+    },
+    "WildcardProbe": {
+      "additionalProperties": false,
+      "description": "A random name the runner made up. Its records describe the zone, not a host.",
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "zone": {
+          "title": "Zone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "zone",
+        "host"
+      ],
+      "title": "WildcardProbe",
+      "type": "object",
+      "x-schema-version": "1.0"
     }
   },
   "additionalProperties": false,
@@ -415,6 +449,14 @@
     "tool_version": {
       "title": "Tool Version",
       "type": "string"
+    },
+    "wildcard_probes": {
+      "items": {
+        "$ref": "#/$defs/WildcardProbe"
+      },
+      "maxItems": 2000,
+      "title": "Wildcard Probes",
+      "type": "array"
     }
   },
   "required": [

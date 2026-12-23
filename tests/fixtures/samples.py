@@ -105,6 +105,7 @@ from contracts.runner import (
     ToolJobResult,
     ToolRecord,
     WebAnswer,
+    WildcardProbe,
 )
 from contracts.skill import (
     SkillAccounts,
@@ -781,6 +782,7 @@ def sample_tool_job() -> ToolJob:
         concurrency=2,
         timeout_seconds=600,
         max_output_bytes=8_000_000,
+        wildcard_zones=["example.test"],
     )
 
 
@@ -794,6 +796,7 @@ def sample_tool_job_result() -> ToolJobResult:
         finished_at=NOW,
         output_base64="e30K",
         output_sha256="ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+        wildcard_probes=[WildcardProbe(zone="example.test", host="k0f.example.test")],
         records=[
             ToolRecord(
                 line=1,

@@ -1,6 +1,6 @@
 # ADR 018: From Tool Output to Assets
 
-- Status: Accepted (nothing starts a tool run until step 6)
+- Status: Accepted (runs are started by ADR 019)
 - Date: 2026-12-22
 - Deciders: Architecture owner (ASM increment, step 5)
 
@@ -61,13 +61,13 @@ written by the target, and each tool has habits that make it easy to misread.
   up to two minutes for a report.
 - Versions are kept on observations of a technology, not on the technology, so
   step 8 must read them from there.
-- **Wildcard DNS is not detected.** If `*.example.com` resolves, every candidate
-  below it looks `RESOLVED`. `WILDCARD_AMBIGUOUS` exists but nothing sets it.
+- **Wildcard DNS was not detected** until ADR 019. If `*.example.com` resolves, every candidate
+  below it looks `RESOLVED`. `WILDCARD_AMBIGUOUS` existed but nothing set it.
 
 ## Follow-up obligations
 
-- Step 6: start runs in order (Subfinder, dnsx, httpx) and feed each from the
+- Step 6 (done, ADR 019): start runs in order (Subfinder, dnsx, httpx) and feed each from the
   assets of the last one.
-- Before results are relied on: probe a random name below each parent domain and
+- Step 6 (done, ADR 019): probe a random name below each parent domain and
   mark matching hosts `WILDCARD_AMBIGUOUS`.
 - `STALE` and `RETIRED` are not set yet. They need a rule for repeated runs.

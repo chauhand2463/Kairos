@@ -15,7 +15,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -233,7 +233,14 @@ class ToolJobRepository:
         self._session = session
 
     def create(
-        self, job: ToolJob, *, engagement_id: str, assessment_id: str, task_id: str, now: datetime
+        self,
+        job: ToolJob,
+        *,
+        engagement_id: str,
+        assessment_id: str,
+        task_id: str,
+        policy_decision_id: str,
+        now: datetime,
     ) -> None:
         self._session.add(
             models.ToolJob(
@@ -244,17 +251,86 @@ class ToolJobRepository:
                 job=job.model_dump(mode="json"),
                 status="QUEUED",
                 created_at=now,
+                policy_decision_id=policy_decision_id,
             )
         )
         self._session.flush()
 
     def next_queued(self) -> ToolJobRecord | None:
-        """Lock the oldest queued job; another runner skips it and takes the next."""
+        """Lock the oldest queued job; another runner skips it and takes the next.
 
+        A job of a paused assessment waits for the operator.
+        """
+
+        paused = select(models.Assessment.assessment_id).where(models.Assessment.paused)
         return self._one(
             select(models.ToolJob)
-            .where(models.ToolJob.status == "QUEUED")
+            .where(models.ToolJob.status == "QUEUED", models.ToolJob.assessment_id.not_in(paused))
             .order_by(models.ToolJob.created_at, models.ToolJob.tool_run_id)
+        )
+
+    def list(self, assessment_id: str) -> builtins.list[ToolJobRecord]:
+        rows = self._session.scalars(
+            select(models.ToolJob)
+            .where(models.ToolJob.assessment_id == assessment_id)
+            .order_by(models.ToolJob.created_at, models.ToolJob.tool_run_id)
+        )
+        return [_tool_job_record(row) for row in rows]
+
+    def lock_queued(self, assessment_id: str) -> builtins.list[ToolJobRecord]:
+        """Lock the jobs of one assessment that no runner has taken yet."""
+
+        rows = self._session.scalars(
+            select(models.ToolJob)
+            .where(models.ToolJob.assessment_id == assessment_id, models.ToolJob.status == "QUEUED")
+            .order_by(models.ToolJob.created_at, models.ToolJob.tool_run_id)
+            .with_for_update(skip_locked=True)
+        )
+        return [_tool_job_record(row) for row in rows]
+
+    def runner_seen_at(self) -> datetime | None:
+        """When a runner last took or ended any job. None: never, as far as we know."""
+
+        taken = self._session.scalar(select(func.max(models.ToolJob.claimed_at)))
+        ended = self._session.scalar(
+            select(func.max(models.ToolRun.finished_at))
+            .join(models.ToolJob, models.ToolJob.tool_run_id == models.ToolRun.tool_run_id)
+            .where(models.ToolJob.claimed_at.is_not(None))
+        )
+        return max((moment for moment in (taken, ended) if moment is not None), default=None)
+
+    def record_poll(self, now: datetime) -> None:
+        """Remember that a runner asked for work. Written at most every ten seconds."""
+
+        heartbeat = models.ToolRunnerHeartbeat
+        statement = insert(heartbeat).values(id=1, seen_at=now)
+        self._session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[heartbeat.id],
+                set_={"seen_at": now},
+                where=heartbeat.seen_at < now - timedelta(seconds=10),
+            )
+        )
+
+    def runner_is_online(self, now: datetime) -> bool:
+        """True while a runner works, or asked for work within two minutes.
+
+        Docker may wait up to a minute before it starts a runner again. This is a
+        hint for people; whether mapping gives up depends on jobs taken.
+        """
+
+        polled = self._session.scalar(select(models.ToolRunnerHeartbeat.seen_at))
+        recent = polled is not None and now - polled <= timedelta(minutes=2)
+        return recent or self.runner_is_busy()
+
+    def runner_is_busy(self) -> bool:
+        return (
+            self._session.scalar(
+                select(models.ToolJob.tool_run_id)
+                .where(models.ToolJob.status == "CLAIMED")
+                .limit(1)
+            )
+            is not None
         )
 
     def next_overdue(self, now: datetime) -> ToolJobRecord | None:
@@ -431,6 +507,50 @@ class AssetRepository:
             .offset(offset)
         )
         return [_asset_contract(row) for row in rows]
+
+    def reported_by(
+        self,
+        assessment_id: str,
+        tool_id: str,
+        kind: AssetKind,
+        *,
+        state: AssetState | None = None,
+    ) -> builtins.list[str]:
+        """In-scope assets that this assessment's runs of one tool reported."""
+
+        statement = (
+            select(models.Asset.canonical_key)
+            .join(
+                models.AssetObservation, models.AssetObservation.asset_id == models.Asset.asset_id
+            )
+            .join(models.ToolRun, models.ToolRun.tool_run_id == models.AssetObservation.tool_run_id)
+            .where(
+                models.ToolRun.assessment_id == assessment_id,
+                models.ToolRun.tool_id == tool_id,
+                models.Asset.kind == kind.value,
+                models.Asset.scope_status == ScopeStatus.IN_SCOPE.value,
+            )
+            .distinct()
+            .order_by(models.Asset.canonical_key)
+        )
+        if state is not None:
+            statement = statement.where(models.Asset.state == state.value)
+        return builtins.list(self._session.scalars(statement))
+
+    def summary(
+        self, engagement_id: str
+    ) -> builtins.list[tuple[AssetKind, AssetState, ScopeStatus, int]]:
+        columns = (models.Asset.kind, models.Asset.state, models.Asset.scope_status)
+        rows = self._session.execute(
+            select(*columns, func.count())
+            .where(models.Asset.engagement_id == engagement_id)
+            .group_by(*columns)
+            .order_by(*columns)
+        )
+        return [
+            (AssetKind(kind), AssetState(state), ScopeStatus(scope), int(count))
+            for kind, state, scope, count in rows
+        ]
 
     def count(
         self,

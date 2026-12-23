@@ -19,6 +19,7 @@ from contracts.action import ActionIntent, Target
 from contracts.api_models import (
     AssessmentDetail,
     AssessmentListResponse,
+    AssetListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
     CreateAssessmentRequest,
@@ -30,6 +31,8 @@ from contracts.api_models import (
     HypothesisListResponse,
     InventorySnapshot,
     LifecycleRequest,
+    MappingSnapshot,
+    MappingStage,
     OutboxMessage,
     ProbeActionRequest,
     ProbeResponse,
@@ -50,10 +53,13 @@ from contracts.auth import credential_secret_ref, session_secret_ref
 from contracts.enums import (
     ActionType,
     AssessmentState,
+    AssetKind,
     ConfidenceStatus,
     Decision,
     LoginType,
+    MappingStatus,
     SeverityRating,
+    TaskStatus,
 )
 from contracts.finding import (
     Finding,
@@ -128,6 +134,12 @@ class KairosClient(Protocol):
     def get_report(self, assessment_id: str, report_id: str) -> ReportContent: ...
 
     def get_inventory(self, assessment_id: str) -> InventorySnapshot: ...
+
+    def get_mapping(self, assessment_id: str) -> MappingSnapshot: ...
+
+    def list_assets(
+        self, assessment_id: str, *, kind: AssetKind, limit: int = 200
+    ) -> AssetListResponse: ...
 
     def get_evidence(self, evidence_id: str) -> EvidenceView: ...
 
@@ -344,6 +356,20 @@ class HttpKairosClient:
     def get_inventory(self, assessment_id: str) -> InventorySnapshot:
         return self._validate(
             InventorySnapshot, self._get(f"/assessments/{assessment_id}/inventory")
+        )
+
+    def get_mapping(self, assessment_id: str) -> MappingSnapshot:
+        return self._validate(MappingSnapshot, self._get(f"/assessments/{assessment_id}/mapping"))
+
+    def list_assets(
+        self, assessment_id: str, *, kind: AssetKind, limit: int = 200
+    ) -> AssetListResponse:
+        return self._validate(
+            AssetListResponse,
+            self._get(
+                f"/assessments/{assessment_id}/assets",
+                params={"kind": kind.value, "limit": limit},
+            ),
         )
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
@@ -582,6 +608,7 @@ class FakeKairosClient:
             allowed_private_cidrs=list(request.allowed_private_cidrs),
             scan_profile=request.scan_profile,
             allow_weaponized=request.allow_weaponized,
+            discovery=request.discovery,
             notes=request.notes,
         )
         assessment = Assessment(
@@ -694,6 +721,7 @@ class FakeKairosClient:
             egress_proxy_ok=True,
             workflow_engine="fake",
             audit_chain_valid=True,
+            tool_runner_online=False,
             audit_event_count=len(self._audit_events),
             active_assessments=len(self._details),
         )
@@ -905,6 +933,26 @@ class FakeKairosClient:
             assessment_id,
             InventorySnapshot(assessment_id=assessment_id, routes=[], objects=[]),
         )
+
+    def get_mapping(self, assessment_id: str) -> MappingSnapshot:
+        """The fake client runs no tools, so requested mapping never gets further."""
+
+        if self._require(assessment_id).rules.discovery is None:
+            return MappingSnapshot(assessment_id=assessment_id, status=MappingStatus.NOT_REQUESTED)
+        return MappingSnapshot(
+            assessment_id=assessment_id,
+            status=MappingStatus.WAITING,
+            stages=[
+                MappingStage(tool_id=tool_id, status=TaskStatus.PENDING)
+                for tool_id in ("subfinder", "dnsx", "httpx")
+            ],
+        )
+
+    def list_assets(
+        self, assessment_id: str, *, kind: AssetKind, limit: int = 200
+    ) -> AssetListResponse:
+        self._require(assessment_id)
+        return AssetListResponse(items=[], total=0)
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")

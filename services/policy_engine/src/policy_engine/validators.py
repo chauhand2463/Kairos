@@ -126,7 +126,16 @@ def origin_violations(rules: EngagementRules, origin: str) -> tuple[Violation, .
     address = _literal_ip(host)
     if address is not None and not address_allowed(rules, host or ""):
         violations.append(_scope(f"address {host!r} is not permitted by the engagement"))
+    if is_excluded_host(rules, (host or "").lower()):
+        # Also for the web scan: a wildcard origin may cover an excluded host.
+        violations.append(_scope(f"host {host!r} is excluded by the engagement"))
     return tuple(violations)
+
+
+def is_excluded_host(rules: EngagementRules, host: str) -> bool:
+    return rules.discovery is not None and any(
+        host_in_domain(host, excluded) for excluded in rules.discovery.excluded_hosts
+    )
 
 
 def path_allowed(rules: EngagementRules, path: str) -> bool:

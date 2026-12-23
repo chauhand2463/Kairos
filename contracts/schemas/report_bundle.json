@@ -1630,6 +1630,20 @@
           "title": "Expected Evidence",
           "type": "array"
         },
+        "limitation": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limitation"
+        },
         "max_iterations": {
           "default": 8,
           "maximum": 50,
