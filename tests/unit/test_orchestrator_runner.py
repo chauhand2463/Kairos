@@ -1102,3 +1102,370 @@ def test_failed_model_call_is_still_recorded_with_its_outcome() -> None:
     run = next(iter(store.agent_runs.values()))
     assert run.model_profile == "glm"
     assert run.metadata["model_used"] is False
+
+
+def test_recovery_repairs_non_terminal_task_with_stored_execution_without_reexecuting() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    store.tasks[intent.task_id] = Task(
+        task_id=intent.task_id,
+        assessment_id=ASSESSMENT_ID,
+        status=TaskStatus.PENDING,
+        objective=intent.purpose,
+        auth_profile_id=intent.auth_profile,
+        risk_level=intent.risk_level,
+        expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+        created_at=UNIT_TEST_NOW,
+        updated_at=UNIT_TEST_NOW,
+    )
+    store.executions[intent.action_id] = _execution(intent)
+    worker = FakeWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.process_assessment(ASSESSMENT_ID) == AssessmentState.COMPLETED.value
+    assert worker.execute_calls == []
+    assert store.tasks[intent.task_id].status is TaskStatus.SUCCEEDED
+    assert store.event_types.count("ASSESSMENT_COMPLETED") == 1
+
+
+def test_restart_resumes_from_committed_state_without_duplicating_work() -> None:
+    rules = sample_engagement_rules()
+    intents = build_intents(ASSESSMENT_ID, rules)
+    store = InMemoryWorkflowStore(state=AssessmentState.PREFLIGHT, rules=rules)
+    worker = FakeWorkerClient(report=_report())
+
+    first_runner = _runner(store, worker)
+    assert first_runner.run_once() == 1
+    assert store.assessment.state is AssessmentState.AUTHORIZED
+    assert first_runner.run_once() == 1
+    assert store.assessment.state is AssessmentState.EXECUTION  # type: ignore[comparison-overlap]
+    assert first_runner.run_once() == 1
+    assert len(store.executions) == 1
+
+    # Simulate process restart with a brand new runner instance over the same store.
+    restarted_runner = _runner(store, worker)
+    assert restarted_runner.run_once() == 1
+    assert store.assessment.state is AssessmentState.COMPLETED
+    assert len(store.executions) == len(intents)
+    assert [str(call["action_id"]) for call in worker.execute_calls] == [
+        intent.action_id for intent in intents
+    ]
+    assert restarted_runner.run_once() == 0
+    assert len(worker.execute_calls) == len(intents)
+
+
+def test_pause_during_execution_persists_result_and_defers_completion() -> None:
+    from orchestrator.runner import PAUSED_SENTINEL
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+
+    class PausingWorkerClient(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            result = super().execute(intent=intent)
+            store.paused = True
+            return result
+
+    worker = PausingWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.process_assessment(ASSESSMENT_ID) == PAUSED_SENTINEL
+    assert store.assessment.state is AssessmentState.EXECUTION
+    assert intent.action_id in {exe.action_id for exe in store.executions.values()}
+    assert store.tasks[intent.task_id].status is TaskStatus.SUCCEEDED
+    assert "ASSESSMENT_COMPLETED" not in store.event_types
+
+    # Resuming finalizes without calling the worker a second time.
+    store.paused = False
+    assert runner.process_assessment(ASSESSMENT_ID) == AssessmentState.COMPLETED.value
+    assert len(worker.execute_calls) == 1
+    assert store.event_types.count("ASSESSMENT_COMPLETED") == 1
+
+
+def test_concurrent_commit_for_same_action_is_idempotent() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    build_intents(ASSESSMENT_ID, rules)
+
+    class RacingWorkerClient(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            result = super().execute(intent=intent)
+            # Simulate a competing runner committing the execution while we were in flight.
+            parsed = ActionIntent.model_validate(intent)
+            store.executions[parsed.action_id] = _execution(parsed)
+            return result
+
+    worker = RacingWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 1
+    assert len(store.executions) == 1
+    assert "EXECUTION_COMPLETED" not in store.event_types
+    assert store.evidence == {}
+
+
+def test_preflight_rejects_mismatched_assessment_id() -> None:
+    from orchestrator.runner import RunnerError
+
+    store = InMemoryWorkflowStore(
+        state=AssessmentState.PREFLIGHT,
+        rules=sample_engagement_rules(),
+    )
+    wrong_report = _report().model_copy(update={"assessment_id": "asmt_other"})
+    runner = _runner(store, FakeWorkerClient(report=wrong_report))
+
+    with pytest.raises(RunnerError, match="different assessment"):
+        runner.process_assessment(ASSESSMENT_ID)
+    assert store.assessment.state is AssessmentState.PREFLIGHT
+    assert store.preflight is None
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["execution_assessment", "execution_task", "evidence_assessment", "decision_intent"],
+)
+def test_execute_rejects_mismatched_worker_payload_identities(tamper: str) -> None:
+    from orchestrator.runner import RunnerError
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    payload = _worker_response(intent)
+    if tamper == "execution_assessment":
+        payload["execution"]["assessment_id"] = "asmt_other"
+    elif tamper == "execution_task":
+        payload["execution"]["task_id"] = "tsk_other"
+    elif tamper == "evidence_assessment":
+        payload["evidence"]["assessment_id"] = "asmt_other"
+    elif tamper == "decision_intent":
+        payload["decision"]["intent_id"] = "act_other"
+    runner = _runner(store, FakeWorkerClient(response=payload))
+
+    with pytest.raises(RunnerError, match="different"):
+        runner.process_assessment(ASSESSMENT_ID)
+    assert store.assessment.state is AssessmentState.EXECUTION
+    assert store.executions == {}
+    assert store.evidence == {}
+
+
+def test_runner_locks_assessment_row_for_update_across_mutating_stages() -> None:
+    locked: list[str] = []
+
+    class TrackingUnitOfWorkFactory(FakeUnitOfWorkFactory):
+        def __call__(self) -> Any:
+            unit = super().__call__()
+            original = unit.assessments.get_for_update
+
+            def _tracked(assessment_id: str) -> Any:
+                locked.append(assessment_id)
+                return original(assessment_id)
+
+            unit.assessments.get_for_update = _tracked  # type: ignore[method-assign]
+            return unit
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.PREFLIGHT, rules=rules)
+    worker = FakeWorkerClient(report=_report())
+    runner = Phase1Runner(
+        TrackingUnitOfWorkFactory(store),  # type: ignore[arg-type]
+        worker,  # type: ignore[arg-type]
+        clock=lambda: UNIT_TEST_NOW,
+    )
+
+    assert runner.run_once() == 1  # PREFLIGHT -> AUTHORIZED (1 lock)
+    assert runner.run_once() == 1  # AUTHORIZED -> EXECUTION (1 lock)
+    assert runner.run_once() == 1  # EXECUTION -> COMPLETED (plan + commit locks)
+    assert locked == [ASSESSMENT_ID, ASSESSMENT_ID, ASSESSMENT_ID, ASSESSMENT_ID]
+    assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_temporal_runtime_selection_remains_configurable_and_unchanged() -> None:
+    from pathlib import Path
+
+    from api.settings import Settings
+
+    default_settings = Settings(
+        database_url="postgresql+psycopg://u:p@localhost:5432/db",
+        api_token=None,
+        token_file=Path(".kairos/api-token"),
+        vault_path=Path(".kairos/secrets.bin"),
+        vault_key_path=Path(".kairos/secrets.key"),
+        object_root=Path(".kairos/objects"),
+        worker_url="http://127.0.0.1:8120",
+        worker_token=None,
+    )
+    assert default_settings.workflow_engine == "local-durable-runner"
+
+    temporal_settings = Settings(
+        database_url="postgresql+psycopg://u:p@localhost:5432/db",
+        api_token=None,
+        token_file=Path(".kairos/api-token"),
+        vault_path=Path(".kairos/secrets.bin"),
+        vault_key_path=Path(".kairos/secrets.key"),
+        object_root=Path(".kairos/objects"),
+        worker_url="http://127.0.0.1:8120",
+        worker_token=None,
+        workflow_engine="temporal",
+        temporal_address="127.0.0.1:7233",
+    )
+    assert temporal_settings.workflow_engine == "temporal"
+
+
+def test_active_running_claim_blocks_duplicate_in_flight_worker_dispatch() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    store.tasks[intent.task_id] = Task(
+        task_id=intent.task_id,
+        assessment_id=ASSESSMENT_ID,
+        status=TaskStatus.RUNNING,
+        objective=intent.purpose,
+        auth_profile_id=intent.auth_profile,
+        risk_level=intent.risk_level,
+        expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+        created_at=UNIT_TEST_NOW,
+        updated_at=UNIT_TEST_NOW,
+    )
+    worker = FakeWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 0
+    assert worker.execute_calls == []
+    assert store.tasks[intent.task_id].status is TaskStatus.RUNNING
+    assert store.executions == {}
+
+
+def test_expired_running_claim_is_reclaimed_and_completed() -> None:
+    from datetime import timedelta
+
+    from orchestrator.runner import DEFAULT_CLAIM_LEASE_GRACE_SECONDS
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    expired = UNIT_TEST_NOW - timedelta(
+        seconds=intent.timeout_seconds + DEFAULT_CLAIM_LEASE_GRACE_SECONDS + 5
+    )
+    store.tasks[intent.task_id] = Task(
+        task_id=intent.task_id,
+        assessment_id=ASSESSMENT_ID,
+        status=TaskStatus.RUNNING,
+        objective=intent.purpose,
+        auth_profile_id=intent.auth_profile,
+        risk_level=intent.risk_level,
+        expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+        created_at=expired,
+        updated_at=expired,
+    )
+    worker = FakeWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 1
+    assert len(worker.execute_calls) == 1
+    assert store.tasks[intent.task_id].status is TaskStatus.SUCCEEDED
+    assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_worker_unavailable_releases_running_claim_for_immediate_retry() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+
+    class FlakyWorkerClient(FakeWorkerClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise WorkerUnavailable("temporary outage")
+            return super().execute(intent=intent)
+
+    worker = FlakyWorkerClient()
+    runner = _runner(store, worker)
+
+    assert runner.run_once() == 0
+    assert worker.attempts == 1
+    assert store.tasks[intent.task_id].status is TaskStatus.PENDING
+    assert store.assessment.state is AssessmentState.EXECUTION
+
+    # Immediate retry succeeds without waiting for lease expiry.
+    assert runner.run_once() == 1
+    assert worker.attempts == 2
+    assert store.tasks[intent.task_id].status is TaskStatus.SUCCEEDED
+    assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_concurrent_runners_dispatch_pending_action_only_once() -> None:
+    import threading
+    from contextlib import contextmanager
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    row_lock = threading.Lock()
+    entered_worker = threading.Event()
+    allow_worker_finish = threading.Event()
+
+    class LockedUnitOfWorkFactory(FakeUnitOfWorkFactory):
+        @contextmanager  # type: ignore[override]
+        def __call__(self) -> Any:
+            with row_lock:
+                yield super().__call__()
+
+    class BlockingWorkerClient(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            entered_worker.set()
+            assert allow_worker_finish.wait(timeout=5.0)
+            return super().execute(intent=intent)
+
+    worker = BlockingWorkerClient()
+    factory = LockedUnitOfWorkFactory(store)
+    runner_a = Phase1Runner(factory, worker, clock=lambda: UNIT_TEST_NOW)  # type: ignore[arg-type]
+    runner_b = Phase1Runner(factory, worker, clock=lambda: UNIT_TEST_NOW)  # type: ignore[arg-type]
+
+    results: dict[str, bool] = {}
+
+    def _run_a() -> None:
+        results["a"] = runner_a.process(store.row)
+
+    thread_a = threading.Thread(target=_run_a)
+    thread_a.start()
+    assert entered_worker.wait(timeout=5.0)
+
+    # While runner_a is in flight (no DB lock held), runner_b sees the active RUNNING claim.
+    results["b"] = runner_b.process(store.row)
+    allow_worker_finish.set()
+    thread_a.join(timeout=5.0)
+
+    assert results == {"a": True, "b": False}
+    assert len(worker.execute_calls) == 1
+    assert len(store.executions) == 1
+    assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_stale_runner_failure_does_not_release_newer_reclaimed_claim() -> None:
+    from datetime import timedelta
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    newer_claim_time = UNIT_TEST_NOW + timedelta(seconds=60)
+
+    class ReclaimedWhileFailingWorker(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            # Simulate a competing runner reclaiming the task with a newer updated_at.
+            parsed = ActionIntent.model_validate(intent)
+            existing = store.tasks[parsed.task_id]
+            store.tasks[parsed.task_id] = existing.model_copy(
+                update={"status": TaskStatus.RUNNING, "updated_at": newer_claim_time}
+            )
+            raise WorkerUnavailable("stale attempt failed")
+
+    runner = _runner(store, ReclaimedWhileFailingWorker())
+    assert runner.run_once() == 0
+    # The newer runner's RUNNING claim must remain intact.
+    assert store.tasks[intent.task_id].status is TaskStatus.RUNNING
+    assert store.tasks[intent.task_id].updated_at == newer_claim_time
