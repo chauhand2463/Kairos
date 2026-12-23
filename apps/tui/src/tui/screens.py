@@ -33,7 +33,9 @@ from tui.theme import (
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
+    decode_safe_body_preview,
     markup,
+    redact_headers,
     render_gradient_logo,
     render_progress_bar,
     short_timestamp,
@@ -526,7 +528,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
             self.query_one("#proxy-traffic-note", Static).update(
                 f"[{COLOR_DANGER}]▲ Proxy traffic unavailable[/]"
             )
-            self.query_one("#proxy-table", DataTable).clear(columns=True)
+            self.query_one("#proxy-traffic-table", DataTable).clear(columns=True)
             self.notify(
                 "Proxy traffic is unavailable. Check that the API and egress proxy are running.",
                 severity="warning",
@@ -570,13 +572,29 @@ class ProxyTrafficScreen(ModalScreen[None]):
             ("Created At", short_timestamp(exchange.created_at.isoformat())),
         ]
         if exchange.request_headers:
-            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+            fields.append(
+                (
+                    "Request Headers (redacted)",
+                    json.dumps(redact_headers(exchange.request_headers), indent=2),
+                )
+            )
         if exchange.request_body_b64:
-            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+            req_body, req_trunc = decode_safe_body_preview(exchange.request_body_b64)
+            label = "Request Body (redacted, truncated)" if req_trunc else "Request Body (redacted)"
+            fields.append((label, req_body))
         if exchange.response_headers:
-            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+            fields.append(
+                (
+                    "Response Headers (redacted)",
+                    json.dumps(redact_headers(exchange.response_headers), indent=2),
+                )
+            )
         if exchange.response_body_b64:
-            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+            res_body, res_trunc = decode_safe_body_preview(exchange.response_body_b64)
+            label = (
+                "Response Body (redacted, truncated)" if res_trunc else "Response Body (redacted)"
+            )
+            fields.append((label, res_body))
         self.app.push_screen(
             DetailScreen(
                 f"Proxy Exchange {exchange.exchange_id[:12]}",

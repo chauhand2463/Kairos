@@ -36,6 +36,7 @@ from textual.widgets import (
 
 from contracts.api_models import (
     AssessmentDetail,
+    AssessmentSummary,
     CreateAssessmentRequest,
     GenerateReportRequest,
     InventorySnapshot,
@@ -46,7 +47,9 @@ from contracts.api_models import (
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
 from contracts.enums import AssessmentState, Decision, ReportFormat
-from contracts.reporting import FindingReplay
+from contracts.finding import Finding
+from contracts.proxy import ProxyExchange
+from contracts.reporting import FindingReplay, ReportArtifact
 from tui.client import (
     FakeKairosClient,
     HttpKairosClient,
@@ -73,16 +76,26 @@ from tui.theme import (
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
+    bar_meter,
+    block_markup,
     decision_text,
+    decode_safe_body_preview,
     event_type_text,
     format_http_preview,
+    format_json_preview,
+    kv,
+    lifecycle_stepper,
     markup,
     method_text,
     pill_markup,
+    redact_headers,
     render_budget_bar,
     risk_text,
+    sev_badge,
     short_timestamp,
     state_text,
+    status_badge,
+    workspace_header_markup,
 )
 
 __all__ = [
@@ -291,11 +304,28 @@ class KairosApp(App[None]):
         self._inventory: InventorySnapshot | None = None
         self._replay_by_finding: dict[str, FindingReplay] = {}
         self._gateway_by_id: dict[str, AuditEvent] = {}
+        self._audit_by_id: dict[str, AuditEvent] = {}
+        self._audit_last_verified: bool | None = None
+        self._audit_last_reason: str | None = None
         self._events_by_id: dict[str, OutboxMessage] = {}
         self._events_order: list[OutboxMessage] = []
         self._event_filter = ""
+        self._event_category = "ALL"
+        self._findings_list: list[Finding] = []
+        self._findings_filter_query = ""
+        self._findings_filter_severity = "ALL"
+        self._reports_list: list[ReportArtifact] = []
+        self._proxy_items: list[ProxyExchange] = []
+        self._proxy_total: int = 0
+        self._proxy_filter_query = ""
+        self._proxy_filter_decision = "ALL"
+        self._proxy_scope_selected = False
+        self._proxy_last_query_key: tuple[str, str, str | None] | None = None
+        self._assessment_summaries: list[AssessmentSummary] = []
+        self._assessment_filter_query = ""
+        self._assessment_filter_group = "ALL"
         self._event_task: asyncio.Task[None] | None = None
-        self._stream_state: str = "idle"  # idle | live | error
+        self._stream_state: str = "idle"  # idle | connecting | live | error
         self._available = False
         self._last_health: SystemHealth | None = None
         self._pulse_index = 0
@@ -321,8 +351,42 @@ class KairosApp(App[None]):
                     yield Static("—\nactive", id="stat-active", classes="stat stat-teal")
                     yield Static("—\naudit chain", id="stat-audit", classes="stat stat-ok")
                     yield Static("—\nengine", id="stat-engine", classes="stat stat-indigo")
+                with Vertical(id="dashboard-panel"):
+                    yield Static(
+                        f"[{TEXT_MUTED}]Loading operational overview from Application API…[/]",
+                        id="dashboard-head",
+                    )
+                    with Horizontal(id="dashboard-grid"):
+                        yield Static("", id="dashboard-lifecycle", classes="dash-col")
+                        yield Static("", id="dashboard-severity", classes="dash-col")
                 yield Static("Assessments", id="assessments-title", classes="section-title")
+                with Horizontal(id="assessments-toolbar"):
+                    yield Input(
+                        id="assessments-search",
+                        placeholder="Search assessment name, ID, origin, or state… (press /)",
+                    )
+                    yield Button("Clear", id="assessments-filter-clear")
+                    for group_id, label in (
+                        ("all", "ALL"),
+                        ("active", "ACTIVE"),
+                        ("paused", "PAUSED"),
+                        ("done", "DONE"),
+                        ("failed", "FAILED"),
+                    ):
+                        chip_classes = "filter-chip -active" if group_id == "all" else "filter-chip"
+                        yield Button(label, id=f"asmt-filter-{group_id}", classes=chip_classes)
                 yield DataTable(id="assessments-table", classes="status-table", cursor_type="row")
+                with Vertical(id="assessments-inspector"):
+                    yield Static(
+                        f"[{TEXT_MUTED}]Select an assessment row to inspect lifecycle progress, "
+                        f"scope, and request budget.[/]",
+                        id="assessments-inspector-head",
+                    )
+                    yield Static("", id="assessments-stepper")
+                    yield Static("", id="assessments-budget")
+                    with Horizontal(id="assessments-meta-grid"):
+                        yield Static("", id="assessments-meta-left", classes="asmt-meta-col")
+                        yield Static("", id="assessments-meta-right", classes="asmt-meta-col")
                 yield Static(id="assessments-note", classes="footnote")
 
             with (
@@ -405,9 +469,27 @@ class KairosApp(App[None]):
                         placeholder="Filter events by type or payload… (press /)",
                     )
                     yield Button("Clear", id="events-filter-clear")
+                with Horizontal(id="events-categories"):
+                    for cat_id, cat_label in (
+                        ("all", "ALL"),
+                        ("assessment", "ASSESSMENT"),
+                        ("policy", "POLICY"),
+                        ("evidence", "EVIDENCE"),
+                        ("report", "REPORT"),
+                        ("gateway", "GATEWAY"),
+                        ("tool", "TOOL"),
+                    ):
+                        chip_cls = "filter-chip -active" if cat_id == "all" else "filter-chip"
+                        yield Button(cat_label, id=f"evt-cat-{cat_id}", classes=chip_cls)
                 yield DataTable(
                     id="events-table", classes="status-table tall-table", cursor_type="row"
                 )
+                with Vertical(id="event-inspector", classes="workspace-inspector"):
+                    yield Static(
+                        f"[{TEXT_MUTED}]Select an event row to inspect its structured JSON payload.[/]",
+                        id="event-inspector-head",
+                    )
+                    yield Static("", id="event-inspector-json")
                 yield Static(id="events-note", classes="footnote")
 
             with (
@@ -425,6 +507,9 @@ class KairosApp(App[None]):
                         id="evidence-preview",
                         classes="panel-body",
                     )
+                    with Horizontal(id="evidence-http-grid"):
+                        yield Static("", id="evidence-req-pane", classes="evidence-http-pane")
+                        yield Static("", id="evidence-res-pane", classes="evidence-http-pane")
 
             with (
                 TabPane("5 Audit", id="audit"),
@@ -434,6 +519,13 @@ class KairosApp(App[None]):
                 yield DataTable(
                     id="audit-table", classes="status-table tall-table", cursor_type="row"
                 )
+                with Vertical(id="audit-inspector", classes="workspace-inspector"):
+                    yield Static(
+                        f"[{TEXT_MUTED}]Select an audit row to inspect its hash-chain trace.[/]",
+                        id="audit-inspector-head",
+                    )
+                    yield Static("", id="audit-inspector-chain")
+                    yield Static("", id="audit-inspector-meta")
                 yield Static(
                     f"[{TEXT_MUTED}]Press Enter on any row to inspect the full hash-chained "
                     f"audit record.[/]",
@@ -448,6 +540,20 @@ class KairosApp(App[None]):
                 yield Static(id="reports-banner", classes="banner")
                 with Vertical(classes="section-card"):
                     yield Static("Findings", id="reports-findings-title", classes="section-title")
+                    with Horizontal(id="findings-toolbar"):
+                        yield Input(
+                            id="findings-search",
+                            placeholder="Filter findings by title, CWE, OWASP, or URL…",
+                        )
+                        for sev_id, sev_label in (
+                            ("all", "ALL"),
+                            ("critical", "CRIT"),
+                            ("high", "HIGH"),
+                            ("medium", "MED"),
+                            ("low", "LOW"),
+                        ):
+                            chip_cls = "filter-chip -active" if sev_id == "all" else "filter-chip"
+                            yield Button(sev_label, id=f"fnd-sev-{sev_id}", classes=chip_cls)
                     yield Static(
                         f"[{TEXT_MUTED}]Press Enter on a finding to open its replay: "
                         f"validations, provenance and limitations.[/]",
@@ -459,6 +565,20 @@ class KairosApp(App[None]):
                         classes="status-table compact-table",
                         cursor_type="row",
                     )
+                    with Vertical(id="finding-inspector", classes="workspace-inspector"):
+                        yield Static(
+                            f"[{TEXT_MUTED}]Select a finding row to inspect severity, "
+                            f"verification state, and remediation.[/]",
+                            id="finding-inspector-head",
+                        )
+                        with Horizontal(classes="inspector-meta-grid"):
+                            yield Static(
+                                "", id="finding-inspector-left", classes="inspector-meta-col"
+                            )
+                            yield Static(
+                                "", id="finding-inspector-right", classes="inspector-meta-col"
+                            )
+                        yield Static("", id="finding-inspector-body")
                 with Vertical(classes="section-card"):
                     yield Static(
                         "Report artifacts", id="reports-artifacts-title", classes="section-title"
@@ -466,6 +586,13 @@ class KairosApp(App[None]):
                     yield DataTable(
                         id="reports-table", classes="status-table compact-table", cursor_type="row"
                     )
+                    with Vertical(id="report-inspector", classes="workspace-inspector"):
+                        yield Static(
+                            f"[{TEXT_MUTED}]Select a report artifact to inspect metadata "
+                            f"or press Enter to preview stored bytes.[/]",
+                            id="report-inspector-head",
+                        )
+                        yield Static("", id="report-inspector-meta")
                 with Horizontal(id="reports-actions"):
                     yield Button("Generate JSON", id="reports-generate-json")
                     yield Button("Generate Markdown", id="reports-generate-markdown")
@@ -481,16 +608,37 @@ class KairosApp(App[None]):
                 yield Static(id="proxy-banner", classes="banner")
                 yield Static(
                     "[bold #00ff88]PROXY TRAFFIC · HTTP HISTORY[/]  "
-                    "[#94a3b8]·  every request/response captured by the egress proxy[/]",
+                    "[#94a3b8]·  server-filtered egress proxy exchanges (raw logs, unverified)[/]",
                     id="proxy-title",
                     classes="section-title",
                 )
+                with Horizontal(id="proxy-toolbar"):
+                    yield Input(
+                        id="proxy-search",
+                        placeholder="Search URL, method, error, or assessment… (press /)",
+                    )
+                    yield Button("Clear", id="proxy-clear")
+                    for dec_id, dec_label in (("all", "ALL"), ("allow", "ALLOW"), ("deny", "DENY")):
+                        chip_cls = "filter-chip -active" if dec_id == "all" else "filter-chip"
+                        yield Button(dec_label, id=f"px-dec-{dec_id}", classes=chip_cls)
+                    yield Button("THIS ASMT", id="proxy-scope-chip", classes="filter-chip")
+                with Horizontal(id="proxy-split"):
+                    with Vertical(id="proxy-list-pane"):
+                        yield DataTable(
+                            id="proxy-table",
+                            classes="status-table tall-table",
+                            cursor_type="row",
+                        )
+                    with Vertical(id="proxy-inspector-pane", classes="workspace-inspector"):
+                        yield Static(
+                            f"[{TEXT_MUTED}]Select a proxy exchange to inspect redacted "
+                            f"headers and body previews.[/]",
+                            id="proxy-inspector-head",
+                        )
+                        yield Static("", id="proxy-inspector-meta")
+                        yield Static("", id="proxy-inspector-req")
+                        yield Static("", id="proxy-inspector-res")
                 yield Static(id="proxy-note", classes="footnote")
-                yield DataTable(
-                    id="proxy-table",
-                    classes="status-table tall-table",
-                    cursor_type="row",
-                )
                 with Horizontal(id="proxy-actions"):
                     yield Button("Refresh", id="proxy-refresh")
 
@@ -563,6 +711,11 @@ class KairosApp(App[None]):
                 yield Static(id="create-note", classes="footnote")
 
             with TabPane("0 Help", id="help"), VerticalScroll(id="help-scroll"):
+                with Vertical(id="runtime-settings-card"):
+                    yield Static(
+                        f"[{TEXT_MUTED}]Loading safe read-only runtime summary…[/]",
+                        id="runtime-settings-body",
+                    )
                 yield Markdown(HELP_MARKDOWN, id="help-markdown")
         yield Footer()
 
@@ -721,6 +874,15 @@ class KairosApp(App[None]):
 
     def action_focus_filter(self) -> None:
         tabs = self.query_one("#tabs", TabbedContent)
+        if tabs.active == "assessments":
+            self.query_one("#assessments-search", Input).focus()
+            return
+        if tabs.active == "reports":
+            self.query_one("#findings-search", Input).focus()
+            return
+        if tabs.active == "proxy":
+            self.query_one("#proxy-search", Input).focus()
+            return
         if tabs.active != "events":
             tabs.active = "events"
         self.query_one("#events-filter", Input).focus()
@@ -825,64 +987,194 @@ class KairosApp(App[None]):
         assessment_id = str(event.row_key.value)
         self._select_assessment(assessment_id)
 
+    @on(DataTable.RowHighlighted, "#assessments-table")
+    def _on_assessment_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        assessment_id = str(event.row_key.value)
+        self._render_assessment_inspector(self._find_summary(assessment_id))
+
+    @on(Input.Changed, "#assessments-search")
+    def _on_assessments_search_changed(self, event: Input.Changed) -> None:
+        self._assessment_filter_query = event.value.strip().lower()
+        self._render_assessments_table()
+
+    @on(Button.Pressed, "#assessments-filter-clear")
+    def _on_assessments_filter_clear(self) -> None:
+        self._assessment_filter_query = ""
+        self._assessment_filter_group = "ALL"
+        self.query_one("#assessments-search", Input).value = ""
+        self._sync_assessment_filter_chips()
+        self._render_assessments_table()
+
+    @on(
+        Button.Pressed,
+        "#asmt-filter-all, #asmt-filter-active, #asmt-filter-paused, "
+        "#asmt-filter-done, #asmt-filter-failed",
+    )
+    def _on_assessments_filter_chip(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        group = button_id.removeprefix("asmt-filter-").upper()
+        if group:
+            self._assessment_filter_group = group
+            self._sync_assessment_filter_chips()
+            self._render_assessments_table()
+
     @on(DataTable.RowSelected, "#evidence-table")
     def _on_evidence_selected(self, event: DataTable.RowSelected) -> None:
         if event.row_key is None:
             return
-        evidence_id = str(event.row_key.value)
+        self._load_evidence_inspector(str(event.row_key.value))
+
+    @on(DataTable.RowHighlighted, "#evidence-table")
+    def _on_evidence_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        self._load_evidence_inspector(str(event.row_key.value))
+
+    def _load_evidence_inspector(self, evidence_id: str) -> None:
+        preview = self.query_one("#evidence-preview", Static)
+        req_pane = self.query_one("#evidence-req-pane", Static)
+        res_pane = self.query_one("#evidence-res-pane", Static)
         try:
             view = self._client.get_evidence(evidence_id)
         except KairosClientError as exc:
+            preview.update(
+                f"[bold {COLOR_DANGER}]▲ EVIDENCE UNAVAILABLE[/]   {markup(evidence_id)}\n"
+                f"[{TEXT_SECONDARY}]{markup(exc)}[/]"
+            )
+            req_pane.update(f"[{TEXT_MUTED}]Request preview unavailable.[/]")
+            res_pane.update(f"[{TEXT_MUTED}]Response preview unavailable.[/]")
             self.notify(str(exc), severity="error", markup=False)
             return
+
+        ev = view.evidence
         badge = (
             f"[bold {COLOR_SUCCESS}]✓ SHA-256 VERIFIED[/]"
             if view.integrity_verified
             else f"[bold {COLOR_DANGER}]▲ INTEGRITY NOT VERIFIED[/]"
         )
-        parts: list[str] = [
-            f"[bold {ACCENT_CYAN}]{escape(evidence_id)}[/]   {badge}",
-            (
-                f"[{TEXT_SECONDARY}]Type:[/] [bold]{escape(view.evidence.type.value)}[/]   "
-                f"[{TEXT_SECONDARY}]Observed:[/] "
-                f"{escape(short_timestamp(view.evidence.observed_at.isoformat()))}"
-            ),
-            (
-                f"[{TEXT_SECONDARY}]Target:[/] "
-                f"{escape(view.evidence.target.method)} {escape(view.evidence.target.url)}"
-            ),
-            (f"[{TEXT_SECONDARY}]Auth profile:[/] {escape(view.evidence.context.auth_profile)}"),
-        ]
+        skill_label = (
+            f"{ev.context.skill_id}@{ev.context.skill_version}" if ev.context.skill_id else "—"
+        )
+        req_first_line = (
+            view.redacted_request_preview.splitlines()[0] if view.redacted_request_preview else "—"
+        )
+        preview.update(
+            "\n".join(
+                [
+                    f"[bold {ACCENT_CYAN}]{markup(ev.evidence_id)}[/]   {badge}",
+                    kv("Assessment", ev.assessment_id, 14) + "   " + kv("Task", ev.task_id, 8),
+                    kv("Type", ev.type.value, 14)
+                    + "   "
+                    + kv("Observed", short_timestamp(ev.observed_at.isoformat()), 10),
+                    kv("Target", f"{ev.target.method} {ev.target.url}", 14),
+                    kv("Request", req_first_line, 14),
+                    kv("Auth profile", ev.context.auth_profile, 14)
+                    + "   "
+                    + kv("Skill", skill_label, 8),
+                    kv("Algorithm", ev.integrity.algorithm, 14),
+                    kv("Req SHA-256", ev.integrity.request_hash, 14),
+                    kv("Res SHA-256", ev.integrity.response_hash or "—", 14),
+                    f"[{TEXT_MUTED}]Note: Integrity verified confirms stored artifact hashes, "
+                    f"not vulnerability confirmation. Previews are server-redacted and capped.[/]",
+                ]
+            )
+        )
         if view.redacted_request_preview:
-            parts.append(
-                f"\n[bold {ACCENT_INDIGO}]── Request (redacted) ──[/]\n"
+            req_trunc = (
+                f"\n[{COLOR_WARNING}]… truncated at preview limit[/]"
+                if len(view.redacted_request_preview) >= 4000
+                else ""
+            )
+            req_pane.update(
+                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST PREVIEW[/]\n"
                 + format_http_preview(view.redacted_request_preview)
+                + req_trunc
+            )
+        else:
+            req_pane.update(
+                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST PREVIEW[/]\n"
+                f"[{TEXT_MUTED}](unavailable or empty)[/]"
             )
         if view.redacted_response_preview:
-            parts.append(
-                f"\n[bold {ACCENT_TEAL}]── Response (redacted) ──[/]\n"
-                + format_http_preview(view.redacted_response_preview)
+            res_trunc = (
+                f"\n[{COLOR_WARNING}]… truncated at preview limit[/]"
+                if len(view.redacted_response_preview) >= 4000
+                else ""
             )
-        self.query_one("#evidence-preview", Static).update("\n".join(parts))
+            res_pane.update(
+                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE PREVIEW[/]\n"
+                + format_http_preview(view.redacted_response_preview)
+                + res_trunc
+            )
+        else:
+            res_pane.update(
+                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE PREVIEW[/]\n"
+                f"[{TEXT_MUTED}](no response artifact captured)[/]"
+            )
 
     @on(DataTable.RowSelected, "#audit-table")
     def _on_audit_selected(self, event: DataTable.RowSelected) -> None:
         if event.row_key is None:
             return
         audit_id = str(event.row_key.value)
-        try:
-            events = self._client.list_audit()
-        except KairosClientError as exc:
-            self.notify(str(exc), severity="error", markup=False)
-            return
-        audit_event = next((item for item in events.items if item.event_id == audit_id), None)
+        audit_event = self._audit_by_id.get(audit_id)
         if audit_event is None:
             self.notify("Audit event is no longer loaded; refresh first.", severity="warning")
             return
+        self._render_audit_inspector(audit_event)
         self._open_detail(
             f"Audit event {audit_event.event_id}",
             _contract_fields(audit_event),
             subtitle="append-only hash-chained audit record",
+        )
+
+    @on(DataTable.RowHighlighted, "#audit-table")
+    def _on_audit_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        self._render_audit_inspector(self._audit_by_id.get(str(event.row_key.value)))
+
+    def _render_audit_inspector(self, audit_event: AuditEvent | None) -> None:
+        head = self.query_one("#audit-inspector-head", Static)
+        chain = self.query_one("#audit-inspector-chain", Static)
+        meta = self.query_one("#audit-inspector-meta", Static)
+        if audit_event is None:
+            head.update(f"[{TEXT_MUTED}]Select an audit row to inspect its hash-chain trace.[/]")
+            chain.update("")
+            meta.update("")
+            return
+        if self._audit_last_verified is True:
+            verify_badge = status_badge("VERIFIED")
+        elif self._audit_last_verified is False:
+            verify_badge = status_badge("INVALID")
+        else:
+            verify_badge = status_badge("UNAVAILABLE")
+        head.update(
+            f"[bold {ACCENT_CYAN}]{markup(audit_event.event_id)}[/]  "
+            f"[{TEXT_MUTED}]·[/]  {markup(audit_event.event_type)}  "
+            f"[{TEXT_MUTED}]·[/]  {verify_badge}"
+        )
+        chain.update(
+            kv("Prev hash", audit_event.prev_hash, 12)
+            + "\n"
+            + kv("Event hash", audit_event.hash, 12)
+        )
+        meta.update(
+            "\n".join(
+                [
+                    kv("Actor", audit_event.actor, 12)
+                    + "   "
+                    + kv("Action", audit_event.action, 10),
+                    kv("Assessment", audit_event.assessment_id or "—", 12)
+                    + "   "
+                    + kv("Decision", audit_event.decision or "—", 10),
+                    kv("Timestamp", short_timestamp(audit_event.timestamp.isoformat()), 12)
+                    + "   "
+                    + kv("Policy ver", audit_event.policy_version or "—", 10),
+                ]
+            )
         )
 
     @on(DataTable.RowSelected, "#gateway-table")
@@ -1006,7 +1298,54 @@ class KairosApp(App[None]):
 
     @on(Button.Pressed, "#proxy-refresh")
     def _on_proxy_refresh(self) -> None:
+        self._refresh_proxy_traffic(force=True)
+
+    @on(Input.Submitted, "#proxy-search")
+    def _on_proxy_search_submitted(self, event: Input.Submitted) -> None:
+        self._proxy_filter_query = event.value.strip()
         self._refresh_proxy_traffic()
+
+    @on(Input.Changed, "#proxy-search")
+    def _on_proxy_search_changed(self, event: Input.Changed) -> None:
+        self._proxy_filter_query = event.value.strip()
+
+    @on(Button.Pressed, "#proxy-clear")
+    def _on_proxy_clear(self) -> None:
+        self._proxy_filter_query = ""
+        self._proxy_filter_decision = "ALL"
+        self._proxy_scope_selected = False
+        self.query_one("#proxy-search", Input).value = ""
+        self._sync_proxy_filter_chips()
+        self._refresh_proxy_traffic(force=True)
+
+    @on(Button.Pressed, "#px-dec-all, #px-dec-allow, #px-dec-deny")
+    def _on_proxy_decision_chip(self, event: Button.Pressed) -> None:
+        dec = (event.button.id or "").removeprefix("px-dec-").upper()
+        if dec:
+            self._proxy_filter_decision = dec
+            self._sync_proxy_filter_chips()
+            self._refresh_proxy_traffic()
+
+    @on(Button.Pressed, "#proxy-scope-chip")
+    def _on_proxy_scope_chip(self) -> None:
+        self._proxy_scope_selected = not self._proxy_scope_selected
+        self._sync_proxy_filter_chips()
+        self._refresh_proxy_traffic()
+
+    def _sync_proxy_filter_chips(self) -> None:
+        active = self._proxy_filter_decision.lower()
+        for dec_id in ("all", "allow", "deny"):
+            self.query_one(f"#px-dec-{dec_id}", Button).set_class(dec_id == active, "-active")
+        self.query_one("#proxy-scope-chip", Button).set_class(self._proxy_scope_selected, "-active")
+
+    @on(DataTable.RowHighlighted, "#proxy-table")
+    def _on_proxy_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        exchange_id = str(event.row_key.value)
+        exchange = next((e for e in self._proxy_items if e.exchange_id == exchange_id), None)
+        if exchange is not None:
+            self._render_proxy_inspector(exchange)
 
     @on(DataTable.RowSelected, "#proxy-table")
     def _on_proxy_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -1018,6 +1357,7 @@ class KairosApp(App[None]):
         except Exception:
             self.notify("Proxy exchange unavailable. Refresh and try again.", severity="warning")
             return
+        self._render_proxy_inspector(exchange)
         fields: list[tuple[str, object]] = [
             ("Exchange ID", exchange.exchange_id),
             ("Assessment", exchange.assessment_id),
@@ -1031,17 +1371,33 @@ class KairosApp(App[None]):
             ("Created At", short_timestamp(exchange.created_at.isoformat())),
         ]
         if exchange.request_headers:
-            fields.append(("Request Headers", json.dumps(exchange.request_headers, indent=2)))
+            fields.append(
+                (
+                    "Request Headers (redacted)",
+                    json.dumps(redact_headers(exchange.request_headers), indent=2),
+                )
+            )
         if exchange.request_body_b64:
-            fields.append(("Request Body (b64)", exchange.request_body_b64[:2000]))
+            req_body, req_trunc = decode_safe_body_preview(exchange.request_body_b64)
+            label = "Request Body (redacted, truncated)" if req_trunc else "Request Body (redacted)"
+            fields.append((label, req_body))
         if exchange.response_headers:
-            fields.append(("Response Headers", json.dumps(exchange.response_headers, indent=2)))
+            fields.append(
+                (
+                    "Response Headers (redacted)",
+                    json.dumps(redact_headers(exchange.response_headers), indent=2),
+                )
+            )
         if exchange.response_body_b64:
-            fields.append(("Response Body (b64)", exchange.response_body_b64[:2000]))
+            res_body, res_trunc = decode_safe_body_preview(exchange.response_body_b64)
+            label = (
+                "Response Body (redacted, truncated)" if res_trunc else "Response Body (redacted)"
+            )
+            fields.append((label, res_body))
         self._open_detail(
             f"Proxy Exchange {exchange.exchange_id[:12]}",
             fields,
-            subtitle="captured by egress proxy · raw proxy log",
+            subtitle="captured by egress proxy · raw proxy log (not integrity-verified)",
         )
 
     @on(Input.Changed, "#events-filter")
@@ -1054,7 +1410,61 @@ class KairosApp(App[None]):
         filter_input = self.query_one("#events-filter", Input)
         filter_input.value = ""
         self._event_filter = ""
+        self._event_category = "ALL"
+        self._sync_event_category_chips()
         self._render_events_table()
+
+    @on(
+        Button.Pressed,
+        "#evt-cat-all, #evt-cat-assessment, #evt-cat-policy, #evt-cat-evidence, "
+        "#evt-cat-report, #evt-cat-gateway, #evt-cat-tool",
+    )
+    def _on_event_category_chip(self, event: Button.Pressed) -> None:
+        cat = (event.button.id or "").removeprefix("evt-cat-").upper()
+        if cat:
+            self._event_category = cat
+            self._sync_event_category_chips()
+            self._render_events_table()
+
+    def _sync_event_category_chips(self) -> None:
+        active = self._event_category.lower()
+        for cat_id in ("all", "assessment", "policy", "evidence", "report", "gateway", "tool"):
+            self.query_one(f"#evt-cat-{cat_id}", Button).set_class(cat_id == active, "-active")
+
+    @on(Input.Changed, "#findings-search")
+    def _on_findings_search_changed(self, event: Input.Changed) -> None:
+        self._findings_filter_query = event.value.strip().lower()
+        self._render_findings_table()
+
+    @on(
+        Button.Pressed,
+        "#fnd-sev-all, #fnd-sev-critical, #fnd-sev-high, #fnd-sev-medium, #fnd-sev-low",
+    )
+    def _on_findings_severity_chip(self, event: Button.Pressed) -> None:
+        sev = (event.button.id or "").removeprefix("fnd-sev-").upper()
+        if sev:
+            self._findings_filter_severity = sev
+            for sev_id in ("all", "critical", "high", "medium", "low"):
+                self.query_one(f"#fnd-sev-{sev_id}", Button).set_class(
+                    sev_id == sev.lower(), "-active"
+                )
+            self._render_findings_table()
+
+    @on(DataTable.RowHighlighted, "#reports-findings-table")
+    def _on_finding_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        finding_id = str(event.row_key.value)
+        finding = next((f for f in self._findings_list if f.finding_id == finding_id), None)
+        self._render_finding_inspector(finding)
+
+    @on(DataTable.RowHighlighted, "#reports-table")
+    def _on_report_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        report_id = str(event.row_key.value)
+        artifact = next((r for r in self._reports_list if r.report_id == report_id), None)
+        self._render_report_inspector(artifact)
 
     @on(Checkbox.Changed, "#create-private")
     def _on_private_changed(self, event: Checkbox.Changed) -> None:
@@ -1201,6 +1611,7 @@ class KairosApp(App[None]):
         except KairosClientError as exc:
             self._available = False
             self._last_health = None
+            self._assessment_summaries = []
             self._stream_state = "error"
             health_banner.set_class(True, "-error")
             health_banner.set_class(False, "-ok")
@@ -1212,15 +1623,29 @@ class KairosApp(App[None]):
             self._set_stat("stat-active", "—", "active", color=COLOR_DANGER)
             self._set_stat("stat-audit", "UNKNOWN", "audit chain", color=COLOR_DANGER)
             self._set_stat("stat-engine", "offline", "engine", color=COLOR_DANGER)
+            self.query_one("#assessments-table", DataTable).clear(columns=True)
+            self.query_one("#assessments-inspector-head", Static).update(
+                f"[bold {COLOR_DANGER}]▲ ASSESSMENT DATA UNAVAILABLE[/]"
+            )
+            self.query_one("#assessments-stepper", Static).update(
+                f"[{TEXT_MUTED}]Lifecycle state unknown while API is unreachable.[/]"
+            )
+            self.query_one("#assessments-budget", Static).update("")
+            self.query_one("#assessments-meta-left", Static).update("")
+            self.query_one("#assessments-meta-right", Static).update("")
             self.query_one("#assessments-note", Static).update(
                 f"[{COLOR_DANGER}]No live data. Incomplete or failed reads are never shown as clean.[/]"
             )
+            self._render_dashboard(stale=True)
+            self._render_runtime_settings()
             return
 
         self._available = True
         self._last_health = health
         self._render_health_banner(health)
+        self._render_runtime_settings()
 
+        self._assessment_summaries = list(summary.items)
         active_count = sum(
             1
             for item in summary.items
@@ -1247,15 +1672,194 @@ class KairosApp(App[None]):
             "stat-engine", health.workflow_engine, "workflow engine", color=ACCENT_INDIGO
         )
 
-        self.query_one("#assessments-title", Static).update(
-            self._section_heading("Assessments", summary.total)
+        self._render_assessments_table()
+        if self._selected_id is None and summary.items:
+            self._select_assessment(summary.items[0].assessment.assessment_id)
+        elif self._selected_id is not None:
+            self._load_detail(self._selected_id)
+            self._refresh_events(self._selected_id)
+            self._refresh_reports(self._selected_id)
+            self._render_assessment_inspector(self._find_summary(self._selected_id))
+        self._refresh_audit()
+        self._refresh_gateway()
+        self._refresh_proxy_traffic(force=True)
+        self._render_dashboard()
+
+    def _render_dashboard(self, *, stale: bool = False) -> None:
+        head = self.query_one("#dashboard-head", Static)
+        lifecycle = self.query_one("#dashboard-lifecycle", Static)
+        severity = self.query_one("#dashboard-severity", Static)
+        if stale or not self._available or self._last_health is None:
+            head.update(
+                f"[bold {COLOR_DANGER}]OPERATIONAL OVERVIEW · UNAVAILABLE[/]  "
+                f"[{TEXT_MUTED}]cached/stale values are never shown as current[/]"
+            )
+            lifecycle.update("")
+            severity.update("")
+            return
+
+        items = self._assessment_summaries
+        total = len(items)
+        active = sum(1 for item in items if self._assessment_matches_group(item, "ACTIVE"))
+        paused = sum(1 for item in items if item.paused)
+        done = sum(1 for item in items if self._assessment_matches_group(item, "DONE"))
+        failed = sum(1 for item in items if self._assessment_matches_group(item, "FAILED"))
+        allow_cnt = sum(1 for ex in self._proxy_items if ex.decision == Decision.ALLOW)
+        deny_cnt = sum(1 for ex in self._proxy_items if ex.decision == Decision.DENY)
+
+        head.update(
+            workspace_header_markup(
+                "Operational Overview",
+                f"returned set: {total} assessment(s)",
+                f"proxy window: {allow_cnt} ALLOW / {deny_cnt} DENY",
+            )
         )
+        lifecycle.update(
+            "\n".join(
+                [
+                    f"[bold {ACCENT_CYAN}]LIFECYCLE (returned set)[/]",
+                    f"[{ACCENT_TEAL}]ACTIVE  [/] {bar_meter(active, total, 12, ACCENT_TEAL)} {active}",
+                    f"[{COLOR_WARNING}]PAUSED  [/] {bar_meter(paused, total, 12, COLOR_WARNING)} {paused}",
+                    f"[{COLOR_SUCCESS}]DONE    [/] {bar_meter(done, total, 12, COLOR_SUCCESS)} {done}",
+                    f"[{COLOR_DANGER}]BLK/FAIL[/] {bar_meter(failed, total, 12, COLOR_DANGER)} {failed}",
+                ]
+            )
+        )
+        selected_findings = self._findings_list
+        sev_counts = {
+            sev: sum(1 for f in selected_findings if f.severity.rating.value.upper() == sev)
+            for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+        }
+        ver_cnt = sum(1 for f in selected_findings if f.proof.verified)
+        f_total = len(selected_findings)
+        scope_label = self._selected_id or "none selected"
+        severity.update(
+            "\n".join(
+                [
+                    f"[bold {ACCENT_CYAN}]FINDINGS ({markup(scope_label)})[/]",
+                    f"[{COLOR_DANGER}]CRIT[/] {bar_meter(sev_counts['CRITICAL'], f_total, 12, COLOR_DANGER)} {sev_counts['CRITICAL']}   "
+                    f"[{COLOR_SUCCESS}]VERIFIED[/] {ver_cnt}/{f_total}",
+                    f"[#fb923c]HIGH[/] {bar_meter(sev_counts['HIGH'], f_total, 12, '#fb923c')} {sev_counts['HIGH']}",
+                    f"[{COLOR_WARNING}]MED [/] {bar_meter(sev_counts['MEDIUM'], f_total, 12, COLOR_WARNING)} {sev_counts['MEDIUM']}",
+                    f"[{ACCENT_CYAN}]LOW [/] {bar_meter(sev_counts['LOW'], f_total, 12, ACCENT_CYAN)} {sev_counts['LOW']}",
+                ]
+            )
+        )
+
+    def _render_runtime_settings(self) -> None:
+        body = self.query_one("#runtime-settings-body", Static)
+        health = self._last_health
+        if health is None:
+            body.update(
+                f"[bold {ACCENT_CYAN}]READ-ONLY RUNTIME SUMMARY[/]\n"
+                f"[{COLOR_WARNING}]API unavailable — runtime configuration cannot be read.[/]\n"
+                f"[{TEXT_MUTED}]Secrets, tokens, database URLs, and vault paths are never "
+                f"exposed through the public API.[/]"
+            )
+            return
+        body.update(
+            "\n".join(
+                [
+                    f"[bold {ACCENT_CYAN}]READ-ONLY RUNTIME SUMMARY[/]  "
+                    f"[{TEXT_MUTED}](allowlisted non-secret /health fields only)[/]",
+                    kv("Status", health.status, 18) + "   " + kv("Version", health.version, 14),
+                    kv("Workflow engine", health.workflow_engine, 18)
+                    + "   "
+                    + kv("Active asmt", health.active_assessments, 14),
+                    kv("Database", "OK" if health.database_ok else "DOWN", 18)
+                    + "   "
+                    + kv("Object store", "OK" if health.object_store_ok else "DOWN", 14),
+                    kv("Egress proxy", "OK" if health.egress_proxy_ok else "DOWN", 18)
+                    + "   "
+                    + kv("Audit chain", "VALID" if health.audit_chain_valid else "INVALID", 14),
+                    f"[{TEXT_MUTED}]Detailed server settings, secrets, tokens, DB credentials, "
+                    f"and filesystem paths are not exposed by the public API.[/]",
+                ]
+            )
+        )
+
+    @staticmethod
+    def _assessment_matches_group(item: AssessmentSummary, group: str) -> bool:
+        if group == "ALL":
+            return True
+        state = item.assessment.state.value.upper()
+        if group == "PAUSED":
+            return item.paused
+        if group == "DONE":
+            return state in {"COMPLETED", "COMPLETED_WITH_LIMITATIONS"}
+        if group == "FAILED":
+            return state in {"BLOCKED", "FAILED", "CANCELLED", "PARTIAL_FAILURE"}
+        if group == "ACTIVE":
+            return not item.paused and state not in {
+                "COMPLETED",
+                "COMPLETED_WITH_LIMITATIONS",
+                "BLOCKED",
+                "FAILED",
+                "CANCELLED",
+                "PARTIAL_FAILURE",
+            }
+        return True
+
+    def _filtered_assessments(self) -> list[AssessmentSummary]:
+        needle = self._assessment_filter_query
+        group = self._assessment_filter_group
+        matched: list[AssessmentSummary] = []
+        for item in self._assessment_summaries:
+            if not self._assessment_matches_group(item, group):
+                continue
+            if needle:
+                haystack = " ".join(
+                    (
+                        item.assessment.assessment_id,
+                        item.assessment.name,
+                        item.assessment.state.value,
+                        " ".join(item.origins),
+                        "paused" if item.paused else "",
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            matched.append(item)
+        return matched
+
+    def _find_summary(self, assessment_id: str | None) -> AssessmentSummary | None:
+        if assessment_id is None:
+            return None
+        return next(
+            (
+                item
+                for item in self._assessment_summaries
+                if item.assessment.assessment_id == assessment_id
+            ),
+            None,
+        )
+
+    def _sync_assessment_filter_chips(self) -> None:
+        active = self._assessment_filter_group.lower()
+        for group_id in ("all", "active", "paused", "done", "failed"):
+            chip = self.query_one(f"#asmt-filter-{group_id}", Button)
+            chip.set_class(group_id == active, "-active")
+
+    def _render_assessments_table(self) -> None:
+        filtered = self._filtered_assessments()
+        total = len(self._assessment_summaries)
+        filter_active = (
+            bool(self._assessment_filter_query) or self._assessment_filter_group != "ALL"
+        )
+        title_text = (
+            f"{self._section_heading('Assessments', len(filtered))}  "
+            f"[{TEXT_MUTED}]of {total} · filter {markup(self._assessment_filter_group)}[/]"
+            if filter_active
+            else self._section_heading("Assessments", total)
+        )
+        self.query_one("#assessments-title", Static).update(title_text)
+
         table = self.query_one("#assessments-table", DataTable)
         table.clear(columns=True)
         table.add_columns(
             "Assessment", "State", "Origins", "Tasks", "Evidence", "Findings", "Requests", "Paused"
         )
-        for item in summary.items:
+        for item in filtered:
             paused_cell = (
                 Text("◆ paused", style=f"bold {COLOR_WARNING}")
                 if item.paused
@@ -1266,7 +1870,6 @@ class KairosApp(App[None]):
                 if item.finding_count > 0
                 else Text("0", style=TEXT_MUTED)
             )
-            # task_count may differ from detail view; detail shows actual count
             task_cell = Text(str(item.task_count), style=TEXT_SECONDARY)
             table.add_row(
                 Text(item.assessment.name, style=f"bold {TEXT_PRIMARY}"),
@@ -1279,24 +1882,116 @@ class KairosApp(App[None]):
                 paused_cell,
                 key=item.assessment.assessment_id,
             )
-        self.query_one("#assessments-note", Static).update(
-            f"[{TEXT_MUTED}]Select a row for detail · "
-            f"[bold {ACCENT_CYAN}]s[/] start · "
-            f"[bold {ACCENT_CYAN}]p[/] pause · "
-            f"[bold {ACCENT_CYAN}]u[/] resume · "
-            f"[bold {ACCENT_CYAN}]c[/] cancel · "
-            f"[bold {ACCENT_CYAN}]k[/] policy check · "
-            f"[bold {ACCENT_CYAN}]r[/] refresh[/]"
+
+        if filter_active:
+            self.query_one("#assessments-note", Static).update(
+                f"[{TEXT_SECONDARY}]Showing {len(filtered)} of {total} assessment(s) "
+                f"(group={markup(self._assessment_filter_group)}"
+                + (
+                    f", query={markup(self._assessment_filter_query)}"
+                    if self._assessment_filter_query
+                    else ""
+                )
+                + f") · [bold {ACCENT_CYAN}]s[/] start · [bold {ACCENT_CYAN}]p[/] pause · "
+                f"[bold {ACCENT_CYAN}]u[/] resume · [bold {ACCENT_CYAN}]c[/] cancel · "
+                f"[bold {ACCENT_CYAN}]k[/] policy check · [bold {ACCENT_CYAN}]r[/] refresh[/]"
+            )
+        else:
+            self.query_one("#assessments-note", Static).update(
+                f"[{TEXT_MUTED}]Select a row for detail · "
+                f"[bold {ACCENT_CYAN}]/[/] search · "
+                f"[bold {ACCENT_CYAN}]s[/] start · "
+                f"[bold {ACCENT_CYAN}]p[/] pause · "
+                f"[bold {ACCENT_CYAN}]u[/] resume · "
+                f"[bold {ACCENT_CYAN}]c[/] cancel · "
+                f"[bold {ACCENT_CYAN}]k[/] policy check · "
+                f"[bold {ACCENT_CYAN}]r[/] refresh[/]"
+            )
+
+        selected = self._find_summary(self._selected_id)
+        if selected is not None and any(
+            item.assessment.assessment_id == selected.assessment.assessment_id for item in filtered
+        ):
+            self._render_assessment_inspector(selected)
+        elif filtered:
+            self._render_assessment_inspector(filtered[0])
+        else:
+            self._render_assessment_inspector(None)
+
+    def _render_assessment_inspector(self, item: AssessmentSummary | None) -> None:
+        head = self.query_one("#assessments-inspector-head", Static)
+        stepper = self.query_one("#assessments-stepper", Static)
+        budget = self.query_one("#assessments-budget", Static)
+        meta_left = self.query_one("#assessments-meta-left", Static)
+        meta_right = self.query_one("#assessments-meta-right", Static)
+
+        if item is None:
+            head.update(
+                f"[{TEXT_MUTED}]No assessments match the active filter. "
+                f"Press Clear or adjust the search query.[/]"
+            )
+            stepper.update("")
+            budget.update("")
+            meta_left.update("")
+            meta_right.update("")
+            return
+
+        assessment = item.assessment
+        state_val = assessment.state.value
+        head.update(
+            workspace_header_markup(
+                assessment.name,
+                assessment.assessment_id,
+                f"engagement {assessment.engagement_id}",
+            )
+            + "   "
+            + status_badge(state_val, paused=item.paused)
         )
-        if self._selected_id is None and summary.items:
-            self._select_assessment(summary.items[0].assessment.assessment_id)
-        elif self._selected_id is not None:
-            self._load_detail(self._selected_id)
-            self._refresh_events(self._selected_id)
-            self._refresh_reports(self._selected_id)
-        self._refresh_audit()
-        self._refresh_gateway()
-        self._refresh_proxy_traffic()
+        stepper.update(lifecycle_stepper(state_val, paused=item.paused))
+
+        safe_used = max(0, int(item.requests_used))
+        safe_max = max(0, int(item.max_total_requests))
+        if safe_max > 0:
+            pct = min(100, round((safe_used / safe_max) * 100))
+            meter_color = COLOR_DANGER if pct >= 90 else COLOR_WARNING if pct >= 70 else ACCENT_CYAN
+            meter = bar_meter(safe_used, safe_max, width=22, color=meter_color)
+            budget.update(
+                f"[{TEXT_MUTED}]REQUEST BUDGET[/]  {meter}  "
+                f"[{TEXT_PRIMARY}]{safe_used}/{safe_max}[/] "
+                f"[{TEXT_SECONDARY}]({pct}%)[/]"
+            )
+        else:
+            meter = bar_meter(0, 0, width=22)
+            budget.update(
+                f"[{TEXT_MUTED}]REQUEST BUDGET[/]  {meter}  "
+                f"[{TEXT_MUTED}]{safe_used}/— (limit unset)[/]"
+            )
+
+        origins_str = ", ".join(item.origins) if item.origins else "—"
+        meta_left.update(
+            "\n".join(
+                [
+                    kv("Origins", origins_str, 12),
+                    kv("State", state_val, 12),
+                    kv("Paused", "yes" if item.paused else "no", 12),
+                    kv(
+                        "Engine",
+                        self._last_health.workflow_engine if self._last_health else "—",
+                        12,
+                    ),
+                ]
+            )
+        )
+        meta_right.update(
+            "\n".join(
+                [
+                    kv("Tasks", item.task_count, 12),
+                    kv("Evidence", item.evidence_count, 12),
+                    kv("Findings", item.finding_count, 12),
+                    kv("Updated", short_timestamp(assessment.updated_at.isoformat()), 12),
+                ]
+            )
+        )
 
     def _set_stat(
         self, widget_id: str, value: str, label: str, *, color: str = ACCENT_CYAN
@@ -1318,6 +2013,7 @@ class KairosApp(App[None]):
         self._refresh_events(assessment_id)
         self._replay_by_finding.clear()
         self._refresh_reports(assessment_id)
+        self._render_assessment_inspector(self._find_summary(assessment_id))
 
     def _fill_policy_table(self, policy_rows: Sequence[tuple[str, str, str, str]]) -> None:
         self._fill_table(
@@ -1631,11 +2327,13 @@ class KairosApp(App[None]):
     def _render_events_banner(self, assessment_id: str, cursor_seq: int) -> None:
         dot = PULSE_FRAMES[self._pulse_index % len(PULSE_FRAMES)]
         if self._stream_state == "live":
-            stream_badge = f"[bold {COLOR_SUCCESS}]{dot} LIVE[/]"
+            stream_badge = f"[bold {COLOR_SUCCESS}]{dot} CONNECTED[/]"
+        elif self._stream_state == "connecting":
+            stream_badge = f"[bold {COLOR_WARNING}]… CONNECTING[/]"
         elif self._stream_state == "error":
-            stream_badge = f"[bold {COLOR_DANGER}]▲ STREAM INTERRUPTED[/]"
+            stream_badge = f"[bold {COLOR_DANGER}]▲ UNAVAILABLE[/]"
         else:
-            stream_badge = f"[{TEXT_MUTED}]○ IDLE[/]"
+            stream_badge = f"[{TEXT_MUTED}]○ DISCONNECTED[/]"
         total = len(self._events_order)
         self.query_one("#events-banner", Static).update(
             f"[bold {ACCENT_CYAN}]ORDERED EVENTS[/]   {stream_badge}\n"
@@ -1643,39 +2341,70 @@ class KairosApp(App[None]):
             f"loaded {total} event(s) · cursor seq {cursor_seq}[/]"
         )
 
+    def _event_matches_filters(self, message: OutboxMessage, payload_str: str) -> bool:
+        if self._event_category != "ALL" and self._event_category not in message.event_type.upper():
+            return False
+        needle = self._event_filter
+        return not (
+            needle
+            and needle not in message.event_type.lower()
+            and needle not in payload_str.lower()
+        )
+
     def _render_events_table(self) -> None:
         table = self.query_one("#events-table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Seq", "Type", "Payload", "Created")
-        needle = self._event_filter
-        shown = 0
+        table.add_columns("Seq", "Type", "Assessment", "Payload", "Created")
+        shown_messages: list[OutboxMessage] = []
         for message in self._events_order:
             payload_str = json.dumps(message.payload, sort_keys=True)
-            if (
-                needle
-                and needle not in message.event_type.lower()
-                and needle not in payload_str.lower()
-            ):
+            if not self._event_matches_filters(message, payload_str):
                 continue
             table.add_row(
                 Text(str(message.seq), style=ACCENT_CYAN),
                 event_type_text(message.event_type),
+                Text(message.assessment_id, style=TEXT_MUTED),
                 Text(payload_str[:120], style=TEXT_SECONDARY),
                 Text(short_timestamp(message.created_at.isoformat()), style=TEXT_MUTED),
                 key=message.event_id,
             )
-            shown += 1
+            shown_messages.append(message)
         note = self.query_one("#events-note", Static)
-        if needle:
+        filter_active = bool(self._event_filter) or self._event_category != "ALL"
+        if filter_active:
             note.update(
-                f"[{TEXT_SECONDARY}]Showing {shown} of {len(self._events_order)} event(s) matching "
-                f"[bold {ACCENT_CYAN}]{escape(needle)}[/] · press Enter to inspect.[/]"
+                f"[{TEXT_SECONDARY}]Showing {len(shown_messages)} of {len(self._events_order)} "
+                f"event(s) (category={markup(self._event_category)}"
+                + (f", query={markup(self._event_filter)}" if self._event_filter else "")
+                + ") · press Enter to inspect.[/]"
+            )
+        elif not self._events_order:
+            note.update(
+                f"[{TEXT_MUTED}]No events recorded yet for this assessment. "
+                f"Live stream updates appear automatically when connected.[/]"
             )
         else:
             note.update(
                 f"[{TEXT_MUTED}]Press Enter on any event row to inspect the full outbox payload · "
                 f"press [bold {ACCENT_CYAN}]/[/] to filter.[/]"
             )
+        self._render_event_inspector(shown_messages[0] if shown_messages else None)
+
+    def _render_event_inspector(self, message: OutboxMessage | None) -> None:
+        head = self.query_one("#event-inspector-head", Static)
+        body = self.query_one("#event-inspector-json", Static)
+        if message is None:
+            head.update(f"[{TEXT_MUTED}]No event selected.[/]")
+            body.update("")
+            return
+        head.update(
+            f"[bold {ACCENT_CYAN}]{markup(message.event_type)}[/]  "
+            f"[{TEXT_MUTED}]·[/]  seq={message.seq}  "
+            f"[{TEXT_MUTED}]·[/]  {markup(message.event_id)}  "
+            f"[{TEXT_MUTED}]·[/]  {markup(message.assessment_id)}  "
+            f"[{TEXT_MUTED}]·[/]  {markup(short_timestamp(message.created_at.isoformat()))}"
+        )
+        body.update(format_json_preview(message.payload))
 
     def _refresh_events(self, assessment_id: str) -> None:
         try:
@@ -1723,12 +2452,12 @@ class KairosApp(App[None]):
             self._events_order.append(message)
         self._last_seq = message.seq
         payload_str = json.dumps(message.payload, sort_keys=True)
-        needle = self._event_filter
-        if not needle or needle in message.event_type.lower() or needle in payload_str.lower():
+        if self._event_matches_filters(message, payload_str):
             table = self.query_one("#events-table", DataTable)
             table.add_row(
                 Text(str(message.seq), style=ACCENT_CYAN),
                 event_type_text(message.event_type),
+                Text(message.assessment_id, style=TEXT_MUTED),
                 Text(payload_str[:120], style=TEXT_SECONDARY),
                 Text(short_timestamp(message.created_at.isoformat()), style=TEXT_MUTED),
                 key=message.event_id,
@@ -1738,10 +2467,14 @@ class KairosApp(App[None]):
 
     def _refresh_audit(self) -> None:
         banner = self.query_one("#audit-banner", Static)
+        note = self.query_one("#audit-note", Static)
         try:
             result = self._client.verify_audit()
             events = self._client.list_audit()
         except KairosClientError as exc:
+            self._audit_by_id.clear()
+            self._audit_last_verified = None
+            self._audit_last_reason = str(exc)
             banner.set_class(True, "-error")
             banner.set_class(False, "-ok")
             banner.update(
@@ -1750,26 +2483,35 @@ class KairosApp(App[None]):
             )
             self._fill_table(
                 "#audit-table",
-                ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
+                ("Event ID", "Type", "Action", "Decision", "Actor", "Assessment", "Time"),
                 [],
             )
+            self._render_audit_inspector(None)
+            note.update(
+                f"[{COLOR_DANGER}]Audit verification unavailable — never treated as verified.[/]"
+            )
             return
+
+        self._audit_by_id = {event.event_id: event for event in events.items}
+        self._audit_last_verified = bool(result.valid)
+        self._audit_last_reason = result.reason
 
         banner.set_class(not result.valid, "-error")
         banner.set_class(result.valid, "-ok")
         if result.valid:
-            status_badge = f"[bold {COLOR_SUCCESS}]✓ CHAIN VERIFIED[/]"
+            status_badge_str = f"[bold {COLOR_SUCCESS}]✓ CHAIN VERIFIED[/]"
         else:
             broken = (
                 f" · broken at {escape(result.broken_event_id)}" if result.broken_event_id else ""
             )
-            status_badge = f"[bold {COLOR_DANGER}]▲ CHAIN BROKEN{broken}[/]"
+            status_badge_str = f"[bold {COLOR_DANGER}]▲ CHAIN BROKEN{broken}[/]"
         banner.update(
-            f"[bold {ACCENT_CYAN}]AUDIT HASH CHAIN[/]   {status_badge}\n"
+            f"[bold {ACCENT_CYAN}]AUDIT HASH CHAIN[/]   {status_badge_str}\n"
             f"[{TEXT_SECONDARY}]{result.verified_events}/{result.total_events} events verified[/]"
         )
         rows = [
             (
+                Text(event.event_id, style=ACCENT_CYAN),
                 event_type_text(event.event_type),
                 Text(event.action, style=TEXT_PRIMARY),
                 decision_text(event.decision or "—"),
@@ -1781,10 +2523,21 @@ class KairosApp(App[None]):
         ]
         self._fill_table(
             "#audit-table",
-            ("Type", "Action", "Decision", "Actor", "Assessment", "Time"),
-            rows or [("—", "no audit events", "—", "—", "—", "—")],
+            ("Event ID", "Type", "Action", "Decision", "Actor", "Assessment", "Time"),
+            rows or [("—", "—", "no audit events", "—", "—", "—", "—")],
             keys=[event.event_id for event in events.items] if events.items else None,
         )
+        self._render_audit_inspector(events.items[0] if events.items else None)
+        if events.total > len(events.items):
+            note.update(
+                f"[bold {COLOR_WARNING}]⚠ Audit window truncated: loaded {len(events.items)} of "
+                f"{events.total} events.[/]"
+            )
+        else:
+            note.update(
+                f"[{TEXT_MUTED}]Press Enter on any row to inspect the full hash-chained "
+                f"audit record · rows served from session cache.[/]"
+            )
 
     def _refresh_gateway(self) -> None:
         """Render tool-gateway and tool-run activity from the append-only audit trail."""
@@ -1893,21 +2646,44 @@ class KairosApp(App[None]):
                 f"every row is one contract-validated AuditEvent[/]"
             )
 
-    def _refresh_proxy_traffic(self) -> None:
-        """Load proxy traffic into the inline proxy tab table."""
+    def _refresh_proxy_traffic(self, *, force: bool = False) -> None:
+        """Load proxy traffic with server-side filters into the dual-pane proxy tab."""
+        decision = (
+            self._proxy_filter_decision
+            if self._proxy_filter_decision in {"ALLOW", "DENY"}
+            else None
+        )
+        assessment_id = self._selected_id if self._proxy_scope_selected else None
+        search = self._proxy_filter_query or None
+        query_key = (search or "", decision or "ALL", assessment_id)
+        if not force and query_key == self._proxy_last_query_key:
+            return
         try:
-            result = self._client.list_proxy_traffic()
+            result = self._client.list_proxy_traffic(
+                limit=100,
+                offset=0,
+                assessment_id=assessment_id,
+                decision=decision,
+                search=search,
+            )
         except KairosClientError as exc:
+            self._proxy_items = []
+            self._proxy_total = 0
             self.query_one("#proxy-note", Static).update(f"[{COLOR_DANGER}]▲ {escape(str(exc))}[/]")
             self.query_one("#proxy-banner", Static).update(
                 f"[bold {COLOR_DANGER}]▲ PROXY TRAFFIC UNAVAILABLE[/]"
             )
+            self.query_one("#proxy-table", DataTable).clear(columns=True)
+            self._render_proxy_inspector(None)
             return
-        traffic = list(reversed(result.items))
+
+        self._proxy_last_query_key = query_key
+        self._proxy_items = list(reversed(result.items))
+        self._proxy_total = result.total
         table = self.query_one("#proxy-table", DataTable)
         table.clear(columns=True)
         table.add_columns("Time", "Method", "URL", "Status", "Assessment", "Decision", "Error")
-        for entry in traffic:
+        for entry in self._proxy_items:
             time_str = short_timestamp(entry.created_at.isoformat())
             status_str = str(entry.status_code or "—")
             decision_color = COLOR_SUCCESS if entry.decision == Decision.ALLOW else COLOR_DANGER
@@ -1922,12 +2698,93 @@ class KairosApp(App[None]):
                 Text(error_str, style=COLOR_DANGER if entry.error_code else TEXT_MUTED),
                 key=entry.exchange_id,
             )
+        filter_desc = f"decision={markup(decision or 'ALL')}"
+        if search:
+            filter_desc += f", search={markup(search)}"
+        if assessment_id:
+            filter_desc += f", asmt={markup(assessment_id)}"
         self.query_one("#proxy-banner", Static).update(
-            f"[bold #00ff88]PROXY TRAFFIC[/] · {len(traffic)} exchange(s) captured"
+            f"[bold #00ff88]PROXY TRAFFIC[/] · showing {len(self._proxy_items)} of "
+            f"{result.total} exchange(s) ({filter_desc})"
         )
-        self.query_one("#proxy-note", Static).update(
-            f"[{TEXT_MUTED}]Press Enter on a row to inspect · [bold #00ff88]r[/] refresh[/]"
+        if not self._proxy_items:
+            self.query_one("#proxy-note", Static).update(
+                f"[{TEXT_MUTED}]No proxy exchanges match the active server-side filters.[/]"
+            )
+        else:
+            self.query_one("#proxy-note", Static).update(
+                f"[{TEXT_MUTED}]Enter opens full redacted detail · raw proxy logs are NOT "
+                f"integrity-verified · [bold #00ff88]/[/] search · [bold #00ff88]r[/] refresh[/]"
+            )
+        self._render_proxy_inspector(self._proxy_items[0] if self._proxy_items else None)
+        if self._available:
+            self._render_dashboard()
+
+    def _render_proxy_inspector(self, exchange: ProxyExchange | None) -> None:
+        head = self.query_one("#proxy-inspector-head", Static)
+        meta = self.query_one("#proxy-inspector-meta", Static)
+        req_widget = self.query_one("#proxy-inspector-req", Static)
+        res_widget = self.query_one("#proxy-inspector-res", Static)
+        if exchange is None:
+            head.update(
+                f"[{TEXT_MUTED}]No proxy exchange selected. Raw proxy traffic is not "
+                f"integrity-verified.[/]"
+            )
+            meta.update("")
+            req_widget.update("")
+            res_widget.update("")
+            return
+
+        head.update(
+            f"[bold {ACCENT_CYAN}]{markup(exchange.method)} {markup(exchange.url)}[/]  "
+            f"{status_badge(exchange.decision.value)}"
         )
+        meta.update(
+            "\n".join(
+                [
+                    kv("Exchange", exchange.exchange_id, 12),
+                    kv("Assessment", exchange.assessment_id, 12),
+                    kv("Status", exchange.status_code or "—", 12)
+                    + "   "
+                    + kv(
+                        "Latency",
+                        f"{exchange.response_time_ms}ms"
+                        if exchange.response_time_ms is not None
+                        else "—",
+                        9,
+                    ),
+                    kv("Error", exchange.error_code or "—", 12),
+                    kv("Resolved IP", ", ".join(exchange.resolved_ips) or "—", 12),
+                    f"[{COLOR_WARNING}]Raw proxy log · NOT integrity-verified · "
+                    f"credentials redacted client-side[/]",
+                ]
+            )
+        )
+        req_headers = redact_headers(exchange.request_headers) if exchange.request_headers else {}
+        req_body, req_trunc = decode_safe_body_preview(exchange.request_body_b64, max_chars=1200)
+        req_parts = [f"[bold {ACCENT_INDIGO}]REQUEST (redacted)[/]"]
+        if req_headers:
+            req_parts.append(format_json_preview(req_headers))
+        if req_body:
+            req_parts.append(markup(req_body))
+            if req_trunc:
+                req_parts.append(f"[{COLOR_WARNING}]… truncated at 1200 chars[/]")
+        if not req_headers and not req_body:
+            req_parts.append(f"[{TEXT_MUTED}](no request headers/body captured)[/]")
+        req_widget.update("\n".join(req_parts))
+
+        res_headers = redact_headers(exchange.response_headers) if exchange.response_headers else {}
+        res_body, res_trunc = decode_safe_body_preview(exchange.response_body_b64, max_chars=1200)
+        res_parts = [f"[bold {ACCENT_TEAL}]RESPONSE (redacted)[/]"]
+        if res_headers:
+            res_parts.append(format_json_preview(res_headers))
+        if res_body:
+            res_parts.append(markup(res_body))
+            if res_trunc:
+                res_parts.append(f"[{COLOR_WARNING}]… truncated at 1200 chars[/]")
+        if not res_headers and not res_body:
+            res_parts.append(f"[{TEXT_MUTED}](no response headers/body captured)[/]")
+        res_widget.update("\n".join(res_parts))
 
     def _refresh_reports(self, assessment_id: str) -> None:
         banner = self.query_one("#reports-banner", Static)
@@ -1935,6 +2792,8 @@ class KairosApp(App[None]):
             findings = self._client.list_findings(assessment_id)
             reports = self._client.list_reports(assessment_id)
         except KairosClientError as exc:
+            self._findings_list = []
+            self._reports_list = []
             banner.set_class(True, "-error")
             banner.set_class(False, "-ok")
             banner.update(
@@ -1942,48 +2801,31 @@ class KairosApp(App[None]):
                 f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]\n"
                 f"[{TEXT_MUTED}]Failed reads are never shown as an empty, clean report.[/]"
             )
+            self._render_findings_table()
+            self._render_report_inspector(None)
             return
+        self._findings_list = list(findings.items)
+        self._reports_list = list(reports.items)
         banner.set_class(False, "-error")
         banner.set_class(True, "-ok")
         banner.update(
-            f"[bold {ACCENT_CYAN}]REPORTS & REPLAY[/]\n"
+            f"[bold {ACCENT_CYAN}]FINDINGS, REPORTS & REPLAY[/]\n"
             f"[{TEXT_SECONDARY}]{escape(assessment_id)} · "
             f"{len(findings.items)} finding(s) · {len(reports.items)} artifact(s)[/]"
         )
-        self.query_one("#reports-findings-title", Static).update(
-            self._section_heading("Findings", len(findings.items))
-        )
-        self._fill_table(
-            "#reports-findings-table",
-            ("Finding", "Title", "Severity", "CVSS", "Confidence"),
-            [
-                (
-                    Text(finding.finding_id, style=ACCENT_CYAN),
-                    Text(finding.title, style=TEXT_PRIMARY),
-                    state_text(finding.severity.rating.value),
-                    Text(
-                        f"{finding.severity.cvss_version} {finding.severity.score}"
-                        if finding.severity.score is not None
-                        else "—",
-                        style=TEXT_SECONDARY,
-                    ),
-                    state_text(finding.confidence.status.value),
-                )
-                for finding in findings.items
-            ],
-            keys=[finding.finding_id for finding in findings.items],
-        )
+        self._render_findings_table()
         self.query_one("#reports-artifacts-title", Static).update(
             self._section_heading("Report artifacts", len(reports.items))
         )
         self._fill_table(
             "#reports-table",
-            ("Report", "Format", "Version", "Created", "SHA-256"),
+            ("Report", "Format", "Version", "Assessment", "Created", "SHA-256"),
             [
                 (
                     Text(artifact.report_id, style=ACCENT_CYAN),
                     Text(artifact.format.value, style=ACCENT_INDIGO),
-                    Text(str(artifact.version), style=TEXT_PRIMARY),
+                    Text(f"v{artifact.version}", style=TEXT_PRIMARY),
+                    Text(artifact.assessment_id, style=TEXT_MUTED),
                     Text(short_timestamp(artifact.created_at.isoformat()), style=TEXT_MUTED),
                     Text(artifact.sha256[:16], style=TEXT_MUTED),
                 )
@@ -1991,10 +2833,162 @@ class KairosApp(App[None]):
             ],
             keys=[artifact.report_id for artifact in reports.items],
         )
+        self._render_report_inspector(reports.items[0] if reports.items else None)
         self.query_one("#reports-note", Static).update(
             f"[{TEXT_MUTED}]Enter on a finding opens its replay · "
             f"Enter on an artifact previews the stored bytes · "
             f"incomplete assessments always render with their limitations.[/]"
+        )
+        if self._available:
+            self._render_dashboard()
+
+    def _render_findings_table(self) -> None:
+        needle = self._findings_filter_query
+        sev_filter = self._findings_filter_severity
+        filtered: list[Finding] = []
+        for finding in self._findings_list:
+            if sev_filter != "ALL" and finding.severity.rating.value.upper() != sev_filter:
+                continue
+            if needle:
+                haystack = " ".join(
+                    (
+                        finding.finding_id,
+                        finding.title,
+                        finding.classification.cwe,
+                        finding.classification.owasp_category,
+                        finding.affected.url,
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            filtered.append(finding)
+
+        total = len(self._findings_list)
+        filter_active = bool(needle) or sev_filter != "ALL"
+        title_str = (
+            f"{self._section_heading('Findings', len(filtered))}  "
+            f"[{TEXT_MUTED}]of {total} · severity {markup(sev_filter)}[/]"
+            if filter_active
+            else self._section_heading("Findings", total)
+        )
+        self.query_one("#reports-findings-title", Static).update(title_str)
+        self._fill_table(
+            "#reports-findings-table",
+            ("Finding", "Severity", "Confidence", "Verification", "CWE", "Evd", "Title"),
+            [
+                (
+                    Text(finding.finding_id, style=ACCENT_CYAN),
+                    state_text(finding.severity.rating.value),
+                    state_text(finding.confidence.status.value),
+                    Text(
+                        "● VERIFIED" if finding.proof.verified else "◆ UNVERIFIED",
+                        style=(
+                            f"bold {COLOR_SUCCESS}"
+                            if finding.proof.verified
+                            else f"bold {COLOR_WARNING}"
+                        ),
+                    ),
+                    Text(finding.classification.cwe, style=TEXT_SECONDARY),
+                    Text(str(len(finding.proof.evidence_refs)), style=ACCENT_TEAL),
+                    Text(finding.title, style=TEXT_PRIMARY),
+                )
+                for finding in filtered
+            ],
+            keys=[finding.finding_id for finding in filtered],
+        )
+        self._render_finding_inspector(filtered[0] if filtered else None)
+
+    def _render_finding_inspector(self, finding: Finding | None) -> None:
+        head = self.query_one("#finding-inspector-head", Static)
+        left = self.query_one("#finding-inspector-left", Static)
+        right = self.query_one("#finding-inspector-right", Static)
+        body = self.query_one("#finding-inspector-body", Static)
+        if finding is None:
+            head.update(
+                f"[{TEXT_MUTED}]No findings match the active filter for this assessment.[/]"
+            )
+            left.update("")
+            right.update("")
+            body.update("")
+            return
+        ver_label = "VERIFIED" if finding.proof.verified else "UNVERIFIED"
+        head.update(
+            f"[bold {TEXT_PRIMARY}]{markup(finding.title)}[/]   "
+            f"{sev_badge(finding.severity.rating.value)}   "
+            f"{status_badge(ver_label)}"
+        )
+        cvss = (
+            f"{finding.severity.cvss_version} {finding.severity.score}"
+            if finding.severity.score is not None
+            else "—"
+        )
+        conf_score = (
+            f"{finding.confidence.score:.0f}%" if finding.confidence.score is not None else "—"
+        )
+        left.update(
+            "\n".join(
+                [
+                    kv("Finding ID", finding.finding_id, 13),
+                    kv("Assessment", finding.assessment_id, 13),
+                    kv("Confidence", f"{finding.confidence.status.value} ({conf_score})", 13),
+                    kv("Proof gate", "verified" if finding.proof.verified else "unverified", 13),
+                ]
+            )
+        )
+        right.update(
+            "\n".join(
+                [
+                    kv("CWE", finding.classification.cwe, 13),
+                    kv("OWASP", finding.classification.owasp_category, 13),
+                    kv("CVSS", cvss, 13),
+                    kv("Target", f"{finding.affected.method} {finding.affected.url}", 13),
+                ]
+            )
+        )
+        refs = ", ".join(finding.proof.evidence_refs) if finding.proof.evidence_refs else "none"
+        body.update(
+            "\n\n".join(
+                [
+                    block_markup("SEVERITY RATIONALE", finding.severity.rationale),
+                    block_markup("EVIDENCE REFERENCES", refs),
+                    block_markup("REMEDIATION", finding.remediation.summary),
+                ]
+            )
+        )
+
+    def _render_report_inspector(self, artifact: ReportArtifact | None) -> None:
+        head = self.query_one("#report-inspector-head", Static)
+        meta = self.query_one("#report-inspector-meta", Static)
+        if artifact is None:
+            head.update(
+                f"[{TEXT_MUTED}]No report artifacts generated yet. "
+                f"Use the buttons below to generate JSON, Markdown, HTML, PDF, or SARIF.[/]"
+            )
+            meta.update("")
+            return
+        head.update(
+            workspace_header_markup(
+                artifact.report_id,
+                f"{artifact.format.value} v{artifact.version}",
+                artifact.assessment_id,
+            )
+        )
+        meta.update(
+            "\n".join(
+                [
+                    kv("Report ID", artifact.report_id, 14)
+                    + "   "
+                    + kv("Format", artifact.format.value, 10),
+                    kv("Assessment", artifact.assessment_id, 14)
+                    + "   "
+                    + kv("Version", f"v{artifact.version}", 10),
+                    kv("Created", short_timestamp(artifact.created_at.isoformat()), 14),
+                    kv("SHA-256", artifact.sha256, 14),
+                    kv("Object ref", artifact.object_ref, 14),
+                    f"[{TEXT_MUTED}]Completeness is evaluated at preview/replay time; "
+                    f"press Enter to inspect stored bytes and verify integrity.[/]",
+                ]
+            )
         )
 
     # --------------------------------------------------------------- inspection
@@ -2017,11 +3011,18 @@ class KairosApp(App[None]):
         if message is None:
             self.notify("Event is not loaded; press r to refresh.", severity="warning")
             return
+        self._render_event_inspector(message)
         self._open_detail(
             f"Outbox event {message.event_id}",
             _contract_fields(message),
             subtitle=f"ordered outbox stream · seq {message.seq}",
         )
+
+    @on(DataTable.RowHighlighted, "#events-table")
+    def _on_event_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key is None:
+            return
+        self._render_event_inspector(self._events_by_id.get(str(event.row_key.value)))
 
     @on(DataTable.RowSelected, "#scope-table")
     def _on_scope_selected(self, event: DataTable.RowSelected) -> None:

@@ -9,24 +9,36 @@ import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
 from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
 from tui.client import FakeKairosClient, KairosClientError
+from tui.screens import ProxyTrafficScreen
 from tui.theme import (
+    bar_meter,
+    block_markup,
     decision_text,
     event_type_text,
     format_http_preview,
+    format_json_preview,
+    kv,
+    lifecycle_stepper,
     method_text,
     render_budget_bar,
     render_gradient_logo,
     render_progress_bar,
     risk_text,
+    sev_badge,
     short_timestamp,
     state_text,
+    status_badge,
+    workspace_header_markup,
 )
 
 from contracts.api_models import (
+    AssessmentListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
+    CreateAssessmentRequest,
     OutboxMessage,
 )
+from contracts.proxy import ProxyTrafficList
 
 
 @pytest.mark.asyncio
@@ -330,3 +342,425 @@ def test_theme_helpers_and_markup_escaping() -> None:
     tinted = format_http_preview("GET /x HTTP/1.1\nX-Test: [bold red]boom[/]\n\n[evil]")
     assert r"\[bold red]boom\[/]" in tinted
     assert r"\[evil]" in tinted
+
+
+def test_v4_helpers_markup_escaping_and_edge_cases() -> None:
+    payload = "[bold red]boom[/]"
+    assert r"\[bold red]boom\[/]" in kv("Name", payload)
+    assert r"\[bold red]boom\[/]" in block_markup("Notes", payload)
+    assert r"\[bold red]boom\[/]" in workspace_header_markup(payload, "[u]sub[/]", "[i]meta[/]")
+    # Rich's escape() neutralizes tag syntax (e.g. lowercase style tags and '[/]').
+    # Uppercase '[BOLD RED]' is not parsed as a Rich style tag; '[/]' is escaped.
+    assert r"\[/]" in sev_badge(payload)
+    assert r"\[/]" in status_badge(payload)
+    assert r"\[/]" in lifecycle_stepper(payload)
+
+    json_out = format_json_preview({"msg": payload, "ok": True, "n": 3, "empty": None})
+    assert r"\[bold red]boom\[/]" in json_out
+    assert "true" in json_out
+    assert "null" in json_out
+
+    # Lifecycle stepper never claims completion on halted or limitation-bearing states.
+    assert "halted" in lifecycle_stepper("BLOCKED")
+    assert "halted" in lifecycle_stepper("FAILED")
+    assert "halted" in lifecycle_stepper("CANCELLED")
+    assert "PAUSED" in lifecycle_stepper("PREFLIGHT", paused=True)
+    assert "COMPLETED_WITH_LIMITATIONS" in lifecycle_stepper("COMPLETED_WITH_LIMITATIONS")
+    assert "COMPLETED" in lifecycle_stepper("COMPLETED")
+
+    # Zero/negative budget values never divide by zero or overflow.
+    assert "0/—" in render_budget_bar(0, 0, width=8).plain
+    assert "5/—" in render_budget_bar(5, -1, width=8).plain
+    assert "0/10" in render_budget_bar(-3, 10, width=8).plain
+    assert "━" * 10 in bar_meter(5, 0, width=10)
+    assert "━" * 10 in bar_meter(999, 10, width=10)
+
+
+@pytest.mark.asyncio
+async def test_assessments_search_filters_inspector_and_escaping() -> None:
+    from datetime import timedelta
+
+    client = FakeKairosClient.demo()
+    evil_name = "Evil [bold red]Target[/]"
+    second = client.create_assessment(
+        CreateAssessmentRequest(
+            name=evil_name,
+            target_origins=["http://second.lab:9000"],
+            allowed_paths=["/"],
+            approved_by="security-owner",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+    )
+    client.pause(second.assessment.assessment_id)
+
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        table = app.query_one("#assessments-table", DataTable)
+        assert table.row_count == 2
+
+        # Filter chip: PAUSED shows only the paused assessment.
+        app.query_one("#asmt-filter-paused", Button).press()
+        await pilot.pause(0.1)
+        assert table.row_count == 1
+        head_text = str(app.query_one("#assessments-inspector-head", Static).content)
+        assert r"\[bold red]Target\[/]" in head_text
+        stepper_text = str(app.query_one("#assessments-stepper", Static).content)
+        assert "PAUSED" in stepper_text
+
+        # Filter chip: ACTIVE shows only the running/preflight assessment.
+        app.query_one("#asmt-filter-active", Button).press()
+        await pilot.pause(0.1)
+        assert table.row_count == 1
+
+        # Filter chip: FAILED shows none and clears inspector safely.
+        app.query_one("#asmt-filter-failed", Button).press()
+        await pilot.pause(0.1)
+        assert table.row_count == 0
+        assert "No assessments match" in str(
+            app.query_one("#assessments-inspector-head", Static).content
+        )
+
+        # Clear resets chips & search.
+        app.query_one("#assessments-filter-clear", Button).press()
+        await pilot.pause(0.1)
+        assert table.row_count == 2
+
+        # Pressing '/' on Assessments tab focuses #assessments-search.
+        await pilot.press("slash")
+        await pilot.pause(0.05)
+        search = app.query_one("#assessments-search", Input)
+        assert app.focused is search
+        search.value = "second.lab"
+        await pilot.pause(0.1)
+        assert table.row_count == 1
+
+
+@pytest.mark.asyncio
+async def test_assessments_api_unavailable_clears_inspector() -> None:
+    class FailingAssessmentsClient(FakeKairosClient):
+        def list_assessments(self) -> AssessmentListResponse:
+            raise KairosClientError("API unavailable")
+
+    app = KairosApp(client=FailingAssessmentsClient.demo(), skip_splash=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        head_text = str(app.query_one("#assessments-inspector-head", Static).content)
+        assert "UNAVAILABLE" in head_text
+        assert app.query_one("#assessments-table", DataTable).row_count == 0
+
+
+@pytest.mark.asyncio
+async def test_proxy_modal_error_path_uses_correct_table_selector() -> None:
+    class ProxyDownClient(FakeKairosClient):
+        def list_proxy_traffic(
+            self,
+            *,
+            limit: int = 100,
+            offset: int = 0,
+            assessment_id: str | None = None,
+            method: str | None = None,
+            status_code: int | None = None,
+            decision: str | None = None,
+            search: str | None = None,
+        ) -> ProxyTrafficList:
+            raise KairosClientError("proxy down")
+
+    app = KairosApp(client=ProxyDownClient.demo(), skip_splash=True)
+    async with app.run_test(size=(120, 36), notifications=True) as pilot:
+        await pilot.pause()
+        await app.push_screen(ProxyTrafficScreen())
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, ProxyTrafficScreen)
+        note = str(app.screen.query_one("#proxy-traffic-note", Static).content)
+        assert "Proxy traffic unavailable" in note
+        assert app.screen.query_one("#proxy-traffic-table", DataTable).row_count == 0
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+def test_sensitive_header_and_json_redaction() -> None:
+    http_raw = (
+        "GET /api/me HTTP/1.1\n"
+        "Authorization: Bearer super-secret-token\n"
+        "Cookie: session=abc123\n"
+        "X-Api-Key: key-999\n"
+        "Accept: application/json\n\n"
+        "[bold red]Injected[/]"
+    )
+    rendered_http = format_http_preview(http_raw)
+    assert "super-secret-token" not in rendered_http
+    assert "abc123" not in rendered_http
+    assert "key-999" not in rendered_http
+    assert r"\[REDACTED]" in rendered_http
+    assert r"\[bold red]Injected\[/]" in rendered_http
+
+    rendered_json = format_json_preview(
+        {
+            "actor": "[bold red]Injected[/]",
+            "token": "secret-tok",
+            "nested": [{"password": "pw", "api_key": "k1", "ok": True}],
+        }
+    )
+    assert "secret-tok" not in rendered_json
+    assert '"pw"' not in rendered_json
+    assert '"k1"' not in rendered_json
+    assert "[REDACTED]" in rendered_json
+    assert r"\[bold red]Injected\[/]" in rendered_json
+
+
+@pytest.mark.asyncio
+async def test_phase2_events_categories_audit_cache_and_findings_inspector() -> None:
+    class CountingAuditClient(FakeKairosClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.list_audit_calls = 0
+
+        def list_audit(self) -> AuditEventListResponse:
+            self.list_audit_calls += 1
+            return super().list_audit()
+
+    client = CountingAuditClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(160, 40), notifications=True) as pilot:
+        await pilot.pause()
+
+        # Live Events: explicit connection state + category chip filtering + JSON inspector.
+        await pilot.press("3")
+        await pilot.pause()
+        events_banner = str(app.query_one("#events-banner", Static).content)
+        assert "CONNECTED" in events_banner or "UNAVAILABLE" in events_banner
+        events_table = app.query_one("#events-table", DataTable)
+        initial_events = events_table.row_count
+        assert initial_events >= 2
+        app.query_one("#evt-cat-policy", Button).press()
+        await pilot.pause(0.1)
+        assert events_table.row_count <= initial_events
+        app.query_one("#evt-cat-all", Button).press()
+        await pilot.pause(0.1)
+        assert events_table.row_count == initial_events
+
+        # Audit Logs: inspector populated + row selection uses session cache (no extra API call).
+        await pilot.press("5")
+        await pilot.pause()
+        chain_text = str(app.query_one("#audit-inspector-chain", Static).content)
+        assert "Prev hash" in chain_text
+        assert "Event hash" in chain_text
+        calls_before = client.list_audit_calls
+        audit_table = app.query_one("#audit-table", DataTable)
+        audit_table.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        assert client.list_audit_calls == calls_before
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # Findings & Reports: UNVERIFIED preserved even with evidence_refs; severity chips work.
+        await pilot.press("6")
+        await pilot.pause()
+        findings_table = app.query_one("#reports-findings-table", DataTable)
+        assert findings_table.row_count == 1
+        finding_head = str(app.query_one("#finding-inspector-head", Static).content)
+        assert "UNVERIFIED" in finding_head
+        app.query_one("#fnd-sev-critical", Button).press()
+        await pilot.pause(0.1)
+        assert findings_table.row_count == 0
+        app.query_one("#fnd-sev-all", Button).press()
+        await pilot.pause(0.1)
+        assert findings_table.row_count == 1
+
+        # Generate report populates inline metadata inspector with SHA-256 and object_ref.
+        app.query_one("#reports-generate-markdown", Button).press()
+        await pilot.pause()
+        report_meta = str(app.query_one("#report-inspector-meta", Static).content)
+        assert "SHA-256" in report_meta
+        assert "Object ref" in report_meta
+
+
+@pytest.mark.asyncio
+async def test_phase2_responsive_sizes_mount_cleanly() -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        for width, height in ((160, 40), (120, 32), (100, 28)):
+            await pilot.resize_terminal(width, height)
+            await pilot.pause(0.05)
+            for key in ("1", "3", "4", "5", "6", "7", "0"):
+                await pilot.press(key)
+                await pilot.pause(0.05)
+
+
+def test_phase3_proxy_redaction_and_truncation_helpers() -> None:
+    import base64
+    import json
+
+    from tui.theme import decode_safe_body_preview, redact_headers
+
+    redacted = redact_headers(
+        {
+            "Authorization": "Bearer secret-jwt",
+            "Proxy-Authorization": "Basic abc",
+            "Cookie": "sid=123",
+            "Set-Cookie": "sid=456",
+            "X-Api-Key": "k-1",
+            "Content-Type": "application/json",
+        }
+    )
+    assert redacted["Authorization"] == "[REDACTED]"
+    assert redacted["Proxy-Authorization"] == "[REDACTED]"
+    assert redacted["Cookie"] == "[REDACTED]"
+    assert redacted["Set-Cookie"] == "[REDACTED]"
+    assert redacted["X-Api-Key"] == "[REDACTED]"
+    assert redacted["Content-Type"] == "application/json"
+
+    secret_json = json.dumps({"token": "top-secret", "data": "x" * 200}).encode("utf-8")
+    b64 = base64.b64encode(secret_json).decode("ascii")
+    full_preview, full_truncated = decode_safe_body_preview(b64, max_chars=400)
+    assert "top-secret" not in full_preview
+    assert "[REDACTED]" in full_preview
+    assert full_truncated is False
+
+    short_preview, short_truncated = decode_safe_body_preview(b64, max_chars=80)
+    assert "top-secret" not in short_preview
+    assert short_truncated is True
+
+    bad_preview, bad_trunc = decode_safe_body_preview("not-valid-b64!!!")
+    assert isinstance(bad_preview, str)
+    assert bad_trunc is False
+
+
+def test_phase3_http_client_forwards_proxy_filter_params() -> None:
+    import httpx
+    from tui.client import HttpKairosClient
+
+    captured: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request.url)
+        return httpx.Response(200, json={"items": [], "total": 0, "limit": 25, "offset": 5})
+
+    client = HttpKairosClient("http://test.local:8000", "tok")
+    client._client = httpx.Client(
+        base_url="http://test.local:8000",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        result = client.list_proxy_traffic(
+            limit=25,
+            offset=5,
+            assessment_id="asmt_1",
+            method="post",
+            status_code=403,
+            decision="deny",
+            search="/admin",
+        )
+    finally:
+        client.close()
+
+    assert result.total == 0
+    assert len(captured) == 1
+    params = dict(captured[0].params)
+    assert params == {
+        "limit": "25",
+        "offset": "5",
+        "assessment_id": "asmt_1",
+        "method": "POST",
+        "status_code": "403",
+        "decision": "DENY",
+        "search": "/admin",
+    }
+
+
+@pytest.mark.asyncio
+async def test_phase3_proxy_dashboard_and_safe_settings() -> None:
+    import base64
+    import json
+
+    from contracts.enums import Decision
+    from contracts.proxy import ProxyExchange
+
+    now = datetime.now(UTC)
+    client = FakeKairosClient.demo()
+    asmt_id = client.list_assessments().items[0].assessment.assessment_id
+    req_b64 = base64.b64encode(json.dumps({"password": "pw", "q": "hi"}).encode()).decode()
+    res_b64 = base64.b64encode(("A" * 1600).encode()).decode()
+    client._proxy_exchanges = [
+        ProxyExchange(
+            exchange_id="px_allow_001",
+            assessment_id=asmt_id,
+            action_id=None,
+            method="GET",
+            url="http://aegis-shop:8000/api/items",
+            status_code=200,
+            response_time_ms=14,
+            request_headers={"Authorization": "Bearer secret-1", "Accept": "*/*"},
+            request_body_b64=req_b64,
+            response_headers={"Set-Cookie": "sid=secret-2"},
+            response_body_b64=res_b64,
+            resolved_ips=["172.18.0.6"],
+            decision=Decision.ALLOW,
+            error_code=None,
+            created_at=now,
+        ),
+        ProxyExchange(
+            exchange_id="px_deny_002",
+            assessment_id=asmt_id,
+            action_id=None,
+            method="GET",
+            url="http://evil.example/secret",
+            status_code=None,
+            response_time_ms=None,
+            request_headers={},
+            request_body_b64=None,
+            response_headers={},
+            response_body_b64=None,
+            resolved_ips=[],
+            decision=Decision.DENY,
+            error_code="SCOPE_VIOLATION",
+            created_at=now,
+        ),
+    ]
+
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(160, 40), notifications=True) as pilot:
+        await pilot.pause()
+
+        # Dashboard shows real returned-set & proxy counts honestly.
+        dash_head = str(app.query_one("#dashboard-head", Static).content)
+        assert "returned set: 1 assessment(s)" in dash_head
+        assert "1 ALLOW / 1 DENY" in dash_head
+
+        # Proxy tab: server-side decision chips, search, Clear, redaction, truncation.
+        await pilot.press("7")
+        await pilot.pause()
+        px_table = app.query_one("#proxy-table", DataTable)
+        assert px_table.row_count == 2
+
+        app.query_one("#px-dec-deny", Button).press()
+        await pilot.pause(0.1)
+        assert px_table.row_count == 1
+        meta_text = str(app.query_one("#proxy-inspector-meta", Static).content)
+        assert "NOT integrity-verified" in meta_text
+
+        app.query_one("#px-dec-allow", Button).press()
+        await pilot.pause(0.1)
+        assert px_table.row_count == 1
+        req_text = str(app.query_one("#proxy-inspector-req", Static).content)
+        res_text = str(app.query_one("#proxy-inspector-res", Static).content)
+        assert "secret-1" not in req_text
+        assert "secret-2" not in res_text
+        assert "truncated" in res_text
+
+        app.query_one("#proxy-clear", Button).press()
+        await pilot.pause(0.1)
+        assert px_table.row_count == 2
+
+        # Settings card inside Help tab exposes only safe non-secret fields.
+        await pilot.press("0")
+        await pilot.pause()
+        settings_text = str(app.query_one("#runtime-settings-body", Static).content)
+        assert "READ-ONLY RUNTIME SUMMARY" in settings_text
+        assert "Workflow engine" in settings_text
+        assert "not exposed by the public API" in settings_text
+        assert "token=" not in settings_text.lower()
