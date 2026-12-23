@@ -78,7 +78,9 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
-      - control-net
+      control-net:
+        aliases:
+          - postgres
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aihacker -d aihacker"]
       interval: 5s
@@ -101,7 +103,9 @@ services:
     ports:
       - "127.0.0.1:7233:7233"
     networks:
-      - control-net
+      control-net:
+        aliases:
+          - temporal
     depends_on:
       postgres:
         condition: service_healthy
