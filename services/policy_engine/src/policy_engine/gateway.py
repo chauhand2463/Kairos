@@ -16,7 +16,7 @@ from urllib.parse import unquote_to_bytes
 from contracts.assessment import EngagementRules
 from contracts.enums import ActionType, ErrorCode, ToolCapability
 from contracts.gateway import GatewayDnsQuery, GatewayWebRequest
-from contracts.validation import host_in_domain, normalize_hostname
+from contracts.validation import normalize_hostname
 from policy_engine.validators import (
     Violation,
     _literal_ip,
@@ -25,6 +25,7 @@ from policy_engine.validators import (
     address_allowed,
     discovery_host_violations,
     engagement_violations,
+    is_excluded_host,
     is_non_public_address,
     origin_violations,
 )
@@ -124,9 +125,6 @@ def tool_input_violations(
             violations.extend(discovery_host_violations(rules, value, now=now))
         else:
             violations.extend(origin_violations(rules, value))
-            host = (_origin_host(value) or "").lower()
-            if _is_excluded_host(rules, host):
-                violations.append(_scope(f"host {host!r} is excluded by the engagement"))
     return tuple(dict.fromkeys(violations))
 
 
@@ -145,7 +143,7 @@ def dns_violations(
     except ValueError as exc:
         violations.append(_scope(f"hostname {query.name!r} is invalid: {exc}"))
         return tuple(violations)
-    if _is_excluded_host(rules, host):
+    if is_excluded_host(rules, host):
         violations.append(_scope(f"host {host!r} is excluded by the engagement"))
     elif not _is_target_host(rules, host):
         violations.extend(
@@ -183,8 +181,6 @@ def web_violations(
         authority = f"[{host}]" if ":" in host else host
         origin = f"{request.scheme}://{authority}:{request.port}"
         violations.extend(origin_violations(rules, origin))
-        if _is_excluded_host(rules, host):
-            violations.append(_scope(f"host {host!r} is excluded by the engagement"))
         if not _path_permitted(rules, request.path):
             violations.append(_scope(f"path {request.path!r} is excluded or not allowed"))
     else:
@@ -196,12 +192,6 @@ def web_violations(
         if not address_allowed(rules, address)
     )
     return tuple(violations)
-
-
-def _is_excluded_host(rules: EngagementRules, host: str) -> bool:
-    return rules.discovery is not None and any(
-        host_in_domain(host, excluded) for excluded in rules.discovery.excluded_hosts
-    )
 
 
 def _is_target_host(rules: EngagementRules, host: str) -> bool:

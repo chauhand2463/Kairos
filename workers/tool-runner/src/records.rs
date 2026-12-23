@@ -242,7 +242,7 @@ fn distinct(values: Vec<String>) -> Vec<String> {
 }
 
 /// The same rules as `normalize_hostname` in `contracts/validation.py`.
-fn hostname(value: &str) -> Option<String> {
+pub fn hostname(value: &str) -> Option<String> {
     let host = value.to_ascii_lowercase();
     let host = host.strip_suffix('.').unwrap_or(&host);
     let label_is_valid = |label: &str| {
@@ -292,7 +292,7 @@ mod tests {
         serde_json::from_value(json!({
             "schema_version": "1.0", "tool_run_id": "trn_1", "tool_id": tool_id,
             "inputs": inputs, "requests_per_second": 1, "concurrency": 1,
-            "timeout_seconds": 1, "max_output_bytes": 1,
+            "timeout_seconds": 1, "max_output_bytes": 1, "wildcard_zones": [],
         }))
         .unwrap()
     }

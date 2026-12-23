@@ -72,13 +72,14 @@ def assess_completeness(
         else:
             code = "TASK_UNFINISHED"
         error = f" ({task.error_code.value})" if task.error_code is not None else ""
+        unknown = f" {_short(task.limitation)}" if task.limitation else ""
         limitations.append(
             ReportLimitation(
                 code=code,
                 task_id=task.task_id,
                 message=(
                     f"Task {task.task_id} is {task.status.value}{error} and did not "
-                    "complete successfully."
+                    f"complete successfully.{unknown}"
                 ),
             )
         )

@@ -13,6 +13,7 @@ pub struct Job {
     pub concurrency: u32,
     pub timeout_seconds: u64,
     pub max_output_bytes: usize,
+    pub wildcard_zones: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +68,15 @@ pub struct Record {
     pub web: Option<WebAnswer>,
 }
 
+/// A random name made up by this runner, directly below `zone`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WildcardProbe {
+    pub schema_version: String,
+    pub zone: String,
+    pub host: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayReport {
@@ -96,6 +106,7 @@ pub struct JobResult {
     pub output_sha256: String,
     pub records: Vec<Record>,
     pub records_rejected: u64,
+    pub wildcard_probes: Vec<WildcardProbe>,
     pub gateway_report: Option<GatewayReport>,
     pub detail: Option<String>,
 }

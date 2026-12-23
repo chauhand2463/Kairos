@@ -59,5 +59,12 @@
   "schema_version": "1.0",
   "started_at": "2026-11-28T12:00:00Z",
   "tool_run_id": "trn_001",
-  "tool_version": "1.13.1"
+  "tool_version": "1.13.1",
+  "wildcard_probes": [
+    {
+      "host": "k0f.example.test",
+      "schema_version": "1.0",
+      "zone": "example.test"
+    }
+  ]
 }

@@ -16,6 +16,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from policy_engine.gateway import dns_violations, tool_input_violations
+from policy_engine.validators import discovery_host_violations
 from pydantic import JsonValue
 
 from contracts.asm import (
@@ -36,7 +37,7 @@ from contracts.enums import (
     ToolCapability,
 )
 from contracts.gateway import GatewayDnsQuery
-from contracts.runner import DnsAnswer, FoundHost, ToolRecord, WebAnswer
+from contracts.runner import DnsAnswer, FoundHost, ToolRecord, WebAnswer, WildcardProbe
 from contracts.validation import host_in_domain
 
 # How far one report is trusted. A name in a public dataset may be long gone, and
@@ -62,6 +63,7 @@ def plan_assets(
     tool_id: str,
     inputs: Iterable[str],
     records: Iterable[ToolRecord],
+    probes: Iterable[WildcardProbe] = (),
     complete: bool,
     authorized_at: datetime,
     observed_at: datetime,
@@ -73,8 +75,14 @@ def plan_assets(
     """
 
     mapper = _Mapper(rules, tool_run_id, tool_id, complete, authorized_at, observed_at)
+    records = list(records)
+    zone_of = {probe.host: probe.zone for probe in probes}
+    if tool_id == "dnsx":
+        mapper.wildcards(records, zone_of)
     answered: set[str] = set()
     for record in records:
+        if record.dns is not None and record.dns.host in zone_of:
+            continue  # says something about its zone only
         if record.found is not None:
             mapper.found(record.line, record.found)
         elif record.dns is not None:
@@ -86,6 +94,22 @@ def plan_assets(
     if complete:
         mapper.silent(inputs, answered)
     return mapper.plan
+
+
+@dataclass(frozen=True, slots=True)
+class _Zone:
+    """What a zone answers for names that do not exist. Nothing is the normal case."""
+
+    answers: frozenset[str] = frozenset()
+    # The probes got different answers, so a new answer proves nothing either.
+    rotates: bool = False
+
+
+_NO_WILDCARD: Final = _Zone()
+
+
+def _answer(record: DnsAnswer) -> frozenset[str]:
+    return frozenset((*record.addresses, *record.aliases))
 
 
 class _Mapper:
@@ -105,6 +129,44 @@ class _Mapper:
         self._complete = complete
         self._authorized_at = authorized_at
         self._now = observed_at
+        self._zones: dict[str, _Zone] = {}
+
+    def wildcards(self, records: Iterable[ToolRecord], zone_of: Mapping[str, str]) -> None:
+        """Learn from the random names which zones answer for every name."""
+
+        lines = {record.dns.host: record for record in records if record.dns is not None}
+        by_zone: dict[str, list[ToolRecord | None]] = {}
+        for host, zone in zone_of.items():
+            by_zone.setdefault(zone, []).append(lines.get(host))
+        for zone, answers in by_zone.items():
+            known = [record.dns for record in answers if record is not None and record.dns]
+            seen = [_answer(dns) for dns in known]
+            if any(seen):
+                self._zones[zone] = _Zone(frozenset().union(*seen), len(set(seen)) > 1)
+                first = next(r for r in answers if r is not None and r.dns and _answer(r.dns))
+                self._observe(
+                    first.line,
+                    self._host(zone),
+                    f"*.{zone}",
+                    MEASURED,
+                    {"wildcard": True, "answers": [*sorted(self._zones[zone].answers)]},
+                )
+            elif len(known) == len(answers) and all(
+                dns.status == "NXDOMAIN" or self._complete for dns in known
+            ):
+                self._zones[zone] = _NO_WILDCARD
+
+    def _is_ambiguous(self, record: DnsAnswer) -> bool:
+        """True when the name may exist only because its zone answers for all names."""
+
+        zone = record.host.partition(".")[2]
+        if discovery_host_violations(self._rules, zone, now=self._authorized_at):
+            # Above a root domain, or outside discovery: nothing may be asked there.
+            return False
+        known = self._zones.get(zone)
+        if known is None:
+            return True  # not checked, so not ruled out
+        return known.rotates or bool(known.answers & _answer(record))
 
     def found(self, line: int, record: FoundHost) -> None:
         host = self._host(record.host)
@@ -112,8 +174,9 @@ class _Mapper:
 
     def dns(self, line: int, record: DnsAnswer) -> None:
         state = AssetState.CANDIDATE
+        ambiguous = bool(record.addresses) and self._is_ambiguous(record)
         if record.addresses:
-            state = AssetState.RESOLVED
+            state = AssetState.WILDCARD_AMBIGUOUS if ambiguous else AssetState.RESOLVED
         elif record.status == "NXDOMAIN" or self._complete:
             # Without either, a failed address query would look like a dead host.
             state = AssetState.UNRESOLVED
@@ -128,6 +191,7 @@ class _Mapper:
                 "ttl": record.ttl,
                 "addresses": list(record.addresses),
                 "aliases": list(record.aliases),
+                "wildcard_ambiguous": ambiguous,
             },
         )
         for address in record.addresses:

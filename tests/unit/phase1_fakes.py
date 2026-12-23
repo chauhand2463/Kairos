@@ -278,9 +278,16 @@ class FakeTaskRepository:
         self._store.tasks[task.task_id] = task
         return task
 
-    def update_status(self, task_id: str, status: Any, *, error_code: Any = None) -> Task:
+    def get(self, task_id: str) -> Task | None:
+        return self.get_by_task_id(task_id)
+
+    def update_status(
+        self, task_id: str, status: Any, *, error_code: Any = None, limitation: str | None = None
+    ) -> Task:
         existing = self._store.tasks[task_id]
-        updated = existing.model_copy(update={"status": status, "error_code": error_code})
+        updated = existing.model_copy(
+            update={"status": status, "error_code": error_code, "limitation": limitation}
+        )
         self._store.tasks[task_id] = updated
         return updated
 
@@ -735,6 +742,13 @@ class FakeProxyExchangeRepository:
         return self._store.proxy_exchanges.get(exchange_id)
 
 
+class FakeToolJobRepository:
+    """No tool runner in unit tests: nothing is ever queued."""
+
+    def lock_queued(self, assessment_id: str) -> list[Any]:
+        return []
+
+
 class FakeUnitOfWork:
     """Context manager with the repositories the runner and proxy use."""
 
@@ -746,6 +760,7 @@ class FakeUnitOfWork:
         self.auth_profiles = FakeAuthProfileRepository(store)
         self.auth_sessions = FakeAuthSessionRepository(store)
         self.tasks = FakeTaskRepository(store)
+        self.tool_jobs = FakeToolJobRepository()
         self.executions = FakeExecutionRepository(store)
         self.evidence = FakeEvidenceRepository(store)
         self.findings = FakeFindingRepository(store)

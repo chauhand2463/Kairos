@@ -13,7 +13,16 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 
-TERMINAL_STATE_NAMES = frozenset({"COMPLETED", "BLOCKED", "FAILED", "CANCELLED"})
+TERMINAL_STATE_NAMES = frozenset(
+    {
+        "COMPLETED",
+        "COMPLETED_WITH_LIMITATIONS",
+        "PARTIAL_FAILURE",
+        "BLOCKED",
+        "FAILED",
+        "CANCELLED",
+    }
+)
 PAUSED_STATE_NAME = "PAUSED"
 ADVANCE_ACTIVITY = "advance_assessment"
 CANCEL_ACTIVITY = "record_cancellation"

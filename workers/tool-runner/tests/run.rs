@@ -133,6 +133,7 @@ impl Rig {
             "schema_version": "1.0", "tool_run_id": "trn_1", "tool_id": "dnsx",
             "inputs": ["a.example.test", "b.example.test"], "requests_per_second": 3,
             "concurrency": 9, "timeout_seconds": 20, "max_output_bytes": 100_000,
+            "wildcard_zones": [],
         });
         for (key, value) in changes.as_object().unwrap() {
             job[key] = value.clone();
@@ -245,6 +246,22 @@ fn a_run_opens_and_closes_its_session_and_reports_once() {
     // Never more workers than requests per second.
     assert!(arguments.contains("-t 3 -rl 3"), "{arguments}");
     assert!(!arguments.contains(GRANT), "{arguments}");
+}
+
+#[test]
+fn random_names_are_asked_and_reported_apart() {
+    let script = r#"
+while read -r host; do
+  echo "{\"host\":\"$host\",\"status_code\":\"NOERROR\",\"a\":[\"192.0.2.1\"]}"
+done <"$HOME/inputs""#;
+    let report = Rig::new(script, json!({"wildcard_zones": ["example.test"]})).report();
+    let probes = report["wildcard_probes"].as_array().unwrap();
+    assert_eq!(probes.len(), 2);
+    assert_ne!(probes[0]["host"], probes[1]["host"]);
+    // Their answers are ordinary records, so every output line stays accounted for.
+    assert_eq!(report["records"].as_array().unwrap().len(), 4);
+    assert_eq!(report["records_rejected"], 0);
+    assert_eq!(report["records"][2]["dns"]["host"], probes[0]["host"]);
 }
 
 #[test]

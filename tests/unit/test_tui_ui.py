@@ -23,10 +23,16 @@ from tui.theme import (
 )
 
 from contracts.api_models import (
+    AssetListResponse,
     AuditEventListResponse,
     AuditVerificationResult,
+    MappingRun,
+    MappingSnapshot,
+    MappingStage,
     OutboxMessage,
 )
+from contracts.asm import Asset, asset_id_for
+from contracts.enums import AssetKind, AssetState, MappingStatus, ScopeStatus, TaskStatus
 
 
 @pytest.mark.asyncio
@@ -330,3 +336,109 @@ def test_theme_helpers_and_markup_escaping() -> None:
     tinted = format_http_preview("GET /x HTTP/1.1\nX-Test: [bold red]boom[/]\n\n[evil]")
     assert r"\[bold red]boom\[/]" in tinted
     assert r"\[evil]" in tinted
+
+
+def _mapping_client(**answers: object) -> FakeKairosClient:
+    """The demo client with a scripted mapping for every assessment."""
+
+    client = FakeKairosClient.demo()
+    for name, answer in answers.items():
+
+        def call(*_args: object, _answer: object = answer, **_kwargs: object) -> object:
+            if isinstance(_answer, Exception):
+                raise _answer
+            return _answer
+
+        setattr(client, name, call)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_create_form_records_domains_and_exclusions() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("9")
+        await pilot.pause()
+        for field, value in (
+            ("name", "Mapped"),
+            ("origin", "https://app.example.test:443"),
+            ("approver", "owner"),
+            ("excluded", "pay.example.test"),
+        ):
+            app.query_one(f"#create-{field}", Input).value = value
+        before = client.list_assessments().total
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.2)
+        assert client.list_assessments().total == before, "an exclusion needs a domain"
+
+        app.query_one("#create-domains", Input).value = "example.test, example.org"
+        await pilot.pause(0.1)
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "example.test, example.org" in preview
+        assert "except pay.example.test" in preview
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.2)
+        created = client.get_assessment(app._selected_id or "")
+        assert created.rules.discovery is not None
+        assert created.rules.discovery.root_domains == ["example.test", "example.org"]
+        assert created.rules.discovery.excluded_hosts == ["pay.example.test"]
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_mapping_is_never_shown_as_clean() -> None:
+    now = datetime.now(UTC)
+    snapshot = MappingSnapshot(
+        assessment_id="asmt_fake0001",
+        status=MappingStatus.INCOMPLETE,
+        stages=[
+            MappingStage(
+                tool_id="dnsx",
+                status=TaskStatus.FAILED,
+                objective="Look up 2 names",
+                limitation="no tool runner took a job [now]",
+                runs=[
+                    MappingRun(
+                        tool_run_id="trn_1", status="QUEUED", input_count=2, requested_at=now
+                    )
+                ],
+            )
+        ],
+    )
+    asset = Asset(
+        asset_id=asset_id_for("eng_1", AssetKind.HOSTNAME, "a.example.test"),
+        engagement_id="eng_1",
+        kind=AssetKind.HOSTNAME,
+        canonical_key="a.example.test",
+        state=AssetState.WILDCARD_AMBIGUOUS,
+        scope_status=ScopeStatus.IN_SCOPE,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    page = AssetListResponse(items=[asset], total=300)
+    app = KairosApp(
+        client=_mapping_client(get_mapping=snapshot, list_assets=page), skip_splash=True
+    )
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        status = str(app.query_one("#mapping-status", Static).content)
+        assert "INCOMPLETE" in status
+        assert "no tool runner took a job" in status
+        assert "of 1200 assets" in status
+        runs = app.query_one("#mapping-table", DataTable).get_row_at(0)
+        assert "1 waiting" in str(runs[2])
+        row = app.query_one("#assets-table", DataTable).get_row_at(0)
+        assert "unsure" in str(row[2])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mapping_read_is_unknown_not_empty() -> None:
+    client = _mapping_client(get_mapping=KairosClientError("API down"))
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        status = str(app.query_one("#mapping-status", Static).content)
+        assert "unknown, not empty" in status
+        assert "API down" in status

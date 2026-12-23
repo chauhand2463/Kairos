@@ -223,6 +223,7 @@ def _task_contract(row: models.Task) -> Task:
         max_runtime_seconds=row.max_runtime_seconds,
         expected_evidence=[EvidenceType(value) for value in row.expected_evidence],
         error_code=ErrorCode(row.error_code) if row.error_code else None,
+        limitation=row.limitation,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -581,6 +582,7 @@ class TaskRepository:
             max_runtime_seconds=task.max_runtime_seconds,
             expected_evidence=[value.value for value in task.expected_evidence],
             error_code=task.error_code.value if task.error_code else None,
+            limitation=task.limitation,
             created_at=task.created_at,
             updated_at=task.updated_at,
         )
@@ -610,6 +612,7 @@ class TaskRepository:
         status: TaskStatus,
         *,
         error_code: ErrorCode | None = None,
+        limitation: str | None = None,
     ) -> Task:
         result = self._session.execute(
             update(models.Task)
@@ -617,6 +620,7 @@ class TaskRepository:
             .values(
                 status=status.value,
                 error_code=error_code.value if error_code else None,
+                limitation=limitation,
                 updated_at=datetime.now(UTC),
             )
             .returning(models.Task)
@@ -956,6 +960,22 @@ class AuditRepository:
         )
         self._session.flush()
         return event
+
+    def gateway_errors(self, assessment_id: str, grant_id: str) -> int:
+        """How many requests of one tool run were answered with an HTTP error."""
+
+        payload = models.AuditEventRecord.payload
+        statement = (
+            select(func.count())
+            .select_from(models.AuditEventRecord)
+            .where(
+                models.AuditEventRecord.assessment_id == assessment_id,
+                models.AuditEventRecord.event_type == "GATEWAY_RESULT",
+                payload["grant_id"].astext == grant_id,
+                payload["http_status"].astext >= "400",
+            )
+        )
+        return self._session.execute(statement).scalar_one()
 
     def list(
         self,
