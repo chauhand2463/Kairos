@@ -211,10 +211,17 @@ class HttpKairosClient:
 
     def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         try:
-            response = self._client.get(path, params=params)
+            response = self._get_with_retry(path, params=params)
         except httpx.HTTPError as exc:
             raise _transport_error(exc) from exc
         return self._payload(response)
+
+    def _get_with_retry(self, path: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
+        try:
+            return self._client.get(path, params=params)
+        except httpx.RemoteProtocolError:
+            # Retry once when a pooled keep-alive connection was closed by the server.
+            return self._client.get(path, params=params)
 
     def _post(self, path: str, payload: Any = None) -> Any:
         try:
@@ -258,7 +265,7 @@ class HttpKairosClient:
     def readiness(self) -> ReadinessReport:
         # /readyz returns 503 with a valid ReadinessReport payload when not ready.
         try:
-            response = self._client.get("/readyz")
+            response = self._get_with_retry("/readyz")
         except httpx.HTTPError as exc:
             raise _transport_error(exc) from exc
         if response.status_code not in (200, 503):

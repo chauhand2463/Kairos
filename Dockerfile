@@ -23,6 +23,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
     UV_PROJECT_ENVIRONMENT=/opt/aihacker-venv \
+    XDG_CACHE_HOME=/tmp/.cache \
     PATH=/opt/aihacker-venv/bin:$PATH
 
 WORKDIR /app

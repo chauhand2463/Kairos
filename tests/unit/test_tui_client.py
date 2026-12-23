@@ -433,3 +433,45 @@ async def test_tui_row_selection_and_duplicate_keys() -> None:
         assert "ASSESSMENT_CREATED" in inspected["#audit-table"]
         messages = [item.message for item in app._notifications]
         assert all("[bold" not in msg for msg in messages)
+
+
+def test_http_client_retries_get_once_on_remote_protocol_error() -> None:
+    import httpx
+    from tui.client import HttpKairosClient
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(
+            200,
+            json={
+                "schema_version": "1.0",
+                "service": "kairos-api",
+                "status": "ok",
+                "database_ok": True,
+                "object_store_ok": True,
+                "egress_proxy_ok": True,
+                "workflow_engine": "temporal",
+                "audit_chain_valid": True,
+                "tool_runner_online": True,
+                "audit_event_count": 0,
+                "active_assessments": 0,
+                "version": "0.1.0",
+            },
+        )
+
+    client = HttpKairosClient("http://127.0.0.1:8000", "test-token")
+    client._client = httpx.Client(
+        base_url="http://127.0.0.1:8000",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        health = client.health()
+        assert health.status == "ok"
+        assert calls == 2
+    finally:
+        client.close()

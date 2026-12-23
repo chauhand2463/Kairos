@@ -164,6 +164,34 @@ services:
   # published on loopback only for local developer control per ADR 009. No lab
   # target ports are published.
   # ---------------------------------------------------------------------------
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: []
+    working_dir: /app
+    user: "1000:1000"
+    command:
+      - kairos-api
+      - migrate
+    environment:
+      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker:${POSTGRES_PASSWORD:-aihacker_dev_only}@postgres:5432/aihacker
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - .:/app:ro
+    networks:
+      - control-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build:
       context: .
@@ -225,6 +253,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       egress-proxy:
         condition: service_started
       temporal:
@@ -297,6 +327,8 @@ services:
       - control-net
       - worker-net
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       api:
         condition: service_healthy
       worker:
@@ -375,7 +407,7 @@ services:
       # Same token file as the API and host TUI (read-only bind mount below).
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
-      KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
+      KAIROS_PROXY_DENY_LIST: "172.24.0.0/16,172.25.0.0/16,172.31.250.0/24,172.31.251.0/24,10.0.0.0/8"
       # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
       # Proxy routes (/forward, /preflight) accept worker-net + localhost.
       # Management routes (/health) accept control-net + localhost.
@@ -406,6 +438,7 @@ services:
     networks:
       - control-net
       - worker-net
+      - lab-net
     # No depends_on: the egress proxy connects to the API lazily and retries,
     # so it does not need to block on api's health check (which would create
     # a dependency cycle: api -> egress-proxy -> api).

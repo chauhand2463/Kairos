@@ -49,6 +49,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             host=args.host or settings.host,
             port=args.port or settings.port,
             log_level="info",
+            timeout_keep_alive=30,
         )
         return 0
     if args.command == "audit":

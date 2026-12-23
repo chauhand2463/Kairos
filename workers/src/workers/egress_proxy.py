@@ -249,15 +249,27 @@ class EgressProxy:
         token = self._settings.api_token
         return {"Authorization": f"Bearer {token}"} if token else {}
 
+    def _api_get(self, path: str) -> httpx.Response | None:
+        url = f"{self._settings.api_url.rstrip('/')}{path}"
+        headers = self._api_headers()
+        try:
+            try:
+                return self._api_client.get(url, headers=headers)
+            except httpx.RemoteProtocolError:
+                return self._api_client.get(url, headers=headers)
+        except httpx.HTTPError:
+            return None
+
     def _api_post(self, path: str, payload: dict[str, Any]) -> None:
         """Forward an event to the control-plane API. Best-effort; stores locally
         if the API is unreachable so tests can verify events were dispatched."""
+        url = f"{self._settings.api_url.rstrip('/')}{path}"
+        headers = self._api_headers()
         try:
-            resp = self._api_client.post(
-                f"{self._settings.api_url.rstrip('/')}{path}",
-                json=payload,
-                headers=self._api_headers(),
-            )
+            try:
+                resp = self._api_client.post(url, json=payload, headers=headers)
+            except httpx.RemoteProtocolError:
+                resp = self._api_client.post(url, json=payload, headers=headers)
         except httpx.HTTPError:
             # API unreachable in tests or production outage; store locally
             self._api_pending.append((path, payload))
@@ -420,12 +432,8 @@ class EgressProxy:
         """
         if self._rules_fetch is not None:
             return self._rules_fetch(assessment_id)
-        try:
-            resp = self._api_client.get(
-                f"{self._settings.api_url.rstrip('/')}/proxy/rules/{assessment_id}",
-                headers=self._api_headers(),
-            )
-        except httpx.HTTPError:
+        resp = self._api_get(f"/proxy/rules/{assessment_id}")
+        if resp is None:
             return None
         if resp.status_code == 404:
             return None
@@ -444,12 +452,8 @@ class EgressProxy:
         """Fetch assessment state and usage counters from the control-plane API."""
         if self._assessment_fetch is not None:
             return self._assessment_fetch(assessment_id)
-        try:
-            resp = self._api_client.get(
-                f"{self._settings.api_url.rstrip('/')}/proxy/assessments/{assessment_id}/state",
-                headers=self._api_headers(),
-            )
-        except httpx.HTTPError:
+        resp = self._api_get(f"/proxy/assessments/{assessment_id}/state")
+        if resp is None:
             return None
         if resp.status_code >= 400:
             return None
