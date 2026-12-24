@@ -14,6 +14,7 @@ from contracts.assessment import (
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
+from contracts.cve import CveRecord
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.finding import DifferentialControl, Finding, Hypothesis, ValidationResult
@@ -84,4 +85,5 @@ SCHEMA_MODELS: dict[str, type[ContractModel]] = {
     "ToolJob": ToolJob,
     "ToolJobResult": ToolJobResult,
     "WebEndpoint": WebEndpoint,
+    "CveRecord": CveRecord,
 }

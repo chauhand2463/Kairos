@@ -85,6 +85,7 @@ jobs:
           services/orchestrator/src
           services/model_gateway/src
           services/skill_registry/src
+          services/cve_intelligence/src
           workers/src
           apps/tui/src
 

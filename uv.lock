@@ -146,6 +146,7 @@ version = "0.1.0"
 source = { editable = "services/api" }
 dependencies = [
     { name = "aihacker-contracts" },
+    { name = "aihacker-cve-intelligence" },
     { name = "aihacker-database" },
     { name = "aihacker-evidence" },
     { name = "aihacker-orchestrator" },
@@ -162,6 +163,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aihacker-contracts", editable = "contracts" },
+    { name = "aihacker-cve-intelligence", editable = "services/cve_intelligence" },
     { name = "aihacker-database", editable = "infrastructure/database" },
     { name = "aihacker-evidence", editable = "services/evidence" },
     { name = "aihacker-orchestrator", editable = "services/orchestrator" },
@@ -209,10 +211,16 @@ version = "0.1.0"
 source = { editable = "services/cve_intelligence" }
 dependencies = [
     { name = "aihacker-contracts" },
+    { name = "aihacker-database" },
+    { name = "httpx" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "aihacker-contracts", editable = "contracts" }]
+requires-dist = [
+    { name = "aihacker-contracts", editable = "contracts" },
+    { name = "aihacker-database", editable = "infrastructure/database" },
+    { name = "httpx", specifier = ">=0.28" },
+]
 
 [[package]]
 name = "aihacker-database"

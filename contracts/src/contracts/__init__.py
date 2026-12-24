@@ -60,6 +60,7 @@ from contracts.auth import (
     session_secret_ref,
 )
 from contracts.base import CURRENT_SCHEMA_VERSION, ContractModel
+from contracts.cve import CveFacts, CveRecord, PossibleCve, TechnologyCves, VersionRange
 from contracts.enums import (
     ALL_ENUMS,
     RISK_RANK,
@@ -74,6 +75,7 @@ from contracts.enums import (
     AssetState,
     AuthenticationStatus,
     ConfidenceStatus,
+    CveCheckStatus,
     Decision,
     EndpointSource,
     ErrorCode,
@@ -198,6 +200,9 @@ __all__ = [
     "ConfidenceStatus",
     "ContractModel",
     "CreateAssessmentRequest",
+    "CveCheckStatus",
+    "CveFacts",
+    "CveRecord",
     "Decision",
     "DifferentialControl",
     "DiscoveryScope",
@@ -246,6 +251,7 @@ __all__ = [
     "ParameterType",
     "Parser",
     "PolicyDecision",
+    "PossibleCve",
     "PreflightCheck",
     "PreflightReport",
     "ProbeActionRequest",
@@ -293,6 +299,7 @@ __all__ = [
     "Task",
     "TaskListResponse",
     "TaskStatus",
+    "TechnologyCves",
     "ToolAvailability",
     "ToolIssue",
     "ToolKind",
@@ -302,6 +309,7 @@ __all__ = [
     "ValidationResult",
     "Validator",
     "VerificationLevel",
+    "VersionRange",
     "WebEndpoint",
     "Worker",
     "asset_id_for",

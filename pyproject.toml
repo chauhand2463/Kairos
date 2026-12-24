@@ -271,7 +271,13 @@ source_modules = [
 forbidden_modules = ["socket", "socketserver", "http"]
 
 [[tool.importlinter.contracts]]
-name = "Only designated clients make outbound HTTP calls (ADR 011)"
+name = "Only an operator command downloads CVE lists (ADR 021)"
+type = "forbidden"
+source_modules = ["api.app", "api.routers", "api.services", "orchestrator", "agents", "workers"]
+forbidden_modules = ["cve_intelligence.collector"]
+
+[[tool.importlinter.contracts]]
+name = "Only designated clients make outbound HTTP calls (ADR 011, 021)"
 type = "forbidden"
 source_modules = [
     "contracts",
@@ -283,7 +289,6 @@ source_modules = [
     "agent_scheduler",
     "skill_registry",
     "knowledge_ingestion",
-    "cve_intelligence",
     "verification",
     "correlation",
     "reporting",

@@ -35,6 +35,7 @@ from contracts.api_models import (
     MappingSnapshot,
     MappingStage,
     OutboxMessage,
+    PossibleCveResponse,
     ProbeActionRequest,
     ProbeResponse,
     ReadinessReport,
@@ -143,6 +144,8 @@ class KairosClient(Protocol):
     ) -> AssetListResponse: ...
 
     def list_endpoints(self, assessment_id: str, *, limit: int = 500) -> EndpointListResponse: ...
+
+    def list_possible_cves(self, assessment_id: str) -> PossibleCveResponse: ...
 
     def get_evidence(self, evidence_id: str) -> EvidenceView: ...
 
@@ -386,6 +389,11 @@ class HttpKairosClient:
         return self._validate(
             EndpointListResponse,
             self._get(f"/assessments/{assessment_id}/endpoints", params={"limit": limit}),
+        )
+
+    def list_possible_cves(self, assessment_id: str) -> PossibleCveResponse:
+        return self._validate(
+            PossibleCveResponse, self._get(f"/assessments/{assessment_id}/possible-cves")
         )
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
@@ -973,6 +981,10 @@ class FakeKairosClient:
     def list_endpoints(self, assessment_id: str, *, limit: int = 500) -> EndpointListResponse:
         self._require(assessment_id)
         return EndpointListResponse(items=[], total=0)
+
+    def list_possible_cves(self, assessment_id: str) -> PossibleCveResponse:
+        self._require(assessment_id)
+        return PossibleCveResponse(assessment_id=assessment_id)
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")

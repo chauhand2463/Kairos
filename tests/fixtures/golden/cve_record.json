@@ -1,0 +1,28 @@
+{
+  "facts": {
+    "cve_id": "CVE-2021-41773",
+    "cvss_score": 7.5,
+    "cvss_version": "3.1",
+    "description": "A path traversal flaw was found in Apache HTTP Server 2.4.49.",
+    "disputed": false,
+    "known_exploited_since": "2021-11-03",
+    "modified_at": "2026-11-28T12:00:00Z",
+    "published_at": "2026-11-28T12:00:00Z",
+    "schema_version": "1.0",
+    "severity": "HIGH",
+    "source": "NVD",
+    "verification_level": "documentation_only"
+  },
+  "product": "apache http server",
+  "ranges": [
+    {
+      "end": "2.4.50",
+      "end_included": false,
+      "schema_version": "1.0",
+      "start": "2.4.49",
+      "start_included": true
+    }
+  ],
+  "requires": [],
+  "schema_version": "1.0"
+}

@@ -24,6 +24,7 @@ from contracts.assessment import (
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
+from contracts.cve import TechnologyCves
 from contracts.enums import (
     AssetKind,
     AssetState,
@@ -407,6 +408,13 @@ class EndpointListResponse(ContractModel):
 
     items: list[WebEndpoint] = Field(default_factory=list)
     total: int = Field(ge=0)
+
+
+class PossibleCveResponse(ContractModel):
+    """CVEs that fit the versions servers announced. Leads only: none was tested."""
+
+    assessment_id: str
+    items: list[TechnologyCves] = Field(default_factory=list)
 
 
 class AssetCount(ContractModel):

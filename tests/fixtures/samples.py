@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from contracts.action import ActionIntent, Target
 from contracts.asm import (
@@ -28,6 +28,7 @@ from contracts.assessment import (
 from contracts.audit import GENESIS_HASH, AuditEvent
 from contracts.auth import AuthenticationResult
 from contracts.base import ContractModel
+from contracts.cve import CveFacts, CveRecord, VersionRange
 from contracts.enums import (
     ActionType,
     AgentRole,
@@ -754,6 +755,23 @@ def sample_web_endpoint() -> WebEndpoint:
     )
 
 
+def sample_cve_record() -> CveRecord:
+    return CveRecord(
+        facts=CveFacts(
+            cve_id="CVE-2021-41773",
+            description="A path traversal flaw was found in Apache HTTP Server 2.4.49.",
+            severity=SeverityRating.HIGH,
+            cvss_score=7.5,
+            cvss_version="3.1",
+            published_at=NOW,
+            modified_at=NOW,
+            known_exploited_since=date(2021, 11, 3),
+        ),
+        product="apache http server",
+        ranges=[VersionRange(start="2.4.49", end="2.4.50", end_included=False)],
+    )
+
+
 def sample_gateway_session() -> GatewaySession:
     return GatewaySession(
         grant_id="grt_001",
@@ -927,4 +945,5 @@ def sample_contracts() -> dict[str, ContractModel]:
         "tool_job": sample_tool_job(),
         "tool_job_result": sample_tool_job_result(),
         "web_endpoint": sample_web_endpoint(),
+        "cve_record": sample_cve_record(),
     }

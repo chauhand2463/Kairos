@@ -32,6 +32,7 @@ from aihacker_database.asm_repositories import (
     ToolRunRepository,
     WebEndpointRepository,
 )
+from aihacker_database.cve_repositories import CveRepository
 from contracts.action import ActionIntent
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
 from contracts.audit import GENESIS_HASH, AuditEvent
@@ -1855,6 +1856,7 @@ class UnitOfWork:
         self.asset_observations = AssetObservationRepository(session)
         self.asset_relationships = AssetRelationshipRepository(session)
         self.web_endpoints = WebEndpointRepository(session)
+        self.cves = CveRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

@@ -1,0 +1,231 @@
+{
+  "$defs": {
+    "CveFacts": {
+      "additionalProperties": false,
+      "description": "One CVE as its source describes it.",
+      "properties": {
+        "cve_id": {
+          "title": "Cve Id",
+          "type": "string"
+        },
+        "cvss_score": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cvss Score"
+        },
+        "cvss_version": {
+          "anyOf": [
+            {
+              "maxLength": 10,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cvss Version"
+        },
+        "description": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "disputed": {
+          "default": false,
+          "title": "Disputed",
+          "type": "boolean"
+        },
+        "known_exploited_since": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Known Exploited Since"
+        },
+        "modified_at": {
+          "format": "date-time",
+          "title": "Modified At",
+          "type": "string"
+        },
+        "published_at": {
+          "format": "date-time",
+          "title": "Published At",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SeverityRating"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source": {
+          "const": "NVD",
+          "default": "NVD",
+          "title": "Source",
+          "type": "string"
+        },
+        "verification_level": {
+          "$ref": "#/$defs/VerificationLevel",
+          "default": "documentation_only"
+        }
+      },
+      "required": [
+        "cve_id",
+        "description",
+        "published_at",
+        "modified_at"
+      ],
+      "title": "CveFacts",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "SeverityRating": {
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "INFO"
+      ],
+      "title": "SeverityRating",
+      "type": "string"
+    },
+    "VerificationLevel": {
+      "enum": [
+        "documentation_only",
+        "poc_reviewed",
+        "lab_verified",
+        "regression_verified",
+        "target_verified"
+      ],
+      "title": "VerificationLevel",
+      "type": "string"
+    },
+    "VersionRange": {
+      "additionalProperties": false,
+      "description": "Affected versions from ``start`` to ``end``. No bounds means every version.",
+      "properties": {
+        "end": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End"
+        },
+        "end_included": {
+          "default": true,
+          "title": "End Included",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "start_included": {
+          "default": true,
+          "title": "Start Included",
+          "type": "boolean"
+        }
+      },
+      "title": "VersionRange",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A CVE and the versions of one product that it affects.",
+  "properties": {
+    "facts": {
+      "$ref": "#/$defs/CveFacts"
+    },
+    "product": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Product",
+      "type": "string"
+    },
+    "ranges": {
+      "items": {
+        "$ref": "#/$defs/VersionRange"
+      },
+      "maxItems": 5000,
+      "title": "Ranges",
+      "type": "array"
+    },
+    "requires": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "title": "Requires",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "facts",
+    "product"
+  ],
+  "title": "CveRecord",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

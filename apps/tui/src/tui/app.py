@@ -50,10 +50,12 @@ from contracts.asm import Asset, WebEndpoint
 from contracts.assessment import DiscoveryScope
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
+from contracts.cve import PossibleCve, TechnologyCves
 from contracts.enums import (
     AssessmentState,
     AssetKind,
     AssetState,
+    CveCheckStatus,
     Decision,
     EndpointSource,
     MappingStatus,
@@ -210,6 +212,14 @@ _ASSET_ORDER = (
 )
 _ASSET_COLUMNS = ("Kind", "Asset", "State", "Scope", "Last seen")
 _MAPPING_COLUMNS = ("Tool", "Status", "Runs", "What")
+_CVE_COLUMNS = ("Technology", "CVE", "Severity", "Exploited", "About")
+_CVES_PER_TECHNOLOGY = 25
+_CVE_REASONS = {
+    CveCheckStatus.NO_VERSION: "not checked: the server does not say which version",
+    CveCheckStatus.UNREADABLE_VERSION: "not checked: this version number cannot be compared",
+    CveCheckStatus.UNKNOWN_PRODUCT: "not checked: this product is not in the CVE list",
+    CveCheckStatus.NO_DATA: "not checked: the CVE list was never downloaded",
+}
 _ENDPOINT_COLUMNS = ("Method", "Address", "Answer", "Parameters", "Found through")
 _ASSET_STATES = {
     AssetState.CANDIDATE: "not confirmed",
@@ -235,6 +245,34 @@ def _runner_warning(health: SystemHealth | None) -> str | None:
         "10 minutes and ends incomplete. Start it with:[/]\n"
         "docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait"
     )
+
+
+def _cve_summary(item: TechnologyCves) -> str:
+    """The result for one technology. "None found" never stands alone."""
+
+    if item.status is not CveCheckStatus.CHECKED:
+        return _CVE_REASONS[item.status]
+    listed = min(len(item.cves), _CVES_PER_TECHNOLOGY)
+    parts = [f"{item.total} possible" if item.total else "none known for this version"]
+    if item.total > listed:
+        parts.append(f"the {listed} most serious are shown")
+    if item.version_is_partial:
+        parts.append(f"for any {item.version}.x")
+    if item.without_versions:
+        parts.append(f"{item.without_versions} more name no version")
+    if item.list_updated_at is not None:
+        parts.append(f"list of {item.list_updated_at:%Y-%m-%d}")
+    return ", ".join(parts)
+
+
+def _cve_note(cve: PossibleCve) -> str:
+    notes = []
+    if cve.facts.disputed:
+        notes.append("Disputed.")
+    if cve.requires:
+        notes.append(f"Only together with {', '.join(cve.requires[:3])}.")
+    text = " ".join([*notes, cve.facts.description])
+    return text if len(text) <= 160 else f"{text[:159]}…"
 
 
 def _endpoint_answer(endpoint: WebEndpoint) -> str:
@@ -771,6 +809,10 @@ class KairosApp(App[None]):
                     yield Static("Crawled endpoints", id="endpoints-title", classes="section-title")
                     yield Static(id="endpoints-status", classes="footnote-tight")
                     yield DataTable(id="endpoints-table", classes="status-table", cursor_type="row")
+                with Vertical(classes="section-card"):
+                    yield Static("Possible CVEs", id="cves-title", classes="section-title")
+                    yield Static(id="cves-status", classes="footnote-tight")
+                    yield DataTable(id="cves-table", classes="status-table", cursor_type="row")
                 with Vertical(classes="section-card"):
                     yield Static("Discovered routes", id="routes-title", classes="section-title")
                     yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
@@ -2595,6 +2637,7 @@ class KairosApp(App[None]):
 
         self._load_mapping(assessment_id)
         self._load_endpoints(assessment_id)
+        self._load_cves(assessment_id)
 
         # Inventory
         try:
@@ -2786,6 +2829,71 @@ class KairosApp(App[None]):
             ],
             keys=[asset.asset_id for asset in assets],
         )
+
+    def _load_cves(self, assessment_id: str) -> None:
+        """CVEs that fit an announced version. What was not compared is shown as well."""
+
+        status = self.query_one("#cves-status", Static)
+        title = self.query_one("#cves-title", Static)
+        try:
+            items = self._client.list_possible_cves(assessment_id).items
+        except KairosClientError as exc:
+            title.update(self._section_heading("Possible CVEs", 0))
+            status.update(
+                f"[bold {COLOR_DANGER}]▲ Possible CVEs are unknown, not empty:[/] "
+                f"{escape(str(exc))}"
+            )
+            self._fill_table("#cves-table", _CVE_COLUMNS, [])
+            return
+        title.update(self._section_heading("Possible CVEs", sum(item.total for item in items)))
+        note = (
+            f"[{TEXT_MUTED}]Possible, not confirmed: only the announced version was compared. "
+            "Servers often fix a problem without changing it, and new CVEs join the list late.[/]"
+        )
+        if not items:
+            note += f"\n[{TEXT_MUTED}]No technology was recognised, so nothing was compared.[/]"
+        if any(item.status is CveCheckStatus.NO_DATA for item in items):
+            note += (
+                f"\n[bold {COLOR_WARNING}]▲ The CVE list is missing. Download it with "
+                "'kairos-api update-cves'.[/]"
+            )
+        if any(item.list_is_old for item in items):
+            note += (
+                f"\n[bold {COLOR_WARNING}]▲ The CVE list is older than 30 days. Update it with "
+                "'kairos-api update-cves'.[/]"
+            )
+        status.update(note)
+        rows: list[tuple[Text, ...]] = []
+        for item in items:
+            name = f"{item.technology} {item.version or ''}".strip()
+            checked = item.status is CveCheckStatus.CHECKED
+            rows.append(
+                (
+                    Text(name, style=ACCENT_CYAN),
+                    Text("—" if checked else "?", style=TEXT_MUTED),
+                    Text("", style=TEXT_MUTED),
+                    Text("", style=TEXT_MUTED),
+                    Text(_cve_summary(item), style=TEXT_PRIMARY if checked else COLOR_WARNING),
+                )
+            )
+            for cve in item.cves[:_CVES_PER_TECHNOLOGY]:
+                facts = cve.facts
+                score = "" if facts.cvss_score is None else f" {facts.cvss_score:.1f}"
+                severity = facts.severity.value if facts.severity else "not rated"
+                exploited = facts.known_exploited_since
+                rows.append(
+                    (
+                        Text(f"  {name}", style=TEXT_MUTED),
+                        Text(facts.cve_id, style=ACCENT_INDIGO),
+                        Text(f"{severity}{score}", style=TEXT_PRIMARY),
+                        Text(
+                            f"since {exploited}" if exploited else "—",
+                            style=COLOR_DANGER if exploited else TEXT_MUTED,
+                        ),
+                        Text(_cve_note(cve), style=TEXT_SECONDARY),
+                    )
+                )
+        self._fill_table("#cves-table", _CVE_COLUMNS, rows)
 
     def _load_endpoints(self, assessment_id: str) -> None:
         """What the crawler found. A failed read is shown as unknown, never as empty."""

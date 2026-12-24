@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-04
 - Deciders: Architecture owner (model gateway increment)
+- Extended by: ADR 021 (an operator command may download CVE lists)
 
 ## Context
 

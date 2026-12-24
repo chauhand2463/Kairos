@@ -11,7 +11,10 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 import uvicorn
+from cve_intelligence.catalogue import update_catalogue
+from cve_intelligence.collector import NvdCollector
 
+from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
 from api.app import create_app
 from api.settings import Settings
 
@@ -25,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
     subparsers.add_parser("audit", help="audit utilities").add_subparsers(
         dest="audit_command", required=True
     ).add_parser("verify", help="verify the audit hash chain")
+    subparsers.add_parser("update-cves", help="download the CVE list from NVD (ADR 021)")
     subparsers.add_parser("migrate", help="apply Alembic migrations to head")
     return parser
 
@@ -38,6 +42,19 @@ def _ensure_dev_token(settings: Settings) -> Settings:
     os.chmod(settings.token_file, 0o600)
     print(f"KAIROS_API_TOKEN was generated at {settings.token_file}; value not printed")
     return replace(settings, api_token=token)
+
+
+def _update_cves(settings: Settings) -> int:
+    factory = UnitOfWorkFactory(make_session_factory(make_engine(settings.database_url)))
+    print("Downloading public CVE records from NVD. The first time takes about 15 minutes.")
+    print("If it stops, start it again: it goes on where it was.")
+    with NvdCollector() as source:
+        failed = update_catalogue(factory, source, report=lambda line: print(line, flush=True))
+    if failed:
+        print(f"{len(failed)} products failed; their old lists were kept: {', '.join(failed)}")
+        return 1
+    print("The CVE list is complete.")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -62,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         print(response.json())
         return 0 if response.status_code == 200 else 1
+    if args.command == "update-cves":
+        return _update_cves(settings)
     if args.command == "migrate":
         completed = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"], check=False
