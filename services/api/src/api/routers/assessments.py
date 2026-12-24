@@ -23,6 +23,7 @@ from contracts.api_models import (
     InventorySnapshot,
     LifecycleRequest,
     MappingSnapshot,
+    PossibleCveResponse,
     ProbeActionRequest,
     ProbeResponse,
     ScopeUpdateRequest,
@@ -138,6 +139,11 @@ def list_endpoints(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> EndpointListResponse:
     return service.list_endpoints(assessment_id, limit=limit, offset=offset)
+
+
+@router.get("/{assessment_id}/possible-cves", response_model=PossibleCveResponse)
+def list_possible_cves(assessment_id: str, service: Service) -> PossibleCveResponse:
+    return service.possible_cves(assessment_id)
 
 
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)

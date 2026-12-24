@@ -163,6 +163,14 @@ docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait
 > [!CAUTION]
 > Subfinder queries public internet sources about the domains you name. Only map domains you are authorized to assess. Discovered hosts are listed, not scanned, unless their origin is in scope. Katana then crawls the live origins that are in scope, without a login; the addresses it finds are listed but not tested.
 
+Kairos compares the software versions it recognises with a local copy of the public CVE list. Download that list once, and again about every month:
+
+```bash
+docker compose -f docker-compose.dev.yml exec api kairos-api update-cves
+```
+
+The first download takes about 15 minutes, because NVD limits how fast it may be read. The matches are shown as **possible** CVEs: only the announced version was compared, nothing was tested.
+
 ## How an Assessment Works
 
 1. **Create** an assessment on screen `9`. For lab targets, enable **Allow private lab ranges** and provide the `lab-net` CIDR (for example `172.16.0.0/12`).

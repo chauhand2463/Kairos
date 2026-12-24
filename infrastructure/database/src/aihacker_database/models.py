@@ -664,12 +664,41 @@ class CveRecord(Base):
     preconditions: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     references: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     verification: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # Everything a public list says about the CVE itself (``CveFacts``, ADR 021).
+    # Empty for a record that did not come from one.
+    facts: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class CveProduct(Base):
+    """A product whose CVEs were downloaded, and when."""
+
+    __tablename__ = "cve_products"
+
+    product: Mapped[str] = mapped_column(String(200), primary_key=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class CveProductRange(Base):
+    """The versions of one product that one CVE affects."""
+
+    __tablename__ = "cve_product_ranges"
+
+    product: Mapped[str] = mapped_column(
+        ForeignKey("cve_products.product", ondelete="CASCADE"), primary_key=True
+    )
+    cve_id: Mapped[str] = mapped_column(
+        ForeignKey("cve_records.cve_id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    ranges: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    requires: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
 
 
 class EvidenceRecord(Base):

@@ -42,11 +42,21 @@ from contracts.api_models import (
     MappingSnapshot,
     MappingStage,
     OutboxMessage,
+    PossibleCveResponse,
 )
 from contracts.asm import Asset, WebEndpoint, asset_id_for, endpoint_id_for
 from contracts.assessment import DiscoveryScope
-from contracts.enums import AssetKind, AssetState, MappingStatus, ScopeStatus, TaskStatus
+from contracts.cve import TechnologyCves
+from contracts.enums import (
+    AssetKind,
+    AssetState,
+    CveCheckStatus,
+    MappingStatus,
+    ScopeStatus,
+    TaskStatus,
+)
 from contracts.proxy import ProxyTrafficList
+from tests.fixtures.samples import sample_cve_record
 
 
 @pytest.mark.asyncio
@@ -909,6 +919,52 @@ async def test_crawled_endpoints_say_what_nobody_tried() -> None:
         rows = [[str(cell) for cell in table.get_row_at(index)] for index in range(4)]
         assert rows[0][1:4] == [f"{site}/[a]", "200", "id, q"]
         assert [row[2] for row in rows[1:]] == ["no answer", "form, not sent", "out of scope"]
+
+
+@pytest.mark.asyncio
+async def test_possible_cves_never_read_as_confirmed_or_clean() -> None:
+    record = sample_cve_record()
+    at = datetime(2026, 11, 1, tzinfo=UTC)
+    where = ["https://a.example.test:443"]
+    old = {"list_updated_at": at, "list_is_old": True, "status": "CHECKED", "origins": where}
+    items = [
+        TechnologyCves.model_validate(
+            {"technology": "apache http server", "version": "2.4", "version_is_partial": True}
+            | {"cves": [{"facts": record.facts, "requires": ["a:b"]}], "total": 40}
+            | {"without_versions": 3}
+            | old
+        ),
+        TechnologyCves.model_validate({"technology": "nginx", "version": "1.29.0"} | old),
+        TechnologyCves(technology="php", origins=where, status=CveCheckStatus.NO_VERSION),
+    ]
+    page = PossibleCveResponse(assessment_id="asmt_1", items=items)
+    app = KairosApp(client=_mapping_client(list_possible_cves=page), skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        status = str(app.query_one("#cves-status", Static).content)
+        assert "Possible, not confirmed" in status
+        assert "older than 30 days" in status
+        table = app.query_one("#cves-table", DataTable)
+        rows = [[str(cell) for cell in table.get_row_at(index)] for index in range(4)]
+        assert rows[0][4] == (
+            "40 possible, the 1 most serious are shown, for any 2.4.x, "
+            "3 more name no version, list of 2026-11-01"
+        )
+        assert rows[1][1:4] == ["CVE-2021-41773", "HIGH 7.5", "since 2021-11-03"]
+        assert rows[1][4].startswith("Only together with a:b.")
+        assert rows[2][4] == "none known for this version, list of 2026-11-01"
+        assert (rows[3][1], "not checked" in rows[3][4]) == ("?", True)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cve_read_is_unknown_not_empty() -> None:
+    client = _mapping_client(list_possible_cves=KairosClientError("API down"))
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        assert "unknown, not empty" in str(app.query_one("#cves-status", Static).content)
 
 
 @pytest.mark.asyncio

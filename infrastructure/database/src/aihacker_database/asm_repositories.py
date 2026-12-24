@@ -665,6 +665,26 @@ class AssetObservationRepository:
         )
         return [_observation_contract(row) for row in rows]
 
+    def technologies(self, assessment_id: str) -> builtins.list[tuple[str, str | None, str]]:
+        """Name, version and origin of everything the runs of one assessment recognised."""
+
+        observation = models.AssetObservation
+        version = observation.attributes["version"].astext
+        origin = observation.attributes["origin"].astext
+        rows = self._session.execute(
+            select(models.Asset.canonical_key, version, origin)
+            .join(observation, observation.asset_id == models.Asset.asset_id)
+            .join(models.ToolRun, models.ToolRun.tool_run_id == observation.tool_run_id)
+            .where(
+                models.ToolRun.assessment_id == assessment_id,
+                models.Asset.kind == AssetKind.TECHNOLOGY.value,
+                origin.is_not(None),
+            )
+            .distinct()
+            .order_by(models.Asset.canonical_key, version, origin)
+        )
+        return [(name, found, where) for name, found, where in rows]
+
 
 def _endpoint_contract(row: models.WebEndpoint) -> WebEndpoint:
     return WebEndpoint(

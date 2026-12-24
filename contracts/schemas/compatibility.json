@@ -18,7 +18,7 @@
         "1.0": "New contract: one canonical attack-surface asset with a derived id (ADR 014)."
       },
       "schema_version": "1.0",
-      "sha256": "37e0c3b2940f1dddd3c7ac5030ccc47df19b7be93480525caea91fd989784fd3"
+      "sha256": "1eb1064bc77e4d239956e5cd7752eacec4995a88910f4b6bad581a98ec931d2b"
     },
     "asset_observation": {
       "notes": {
@@ -53,6 +53,13 @@
       "schema_version": "1.0",
       "sha256": "f5415212e09bf236ec4f9737d52948cfc7f3e0911e18f6aa298ff0810a4522de"
     },
+    "cve_record": {
+      "notes": {
+        "1.0": "New contract: a CVE and the versions of one product it affects (ADR 021)."
+      },
+      "schema_version": "1.0",
+      "sha256": "1d0e2398fad474da9da0cbed61d35938600efca550f94ae753b20c5e730987f0"
+    },
     "differential_control": {
       "notes": {},
       "schema_version": "1.0",
@@ -74,10 +81,10 @@
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016). Added RunnerOutcome (ADR 017). Added EndpointSource (ADR 020)."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016). Added RunnerOutcome (ADR 017). Added EndpointSource (ADR 020). Added CveCheckStatus (ADR 021)."
       },
       "schema_version": "1.0",
-      "sha256": "4468cc2bb62e6e88bf0596ab02cce7645f67fc7eed1b44af4872951d12f6ffbe"
+      "sha256": "95d9082bb210221a1da7a27451ed2080bfc22c27468ef9842d9ac7f60f1c6d2d"
     },
     "evidence": {
       "notes": {},

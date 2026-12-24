@@ -361,6 +361,17 @@ class ScopeStatus(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class CveCheckStatus(StrEnum):
+    """Whether a technology was compared with the CVE list, or why it was not."""
+
+    CHECKED = "CHECKED"
+    NO_VERSION = "NO_VERSION"
+    UNREADABLE_VERSION = "UNREADABLE_VERSION"
+    UNKNOWN_PRODUCT = "UNKNOWN_PRODUCT"
+    # The product is known, but its CVEs were never downloaded.
+    NO_DATA = "NO_DATA"
+
+
 class EndpointSource(StrEnum):
     """How a crawler learned of an endpoint."""
 
@@ -467,6 +478,7 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "AssetState": AssetState,
     "ScopeStatus": ScopeStatus,
     "EndpointSource": EndpointSource,
+    "CveCheckStatus": CveCheckStatus,
     "RelationshipType": RelationshipType,
     "RelationshipBasis": RelationshipBasis,
     "ToolRunStatus": ToolRunStatus,

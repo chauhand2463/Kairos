@@ -32,6 +32,7 @@ from contracts.api_models import (
 from contracts.assessment import DiscoveryScope, EngagementConstraints, EngagementTarget
 from contracts.enums import (
     AssessmentState,
+    CveCheckStatus,
     MappingStatus,
     RunnerOutcome,
     TaskStatus,
@@ -170,7 +171,10 @@ class _Lab:
             ]
         elif job.tool_id == "httpx":
             records = [
-                ToolRecord(line=line, web=WebAnswer(origin=origin, status_code=200))
+                ToolRecord(
+                    line=line,
+                    web=WebAnswer(origin=origin, status_code=200, technologies=["Nginx:1.25.2"]),
+                )
                 for line, origin in enumerate(job.inputs, 1)
             ]
         else:
@@ -280,6 +284,11 @@ def test_each_tool_starts_from_what_the_last_one_found(lab: _Lab) -> None:
         ("POST", "/login", "FORM", None, ["user"]),
     ]
     assert lab.api.list_endpoints(lab.id, limit=1, offset=5).total == 6
+    [nginx] = lab.api.possible_cves(lab.id).items
+    assert (nginx.technology, nginx.version) == ("nginx", "1.25.2")
+    assert nginx.origins == ["https://app.example.test:443", "https://www.example.test:443"]
+    assert nginx.status is CveCheckStatus.NO_DATA, "no list was downloaded"
+    assert lab.api.list_findings(lab.id).total == 0
     with lab.factory() as unit:
         assert unit.routes.list(lab.id) == [], "the scan must not test crawled addresses"
 
@@ -480,6 +489,8 @@ def test_the_api_takes_domains_and_shows_the_mapping(
     assert client.get(f"{path}/assets", headers=auth).json()["total"] == 0
     assert client.get(f"{path}/assets?limit=0", headers=auth).status_code == 422
     assert client.get(f"{path}/endpoints", headers=auth).json()["total"] == 0
+    assert client.get(f"{path}/possible-cves", headers=auth).json()["items"] == []
+    assert client.get(f"{path}/possible-cves").status_code == 401
     assert client.get(f"{path}/endpoints?limit=0", headers=auth).status_code == 422
     assert client.get("/assessments/asmt_none/endpoints", headers=auth).status_code == 404
     assert client.get(f"{path}/endpoints").status_code == 401

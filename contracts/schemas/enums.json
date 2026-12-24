@@ -65,6 +65,13 @@
       "SUSPECTED",
       "INCONCLUSIVE"
     ],
+    "CveCheckStatus": [
+      "CHECKED",
+      "NO_VERSION",
+      "UNREADABLE_VERSION",
+      "UNKNOWN_PRODUCT",
+      "NO_DATA"
+    ],
     "Decision": [
       "ALLOW",
       "DENY",

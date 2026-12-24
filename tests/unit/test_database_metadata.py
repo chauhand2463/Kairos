@@ -39,6 +39,8 @@ EXPECTED_TABLES = {
     "skill_versions",
     "skill_sources",
     "cve_records",
+    "cve_products",
+    "cve_product_ranges",
     "evidence",
     "hypotheses",
     "findings",

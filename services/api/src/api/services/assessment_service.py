@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
+from cve_intelligence.catalogue import possible_cves
 from evidence.hashing import verify_integrity
 from orchestrator.mapping import STAGES, mapping_task_id, stop_mapping
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
@@ -42,6 +43,7 @@ from contracts.api_models import (
     MappingSnapshot,
     MappingStage,
     OutboxMessage,
+    PossibleCveResponse,
     PreflightReport,
     ProbeActionRequest,
     ProbeResponse,
@@ -211,6 +213,16 @@ class AssessmentService:
             return EndpointListResponse(
                 items=unit.web_endpoints.list(assessment_id, limit=limit, offset=offset),
                 total=unit.web_endpoints.count(assessment_id),
+            )
+
+    def possible_cves(self, assessment_id: str) -> PossibleCveResponse:
+        """CVEs that fit the announced versions, from the local list. Leads only."""
+
+        with self._uow_factory() as unit:
+            self._require(unit, assessment_id)
+            seen = unit.asset_observations.technologies(assessment_id)
+            return PossibleCveResponse(
+                assessment_id=assessment_id, items=possible_cves(unit, seen, self._clock())
             )
 
     def mapping(self, assessment_id: str) -> MappingSnapshot:

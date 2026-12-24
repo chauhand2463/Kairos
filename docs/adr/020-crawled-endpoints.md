@@ -66,6 +66,6 @@ the route inventory, so crawled addresses must not simply be added there.
 
 ## Follow-up obligations
 
-- Step 8: link technologies to CVEs, labelled as possible.
+- Done in ADR 021: link technologies to CVEs, labelled as possible.
 - Let the scan test crawled endpoints, with limits of its own.
 - Crawl with a login.
