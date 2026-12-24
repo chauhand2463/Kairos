@@ -1,7 +1,7 @@
 {
   "$defs": {
     "AssetKind": {
-      "description": "Attack-surface asset types. Endpoints stay in the route inventory.",
+      "description": "Attack-surface asset types. Crawled pages are ``WebEndpoint``s (ADR 020).",
       "enum": [
         "HOSTNAME",
         "IP_ADDRESS",

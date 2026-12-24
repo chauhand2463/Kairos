@@ -7,6 +7,10 @@
     "version": "1.13.1",
     "image_digest": "sha256:2dece1996bc88c191c0ec179c9fb4c8d04e3df5abb69584ee13a907ff0200360"
   },
+  "katana": {
+    "version": "1.9.0",
+    "image_digest": "sha256:5ef26e3fe506130acd818f098e63c4b295b399af501df29a9509d5c872b5e456"
+  },
   "subfinder": {
     "version": "2.17.0",
     "image_digest": "sha256:2f5ddea311db2a8b848e40f1b669fc655d0eb78b74a74ead93d3850e372b12bf"

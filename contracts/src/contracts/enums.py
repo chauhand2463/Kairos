@@ -332,7 +332,7 @@ STEP_OP_RISK: Final[dict[StepOp, RiskLevel]] = {
 
 
 class AssetKind(StrEnum):
-    """Attack-surface asset types. Endpoints stay in the route inventory."""
+    """Attack-surface asset types. Crawled pages are ``WebEndpoint``s (ADR 020)."""
 
     HOSTNAME = "HOSTNAME"
     IP_ADDRESS = "IP_ADDRESS"
@@ -359,6 +359,14 @@ class ScopeStatus(StrEnum):
     IN_SCOPE = "IN_SCOPE"
     OUT_OF_SCOPE = "OUT_OF_SCOPE"
     UNKNOWN = "UNKNOWN"
+
+
+class EndpointSource(StrEnum):
+    """How a crawler learned of an endpoint."""
+
+    START = "START"
+    LINK = "LINK"
+    FORM = "FORM"
 
 
 class RelationshipType(StrEnum):
@@ -458,6 +466,7 @@ ALL_ENUMS: Final[dict[str, type[StrEnum]]] = {
     "AssetKind": AssetKind,
     "AssetState": AssetState,
     "ScopeStatus": ScopeStatus,
+    "EndpointSource": EndpointSource,
     "RelationshipType": RelationshipType,
     "RelationshipBasis": RelationshipBasis,
     "ToolRunStatus": ToolRunStatus,

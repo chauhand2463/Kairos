@@ -23,6 +23,7 @@ EXPECTED_TABLES = {
     "assets",
     "asset_observations",
     "asset_relationships",
+    "web_endpoints",
     "asset_relationship_observations",
     "tool_runs",
     "tool_grants",

@@ -19,6 +19,7 @@ from api.services.gateway_service import GatewayService, GrantRejected
 from api.services.tool_run_service import ClaimedJob, ToolRunRefused, ToolRunService
 from evidence.object_store import LocalContentObjectStore
 from fastapi.testclient import TestClient
+from orchestrator.tool_runs import queue_tool_run
 from policy_engine.gateway import TOOL_BUILDS
 from sqlalchemy import Engine
 
@@ -34,9 +35,12 @@ from contracts.enums import (
 )
 from contracts.gateway import GatewayQuestion, GatewayResult, GatewayWebRequest
 from contracts.runner import (
+    CrawlLimits,
     DnsAnswer,
     FoundHost,
     GatewayReport,
+    PageAnswer,
+    PageForm,
     ToolJob,
     ToolJobResult,
     ToolRecord,
@@ -58,6 +62,7 @@ __all__ = ["factory", "stack"]  # fixtures
 
 pytestmark = pytest.mark.integration
 
+SITE = "https://app.example.test:443"
 OUTPUT = b'{"host":"app.example.test"}\n'
 
 
@@ -506,6 +511,104 @@ def test_an_unexplained_gap_proves_nothing_for_any_host(
     assert run.status is ToolRunStatus.PARTIAL
     assert "gateway:" in (run.limitation or "")
     assert "https://mail.example.test:443" not in _assets(factory)
+
+
+def _page(path: str, status: int | None = 200, **more: object) -> PageAnswer:
+    values = {"origin": SITE, "path": path, "method": "GET", "status_code": status} | more
+    return PageAnswer.model_validate(values)
+
+
+def _crawl(
+    factory: UnitOfWorkFactory,
+    runs: ToolRunService,
+    pages: list[PageAnswer],
+    requests: dict[tuple[str, str], int | None],
+) -> ToolRun:
+    """Crawl one site. ``requests`` maps host and path to an answer, None if refused."""
+
+    with factory() as unit:
+        tool_run_id = queue_tool_run(
+            unit,
+            "asmt_1",
+            "task_1",
+            "katana",
+            [SITE],
+            now=datetime.now(UTC),
+            crawl=CrawlLimits(
+                allowed_paths=["/"], excluded_paths=["/admin"], max_depth=5, max_pages=50
+            ),
+        ).tool_run_id
+    claimed = runs.claim()
+    assert claimed is not None
+    gateway = GatewayService(factory)
+    for (host, path), status in requests.items():
+        web = GatewayWebRequest(
+            method="GET", scheme="https", host=host, port=443, path=path, resolved_ips=["1.1.1.1"]
+        )
+        verdict = gateway.decide(claimed.token, GatewayQuestion(web=web))
+        assert (verdict.decision is Decision.DENY) is (status is None), verdict.reasons
+        if status is not None:
+            gateway.record(
+                claimed.token,
+                GatewayResult(
+                    decision_id=verdict.decision_id,
+                    outcome=GatewayOutcome.COMPLETED,
+                    duration_ms=1,
+                    http_status=status,
+                ),
+            )
+    records = [ToolRecord(line=line, page=page) for line, page in enumerate(pages, 1)]
+    result = _result(factory, claimed, OUTPUT * len(records), records)
+    assert result.gateway_report is not None
+    denied = sum(status is None for status in requests.values())
+    report = result.gateway_report.model_copy(update={"denied": denied, "complete": not denied})
+    runs.finish(claimed.token, result.model_copy(update={"gateway_report": report}))
+    run = _run(factory, tool_run_id)
+    assert run is not None
+    return run
+
+
+def test_a_crawl_saves_what_each_address_itself_answered(
+    factory: UnitOfWorkFactory, runs: ToolRunService
+) -> None:
+    _create(factory)
+    form = PageForm(method="POST", origin=SITE, path="/save", fields=["b"])
+    run = _crawl(
+        factory,
+        runs,
+        [_page("/", parameters=["a"], forms=[form]), _page("/old"), _page("/out", None)],
+        {
+            ("app.example.test", "/"): 200,
+            ("app.example.test", "/old"): 301,
+            ("app.example.test", "/out"): 302,
+            # Where the redirects led. Out of scope, so nothing of this site is missing.
+            ("app.example.test", "/admin"): None,
+            ("sso.example.org", "/in"): None,
+        },
+    )
+    assert (run.status, run.limitation) == (ToolRunStatus.SUCCEEDED, None)
+    assert run.options["max_pages"] == 50
+
+    def saved() -> dict[str, tuple[str, int | None, list[str]]]:
+        with factory() as unit:
+            found = unit.web_endpoints.list("asmt_1")
+            assert unit.web_endpoints.count("asmt_1") == len(found)
+        return {item.path: (item.method, item.status_code, item.parameters) for item in found}
+
+    assert saved() == {
+        "/": ("GET", 200, ["a"]),
+        "/old": ("GET", 301, []),
+        "/out": ("GET", 302, []),
+        "/save": ("POST", None, ["b"]),
+    }
+    assert _assets(factory)[SITE] == ("HTTP_LIVE", "IN_SCOPE")
+
+    # A second, poorer crawl adds what is new and takes nothing away.
+    poorer = _crawl(factory, runs, [_page("/", None, parameters=["c"])], {})
+    assert poorer.status is ToolRunStatus.PARTIAL
+    assert "no page of the site could be read" in str(poorer.limitation)
+    assert saved()["/"] == ("GET", 200, ["a", "c"])
+    assert len(saved()) == 4
 
 
 def test_an_idle_runner_is_online_until_it_stops_asking(

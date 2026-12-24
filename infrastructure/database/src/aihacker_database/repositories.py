@@ -30,6 +30,7 @@ from aihacker_database.asm_repositories import (
     ToolGrantRepository,
     ToolJobRepository,
     ToolRunRepository,
+    WebEndpointRepository,
 )
 from contracts.action import ActionIntent
 from contracts.assessment import Assessment, AuthProfile, EngagementRules, ScopeEntry
@@ -40,6 +41,7 @@ from contracts.enums import (
     AssessmentState,
     AuthenticationStatus,
     ConfidenceStatus,
+    Decision,
     ErrorCode,
     EvidenceType,
     ExecutionStatus,
@@ -100,6 +102,17 @@ class RouteRecord:
     observed_url: str
     evidence_ref: str | None
     first_seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayPage:
+    """One web request as the gateway's audit events recorded it."""
+
+    origin: str
+    method: str
+    path: str
+    allowed: bool
+    status_code: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1000,6 +1013,41 @@ class AuditRepository:
         )
         return [dict(payload["question"]) for payload in rows]
 
+    def gateway_pages(self, assessment_id: str, grant_id: str) -> builtins.list[GatewayPage]:
+        """The web requests of one tool run in order, with what became of each."""
+
+        event = models.AuditEventRecord
+        rows = self._session.execute(
+            select(event.event_type, event.decision, event.payload)
+            .where(
+                event.assessment_id == assessment_id,
+                event.payload["grant_id"].astext == grant_id,
+                event.event_type.in_(["POLICY_DECISION", "GATEWAY_RESULT"]),
+            )
+            .order_by(event.seq)
+        ).all()
+        statuses = {
+            payload["decision_id"]: payload.get("http_status")
+            for kind, _, payload in rows
+            if kind == "GATEWAY_RESULT"
+        }
+        pages = []
+        for kind, decision, payload in rows:
+            web = (payload.get("question") or {}).get("web")
+            if kind != "POLICY_DECISION" or web is None:
+                continue
+            host = f"[{web['host']}]" if ":" in web["host"] else web["host"]
+            pages.append(
+                GatewayPage(
+                    origin=f"{web['scheme']}://{host}:{web['port']}",
+                    method=web["method"],
+                    path=web["path"],
+                    allowed=decision == Decision.ALLOW.value,
+                    status_code=statuses.get(payload["decision_id"]),
+                )
+            )
+        return pages
+
     def list(
         self,
         *,
@@ -1806,6 +1854,7 @@ class UnitOfWork:
         self.assets = AssetRepository(session)
         self.asset_observations = AssetObservationRepository(session)
         self.asset_relationships = AssetRelationshipRepository(session)
+        self.web_endpoints = WebEndpointRepository(session)
 
     def commit(self) -> None:
         self.session.commit()

@@ -6,6 +6,7 @@ from aihacker_database.base import Base
 from aihacker_database.repositories import (
     AgentRunRecord,
     AssessmentRow,
+    GatewayPage,
     InvalidTransition,
     ModelCallRecord,
     ObjectRecord,
@@ -22,6 +23,7 @@ __all__ = [
     "AgentRunRecord",
     "AssessmentRow",
     "Base",
+    "GatewayPage",
     "InvalidTransition",
     "ModelCallRecord",
     "ObjectRecord",

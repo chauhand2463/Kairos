@@ -133,7 +133,7 @@ impl Rig {
             "schema_version": "1.0", "tool_run_id": "trn_1", "tool_id": "dnsx",
             "inputs": ["a.example.test", "b.example.test"], "requests_per_second": 3,
             "concurrency": 9, "timeout_seconds": 20, "max_output_bytes": 100_000,
-            "wildcard_zones": [],
+            "wildcard_zones": [], "crawl": null,
         });
         for (key, value) in changes.as_object().unwrap() {
             job[key] = value.clone();

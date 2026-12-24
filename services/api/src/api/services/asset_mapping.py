@@ -93,6 +93,8 @@ def plan_assets(
         elif record.web is not None:
             answered.add(record.web.origin)
             mapper.web(record.line, record.web)
+    if tool_id == "katana":
+        mapper.crawled(inputs, records)
     if complete:
         mapper.silent(inputs, answered, frozenset(unanswered))
     return mapper.plan
@@ -235,6 +237,19 @@ class _Mapper:
         self._link(RelationshipType.SERVES, server, origin, seen)
         for technology in record.technologies:
             self._technology(line, origin, technology)
+
+    def crawled(self, inputs: Iterable[str], records: Iterable[ToolRecord]) -> None:
+        """The crawled origins themselves. Their pages are endpoints, not assets."""
+
+        pages = [(record.line, record.page) for record in records if record.page is not None]
+        for value in inputs:
+            origin = canonical_asset_key(AssetKind.WEB_ORIGIN, value)
+            mine = [(line, page) for line, page in pages if page.origin == origin]
+            first = next((line for line, page in mine if page.status_code is not None), None)
+            state = AssetState.CANDIDATE if first is None else AssetState.HTTP_LIVE
+            asset = self._origin(origin, state)
+            if first is not None:
+                self._observe(first, asset, origin, MEASURED, {"addresses_found": len(mine)})
 
     def _technology(self, line: int, origin: Asset, technology: str) -> None:
         product, _, version = technology.partition(":")

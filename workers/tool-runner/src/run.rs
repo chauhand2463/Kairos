@@ -114,7 +114,11 @@ async fn execute(
     let (inputs, settings, authority) = (path("inputs"), path("config.yaml"), path("ca.pem"));
     let unusable = |error: io::Error| format!("the scratch folder is not usable: {error}");
     let proxy = format!("proxy: http://run:{grant}@{address}\n");
-    write(&inputs, (job.inputs.join("\n") + "\n").as_bytes()).map_err(unusable)?;
+    let lines = tools::input_lines(job).ok_or("the job inputs are not usable")?;
+    if !tools::inputs_are_plain(&lines) {
+        return Err("the job inputs are not plain values".to_owned());
+    }
+    write(&inputs, (lines.join("\n") + "\n").as_bytes()).map_err(unusable)?;
     write(&settings, proxy.as_bytes()).map_err(unusable)?;
     write(&authority, &gateway.authority().await?).map_err(unusable)?;
 

@@ -206,6 +206,16 @@ def validate_path(value: str) -> str:
     return value
 
 
+def validate_url_path(value: str) -> str:
+    """The path of a URL as sent in a request: encoded, without query or fragment."""
+
+    if not value.startswith("/") or len(value) > 2000:
+        raise ValueError("a URL path starts with '/' and has at most 2000 characters")
+    if any(not 0x20 < ord(character) < 0x7F or character in "?#" for character in value):
+        raise ValueError("a URL path is encoded ASCII without query or fragment")
+    return value
+
+
 def validate_http_method(value: str) -> str:
     method = value.upper()
     if method not in ALLOWED_HTTP_METHODS:

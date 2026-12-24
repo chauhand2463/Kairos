@@ -21,6 +21,7 @@ from contracts.base import ContractModel
 from contracts.enums import (
     AssetKind,
     AssetState,
+    EndpointSource,
     ErrorCode,
     RelationshipBasis,
     RelationshipType,
@@ -32,9 +33,11 @@ from contracts.validation import (
     normalize_hostname,
     require_aware_datetime,
     validate_explicit_origin,
+    validate_http_method,
     validate_id,
     validate_semver,
     validate_token,
+    validate_url_path,
 )
 
 IMAGE_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -98,6 +101,13 @@ def relationship_id_for(
     """Deterministic, directed relationship id, scoped to one engagement."""
 
     return _derived_id("rel", engagement_id, relationship_type.value, from_asset_id, to_asset_id)
+
+
+def endpoint_id_for(assessment_id: str, origin: str, method: str, path: str) -> str:
+    """Deterministic endpoint id, scoped to one assessment."""
+
+    key = canonical_asset_key(AssetKind.WEB_ORIGIN, origin)
+    return _derived_id("wep", assessment_id, key, method, path)
 
 
 class Asset(ContractModel):
@@ -244,6 +254,65 @@ class AssetObservation(ContractModel):
     @classmethod
     def _validate_observed_at(cls, value: datetime) -> datetime:
         return require_aware_datetime(value)
+
+
+class WebEndpoint(ContractModel):
+    """An address that a crawler found on one web origin (ADR 020).
+
+    It is a lead, not evidence, and the scan does not test it. Parameters are
+    names only. ``status_code`` is None when nobody has asked for the address.
+    """
+
+    endpoint_id: str
+    engagement_id: str
+    assessment_id: str
+    asset_id: str
+    # The last run that reported it, and the line in that run's output.
+    tool_run_id: str
+    line: int = Field(ge=1)
+    origin: str
+    method: str
+    path: str
+    source: EndpointSource
+    linked_from: str | None = Field(default=None, min_length=1, max_length=2300)
+    parameters: list[str] = Field(default_factory=list, max_length=1000)
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    scope_status: ScopeStatus
+    first_seen_at: datetime
+    last_seen_at: datetime
+
+    @field_validator("endpoint_id", "engagement_id", "assessment_id", "asset_id", "tool_run_id")
+    @classmethod
+    def _validate_ids(cls, value: str) -> str:
+        return validate_id(value)
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_url_path(value)
+
+    @field_validator("first_seen_at", "last_seen_at")
+    @classmethod
+    def _validate_timestamps(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
+    @model_validator(mode="after")
+    def _check_identity(self) -> Self:
+        if canonical_asset_key(AssetKind.WEB_ORIGIN, self.origin) != self.origin:
+            raise ValueError("origin is not in canonical form")
+        if self.asset_id != asset_id_for(self.engagement_id, AssetKind.WEB_ORIGIN, self.origin):
+            raise ValueError("asset_id must be that of the origin")
+        expected = endpoint_id_for(self.assessment_id, self.origin, self.method, self.path)
+        if self.endpoint_id != expected:
+            raise ValueError("endpoint_id must be derived from assessment, origin, method and path")
+        if self.last_seen_at < self.first_seen_at:
+            raise ValueError("last_seen_at must not precede first_seen_at")
+        return self
 
 
 class AssetRelationship(ContractModel):

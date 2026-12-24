@@ -22,7 +22,7 @@ from aihacker_database.asm_repositories import ToolJobRecord
 from contracts.asm import ToolRun
 from contracts.assessment import EngagementRules
 from contracts.enums import Decision, ErrorCode, RunnerOutcome, ToolRunStatus
-from contracts.runner import MAX_TOOL_OUTPUT_BYTES, ToolJob, ToolJobResult
+from contracts.runner import MAX_TOOL_OUTPUT_BYTES, CrawlLimits, ToolJob, ToolJobResult
 
 _ACTOR = "tool-runner"
 
@@ -52,6 +52,7 @@ def queue_tool_run(
     now: datetime,
     timeout_seconds: int = 600,
     max_output_bytes: int = MAX_TOOL_OUTPUT_BYTES,
+    crawl: CrawlLimits | None = None,
 ) -> QueuedRun:
     """Queue one run if policy allows it. There is no ``ToolRun`` until it ends."""
 
@@ -82,6 +83,7 @@ def queue_tool_run(
                 timeout_seconds=timeout_seconds,
                 max_output_bytes=max_output_bytes,
                 wildcard_zones=wildcard_zones(rules, inputs, now=now) if tool_id == "dnsx" else [],
+                crawl=crawl,
             ),
             engagement_id=row.assessment.engagement_id,
             assessment_id=assessment_id,
@@ -160,6 +162,11 @@ def finish_tool_run(
                 "timeout_seconds": job.timeout_seconds,
                 "max_output_bytes": job.max_output_bytes,
                 "wildcard_zone_count": len(job.wildcard_zones),
+                **(
+                    {"max_depth": job.crawl.max_depth, "max_pages": job.crawl.max_pages}
+                    if job.crawl
+                    else {}
+                ),
             },
             status=outcome.status,
             started_at=started_at,
@@ -174,7 +181,7 @@ def finish_tool_run(
             limitation=outcome.limitation[:1000] if outcome.limitation else None,
         )
     )
-    counts = {"assets": 0, "observations": 0, "relationships": 0}
+    counts = {"assets": 0, "observations": 0, "relationships": 0, "endpoints": 0}
     if save is not None:
         counts = save()
     unit.tool_jobs.finish(job.tool_run_id)

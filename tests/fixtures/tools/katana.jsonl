@@ -1,0 +1,18 @@
+{"request":{"method":"GET","endpoint":"http://site.test:8000/"},"response":{"status_code":200,"content_length":563,"forms":[{"method":"GET","action":"http://site.test:8000/search","enctype":"application/x-www-form-urlencoded","parameters":["q"]},{"method":"POST","action":"http://site.test:8000/login","enctype":"application/x-www-form-urlencoded","parameters":["user","password"]}]}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/secret-area","tag":"file","attribute":"robotstxt","source":"http://site.test:8000/robots.txt"},"response":{"status_code":404,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/about","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":23}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/missing","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":404,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/app.js","tag":"script","attribute":"src","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":83}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/users/1?tab=x\u0026token=SECRET","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/logout","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":3}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/redirout","tag":"a","attribute":"href","source":"http://site.test:8000/"},"error":"Get \"http://other.test/out\": cause=\"no address found for host\""}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/redir","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":23}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/users/2","tag":"a","attribute":"href","source":"http://site.test:8000/"},"response":{"status_code":200,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/api/v1/items?id=5","tag":"js","attribute":"regex","source":"http://site.test:8000/app.js"},"response":{"status_code":200,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/deep/1","tag":"a","attribute":"href","source":"http://site.test:8000/about"},"response":{"status_code":200,"content_length":23}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/api/v1/orders","tag":"js","attribute":"regex","source":"http://site.test:8000/app.js"},"response":{"status_code":404,"content_length":2}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/api/hidden","tag":"js","attribute":"regex","source":"http://site.test:8000/app.js"},"response":{"status_code":200,"content_length":1}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/deep/2","tag":"a","attribute":"href","source":"http://site.test:8000/deep/1"},"response":{"status_code":200,"content_length":23}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/deep/3","tag":"a","attribute":"href","source":"http://site.test:8000/deep/2"},"response":{"status_code":200,"content_length":23}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/deep/4","tag":"a","attribute":"href","source":"http://site.test:8000/deep/3"},"response":{"status_code":200,"content_length":3}}
+{"request":{"method":"GET","endpoint":"http://site.test:8000/deep/5","tag":"a","attribute":"href","source":"http://site.test:8000/deep/4"},"error":"max depth reached"}

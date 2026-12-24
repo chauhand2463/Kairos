@@ -1,0 +1,351 @@
+[
+  {
+    "schema_version": "1.0",
+    "line": 1,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": null,
+      "too_deep": false,
+      "forms": [
+        {
+          "schema_version": "1.0",
+          "method": "GET",
+          "origin": "http://site.test:8000",
+          "path": "/search",
+          "fields": [
+            "q"
+          ]
+        },
+        {
+          "schema_version": "1.0",
+          "method": "POST",
+          "origin": "http://site.test:8000",
+          "path": "/login",
+          "fields": [
+            "user",
+            "password"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 2,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/secret-area",
+      "method": "GET",
+      "status_code": 404,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/robots.txt",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 3,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/about",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 4,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/missing",
+      "method": "GET",
+      "status_code": 404,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 5,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/app.js",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 6,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/users/1",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [
+        "tab",
+        "token"
+      ],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 7,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/logout",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 8,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/redirout",
+      "method": "GET",
+      "status_code": null,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 9,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/redir",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 10,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/users/2",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 11,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/api/v1/items",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [
+        "id"
+      ],
+      "linked_from": "http://site.test:8000/app.js",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 12,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/deep/1",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/about",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 13,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/api/v1/orders",
+      "method": "GET",
+      "status_code": 404,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/app.js",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 14,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/api/hidden",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/app.js",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 15,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/deep/2",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/deep/1",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 16,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/deep/3",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/deep/2",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 17,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/deep/4",
+      "method": "GET",
+      "status_code": 200,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/deep/3",
+      "too_deep": false,
+      "forms": []
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "line": 18,
+    "found": null,
+    "dns": null,
+    "web": null,
+    "page": {
+      "schema_version": "1.0",
+      "origin": "http://site.test:8000",
+      "path": "/deep/5",
+      "method": "GET",
+      "status_code": null,
+      "parameters": [],
+      "linked_from": "http://site.test:8000/deep/4",
+      "too_deep": true,
+      "forms": []
+    }
+  }
+]

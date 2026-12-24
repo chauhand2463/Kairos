@@ -16,6 +16,7 @@ from contracts.api_models import (
     AuthProfileDraft,
     CancelAssessmentRequest,
     CreateAssessmentRequest,
+    EndpointListResponse,
     EvidenceListResponse,
     FindingListResponse,
     HypothesisListResponse,
@@ -127,6 +128,16 @@ def list_assets(
     return service.list_assets(
         assessment_id, kind=kind, scope_status=scope_status, limit=limit, offset=offset
     )
+
+
+@router.get("/{assessment_id}/endpoints", response_model=EndpointListResponse)
+def list_endpoints(
+    assessment_id: str,
+    service: Service,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EndpointListResponse:
+    return service.list_endpoints(assessment_id, limit=limit, offset=offset)
 
 
 @router.get("/{assessment_id}/evidence", response_model=EvidenceListResponse)

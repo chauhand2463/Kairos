@@ -31,6 +31,7 @@ from contracts.api_models import (
     AuthProfileDraft,
     CancelAssessmentRequest,
     CreateAssessmentRequest,
+    EndpointListResponse,
     EvidenceListResponse,
     EvidenceView,
     FindingListResponse,
@@ -198,6 +199,18 @@ class AssessmentService:
                     offset=offset,
                 ),
                 total=unit.assets.count(engagement_id, kind=kind, scope_status=scope_status),
+            )
+
+    def list_endpoints(
+        self, assessment_id: str, *, limit: int = 100, offset: int = 0
+    ) -> EndpointListResponse:
+        """What crawling found. Leads only: the scan does not test them."""
+
+        with self._uow_factory() as unit:
+            self._require(unit, assessment_id)
+            return EndpointListResponse(
+                items=unit.web_endpoints.list(assessment_id, limit=limit, offset=offset),
+                total=unit.web_endpoints.count(assessment_id),
             )
 
     def mapping(self, assessment_id: str) -> MappingSnapshot:

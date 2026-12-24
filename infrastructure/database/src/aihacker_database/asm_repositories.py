@@ -24,11 +24,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from aihacker_database import models
-from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun
+from contracts.asm import Asset, AssetObservation, AssetRelationship, ToolRun, WebEndpoint
 from contracts.base import ContractModel
 from contracts.enums import (
     AssetKind,
     AssetState,
+    EndpointSource,
     ErrorCode,
     RelationshipBasis,
     RelationshipType,
@@ -663,6 +664,85 @@ class AssetObservationRepository:
             .offset(offset)
         )
         return [_observation_contract(row) for row in rows]
+
+
+def _endpoint_contract(row: models.WebEndpoint) -> WebEndpoint:
+    return WebEndpoint(
+        endpoint_id=row.endpoint_id,
+        engagement_id=row.engagement_id,
+        assessment_id=row.assessment_id,
+        asset_id=row.asset_id,
+        tool_run_id=row.tool_run_id,
+        line=row.line,
+        origin=row.origin,
+        method=row.method,
+        path=row.path,
+        source=EndpointSource(row.source),
+        linked_from=row.linked_from,
+        parameters=sorted(row.parameters),
+        status_code=row.status_code,
+        scope_status=ScopeStatus(row.scope_status),
+        first_seen_at=row.first_seen_at,
+        last_seen_at=row.last_seen_at,
+    )
+
+
+class WebEndpointRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def upsert_many(self, endpoints: Iterable[WebEndpoint]) -> None:
+        """Create endpoints, or replace what an earlier run of the crawl reported.
+
+        A run that saw less, because it was cut short, removes no answer and no
+        parameter that another run saw.
+        """
+
+        table = models.WebEndpoint
+        for batch in _batches({item.endpoint_id: item for item in endpoints}):
+            statement = insert(table).values([_columns(item) for item in batch])
+            new = statement.excluded
+            names = func.jsonb_array_elements(table.parameters.op("||")(new.parameters))
+            merged = select(
+                func.jsonb_agg(names.column_valued("name").distinct())
+            ).scalar_subquery()
+            self._session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[table.endpoint_id],
+                    set_={
+                        "tool_run_id": new.tool_run_id,
+                        "line": new.line,
+                        "source": new.source,
+                        "linked_from": new.linked_from,
+                        "parameters": func.coalesce(merged, new.parameters),
+                        "status_code": func.coalesce(new.status_code, table.status_code),
+                        "scope_status": new.scope_status,
+                        "first_seen_at": func.least(table.first_seen_at, new.first_seen_at),
+                        "last_seen_at": func.greatest(table.last_seen_at, new.last_seen_at),
+                    },
+                )
+            )
+
+    def list(
+        self, assessment_id: str, *, limit: int = 100, offset: int = 0
+    ) -> builtins.list[WebEndpoint]:
+        table = models.WebEndpoint
+        rows = self._session.scalars(
+            select(table)
+            .where(table.assessment_id == assessment_id)
+            .order_by(table.origin, table.path, table.method, table.endpoint_id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [_endpoint_contract(row) for row in rows]
+
+    def count(self, assessment_id: str) -> int:
+        statement = (
+            select(func.count())
+            .select_from(models.WebEndpoint)
+            .where(models.WebEndpoint.assessment_id == assessment_id)
+        )
+        return int(self._session.scalar(statement) or 0)
 
 
 class AssetRelationshipRepository:

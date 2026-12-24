@@ -20,15 +20,33 @@ from contracts.enums import AssetKind, RunnerOutcome
 from contracts.evidence import SHA256_PATTERN
 from contracts.validation import (
     require_aware_datetime,
+    validate_http_method,
     validate_id,
+    validate_path,
     validate_semver,
     validate_token,
+    validate_url_path,
 )
 
 MAX_TOOL_INPUTS = 1000
 MAX_TOOL_OUTPUT_BYTES = 8_000_000
 MAX_TOOL_SECONDS = 3000
 MAX_TOOL_RECORDS = 20_000
+MAX_CRAWL_PAGES = 5000
+
+
+class CrawlLimits(ContractModel):
+    """Where a crawler may go on the job's origin, and how far (ADR 020)."""
+
+    allowed_paths: list[str] = Field(min_length=1)
+    excluded_paths: list[str] = Field(default_factory=list)
+    max_depth: int = Field(ge=1, le=20)
+    max_pages: int = Field(ge=1, le=MAX_CRAWL_PAGES)
+
+    @field_validator("allowed_paths", "excluded_paths")
+    @classmethod
+    def _validate_paths(cls, values: list[str]) -> list[str]:
+        return [validate_path(value) for value in values]
 
 
 class ToolJob(ContractModel):
@@ -45,6 +63,8 @@ class ToolJob(ContractModel):
     # Domains below which dnsx also asks for random names (ADR 019). A zone that
     # answers for a name nobody created answers for every name.
     wildcard_zones: list[str] = Field(default_factory=list, max_length=MAX_TOOL_INPUTS)
+    # Only for a crawler, which then gets exactly one origin.
+    crawl: CrawlLimits | None = None
 
     @field_validator("wildcard_zones")
     @classmethod
@@ -74,6 +94,12 @@ class ToolJob(ContractModel):
             if any(not 0x20 < ord(character) < 0x7F for character in value):
                 raise ValueError("tool inputs must not contain spaces or control characters")
         return values
+
+    @model_validator(mode="after")
+    def _check_crawl(self) -> Self:
+        if self.crawl is not None and len(self.inputs) != 1:
+            raise ValueError("a crawl starts from exactly one origin")
+        return self
 
 
 def _plain(value: str | None) -> str | None:
@@ -163,6 +189,88 @@ class WebAnswer(ContractModel):
         return values
 
 
+def _names(values: list[str]) -> list[str]:
+    """Parameter names, never their values: a value may be a secret."""
+
+    for value in values:
+        if not 1 <= len(value) <= 200:
+            raise ValueError("a parameter name must have between 1 and 200 characters")
+        _plain(value)
+    return values
+
+
+class PageForm(ContractModel):
+    """An HTML form on a page. It is never submitted."""
+
+    method: str
+    # Without query and fragment.
+    origin: str
+    path: str
+    fields: list[str] = Field(default_factory=list, max_length=200)
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("origin")
+    @classmethod
+    def _validate_origin(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.WEB_ORIGIN, value)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_url_path(value)
+
+    @field_validator("fields")
+    @classmethod
+    def _validate_fields(cls, values: list[str]) -> list[str]:
+        return _names(values)
+
+
+class PageAnswer(ContractModel):
+    """One address a crawler found on its origin.
+
+    The crawler follows redirects by itself, so ``status_code`` may belong to
+    another page. The gateway's audit events know better.
+    """
+
+    origin: str
+    path: str
+    method: str
+    # None: found, but there was no answer.
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    parameters: list[str] = Field(default_factory=list, max_length=200)
+    # The page that led here, without query and fragment.
+    linked_from: str | None = Field(
+        default=None, min_length=1, max_length=2300, pattern=r"^[!-~]*$"
+    )
+    # Found at the depth limit, so not visited.
+    too_deep: bool = False
+    forms: list[PageForm] = Field(default_factory=list, max_length=100)
+
+    @field_validator("origin")
+    @classmethod
+    def _validate_origin(cls, value: str) -> str:
+        return canonical_asset_key(AssetKind.WEB_ORIGIN, value)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return validate_url_path(value)
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        return validate_http_method(value)
+
+    @field_validator("parameters")
+    @classmethod
+    def _validate_parameters(cls, values: list[str]) -> list[str]:
+        return _names(values)
+
+
 class ToolRecord(ContractModel):
     """One line of a tool's output, read by the runner. Exactly one part is set."""
 
@@ -171,11 +279,13 @@ class ToolRecord(ContractModel):
     found: FoundHost | None = None
     dns: DnsAnswer | None = None
     web: WebAnswer | None = None
+    page: PageAnswer | None = None
 
     @model_validator(mode="after")
     def _check_exactly_one(self) -> Self:
-        if sum(part is not None for part in (self.found, self.dns, self.web)) != 1:
-            raise ValueError("a tool record must contain exactly one of found, dns or web")
+        parts = (self.found, self.dns, self.web, self.page)
+        if sum(part is not None for part in parts) != 1:
+            raise ValueError("a tool record must contain exactly one of found, dns, web or page")
         return self
 
 

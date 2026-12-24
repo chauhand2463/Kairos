@@ -160,6 +160,130 @@
       "type": "object",
       "x-schema-version": "1.0"
     },
+    "PageAnswer": {
+      "additionalProperties": false,
+      "description": "One address a crawler found on its origin.\n\nThe crawler follows redirects by itself, so ``status_code`` may belong to\nanother page. The gateway's audit events know better.",
+      "properties": {
+        "forms": {
+          "items": {
+            "$ref": "#/$defs/PageForm"
+          },
+          "maxItems": 100,
+          "title": "Forms",
+          "type": "array"
+        },
+        "linked_from": {
+          "anyOf": [
+            {
+              "maxLength": 2300,
+              "minLength": 1,
+              "pattern": "^[!-~]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Linked From"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Parameters",
+          "type": "array"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status_code": {
+          "anyOf": [
+            {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status Code"
+        },
+        "too_deep": {
+          "default": false,
+          "title": "Too Deep",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "origin",
+        "path",
+        "method"
+      ],
+      "title": "PageAnswer",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
+    "PageForm": {
+      "additionalProperties": false,
+      "description": "An HTML form on a page. It is never submitted.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "title": "Fields",
+          "type": "array"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "origin",
+        "path"
+      ],
+      "title": "PageForm",
+      "type": "object",
+      "x-schema-version": "1.0"
+    },
     "RunnerOutcome": {
       "description": "How a tool process ended. Only EXITED means it finished by itself.",
       "enum": [
@@ -201,6 +325,17 @@
           "minimum": 1,
           "title": "Line",
           "type": "integer"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "schema_version": {
           "default": "1.0",

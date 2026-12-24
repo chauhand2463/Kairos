@@ -8,7 +8,7 @@ from typing import Literal, Self
 from pydantic import Field, JsonValue, field_validator, model_validator
 
 from contracts.action import ActionIntent
-from contracts.asm import Asset, ToolRun
+from contracts.asm import Asset, ToolRun, WebEndpoint
 from contracts.assessment import (
     ACTIVE_CHECK_CATEGORIES,
     DEFAULT_ALLOWED_CATEGORIES,
@@ -399,6 +399,13 @@ class AssetListResponse(ContractModel):
     """Assets of the assessment's engagement, which its other assessments share."""
 
     items: list[Asset] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class EndpointListResponse(ContractModel):
+    """What crawling found in one assessment. None of it has been tested."""
+
+    items: list[WebEndpoint] = Field(default_factory=list)
     total: int = Field(ge=0)
 
 
