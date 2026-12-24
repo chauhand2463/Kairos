@@ -77,6 +77,12 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # Self-heals glibc collation-version mismatches (postgres/template1) on
+      # every start so Temporal can CREATE DATABASE from template1 even after
+      # an image upgrade changed the OS collation version while the volume
+      # persisted. See infrastructure/database/postgres-entrypoint.sh.
+      - ./infrastructure/database/postgres-entrypoint.sh:/usr/local/bin/postgres-entrypoint.sh:ro
+    entrypoint: ["bash", "/usr/local/bin/postgres-entrypoint.sh"]
     networks:
       control-net:
         aliases:
