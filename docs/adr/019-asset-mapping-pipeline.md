@@ -80,7 +80,7 @@ within the engagement's limits, and never look finished when it is not.
 
 ## Follow-up obligations
 
-- Step 7: Katana, starting from the live origins.
+- Done in ADR 020: Katana, starting from the live origins.
 - `STALE` and `RETIRED` still need a rule for repeated runs.
 - Before production: the gateway and runner are missing from
   `docker-compose.prod.yml`.

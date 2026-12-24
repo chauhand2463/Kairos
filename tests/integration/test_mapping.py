@@ -41,6 +41,8 @@ from contracts.runner import (
     DnsAnswer,
     FoundHost,
     GatewayReport,
+    PageAnswer,
+    PageForm,
     ToolJobResult,
     ToolRecord,
     WebAnswer,
@@ -128,6 +130,21 @@ class _Lab:
             return DnsAnswer(host=host, status="NOERROR", addresses=[REAL])
         return DnsAnswer(host=host, status="NXDOMAIN")
 
+    @staticmethod
+    def _pages(site: str) -> list[PageAnswer]:
+        login = PageForm(method="POST", origin=site, path="/login", fields=["user"])
+        return [
+            PageAnswer(origin=site, path="/", method="GET", status_code=200, forms=[login]),
+            PageAnswer(
+                origin=site,
+                path="/items",
+                method="GET",
+                status_code=404,
+                parameters=["id"],
+                linked_from=f"{site}/",
+            ),
+        ]
+
     def take(self) -> ClaimedJob | None:
         claimed = self.tools.claim()
         if claimed is not None:
@@ -151,10 +168,15 @@ class _Lab:
                 ToolRecord(line=line, dns=self._dns(host))
                 for line, host in enumerate([*job.inputs, *(p.host for p in probes)], 1)
             ]
-        else:
+        elif job.tool_id == "httpx":
             records = [
                 ToolRecord(line=line, web=WebAnswer(origin=origin, status_code=200))
                 for line, origin in enumerate(job.inputs, 1)
+            ]
+        else:
+            [site] = job.inputs
+            records = [
+                ToolRecord(line=line, page=page) for line, page in enumerate(self._pages(site), 1)
             ]
         output = b"{}\n" * len(records)
         with self.factory() as unit:
@@ -227,6 +249,14 @@ def test_each_tool_starts_from_what_the_last_one_found(lab: _Lab) -> None:
         "httpx",
         {"https://app.example.test:443", "https://www.example.test:443"},
     )
+    # One crawl for each live site.
+    crawls = sorted((lab.run_tool().job for _ in range(2)), key=lambda job: job.inputs)
+    assert [(job.tool_id, job.inputs) for job in crawls] == [
+        ("katana", ["https://app.example.test:443"]),
+        ("katana", ["https://www.example.test:443"]),
+    ]
+    assert crawls[0].crawl is not None
+    assert crawls[0].crawl.allowed_paths == ["/"]
     lab.until_waiting()
     assert lab.state is AssessmentState.EXECUTION
     snapshot = lab.snapshot
@@ -238,6 +268,40 @@ def test_each_tool_starts_from_what_the_last_one_found(lab: _Lab) -> None:
     assert states["a.wild.example.test"] == "WILDCARD_AMBIGUOUS"
     assert states["https://www.example.test:443"] == "HTTP_LIVE"
     assert not any(name.startswith("k0.") for name in states), "random names are not assets"
+
+    endpoints = lab.api.list_endpoints(lab.id)
+    assert endpoints.total == 6
+    assert [
+        (item.method, item.path, item.source.value, item.status_code, item.parameters)
+        for item in endpoints.items[:3]
+    ] == [
+        ("GET", "/", "START", 200, []),
+        ("GET", "/items", "LINK", 404, ["id"]),
+        ("POST", "/login", "FORM", None, ["user"]),
+    ]
+    assert lab.api.list_endpoints(lab.id, limit=1, offset=5).total == 6
+    with lab.factory() as unit:
+        assert unit.routes.list(lab.id) == [], "the scan must not test crawled addresses"
+
+
+def test_sites_without_budget_are_named_and_not_crawled(lab: _Lab) -> None:
+    lab.begin()
+    for _ in range(3):
+        lab.run_tool()
+    with lab.factory() as unit:
+        rules = unit.assessments.get_rules(lab.id)
+        assert rules is not None
+        limits = rules.constraints.model_copy(update={"max_total_requests": 60})
+        unit.assessments.set_rules(lab.id, rules.model_copy(update={"constraints": limits}))
+    crawl = lab.run_tool().job
+    assert crawl.inputs == ["https://app.example.test:443"]
+    assert crawl.crawl is not None
+    assert crawl.crawl.max_pages == 30, "half of the budget stays for the scan"
+    lab.until_waiting()
+    assert lab.state is AssessmentState.EXECUTION
+    stage = lab.snapshot.stages[3]
+    assert stage.status is TaskStatus.FAILED
+    assert "1 " in (stage.limitation or "")
 
 
 def test_without_a_domain_nothing_is_mapped(lab: _Lab) -> None:
@@ -256,14 +320,15 @@ def test_a_gap_is_kept_and_the_scan_goes_on(lab: _Lab) -> None:
     claimed = lab.take()
     assert claimed is not None
     lab.report(claimed, complete=False)
-    lab.run_tool()
-    lab.run_tool()
+    for _ in range(4):  # dnsx, httpx and two crawls
+        lab.run_tool()
     lab.until_waiting()
     assert lab.state is AssessmentState.EXECUTION
     snapshot = lab.snapshot
     assert snapshot.status is MappingStatus.INCOMPLETE
     assert [stage.status for stage in snapshot.stages] == [
         TaskStatus.FAILED,
+        TaskStatus.SUCCEEDED,
         TaskStatus.SUCCEEDED,
         TaskStatus.SUCCEEDED,
     ]
@@ -333,7 +398,8 @@ def test_a_pause_delays_mapping_but_loses_nothing(lab: _Lab) -> None:
     assert again.job.inputs == claimed.job.inputs
     lab.report(again)
     lab.run_tool()
-    lab.run_tool()
+    for _ in range(3):  # httpx and two crawls
+        lab.run_tool()
     lab.until_waiting()
     assert lab.snapshot.status is MappingStatus.COMPLETE
 
@@ -410,9 +476,13 @@ def test_the_api_takes_domains_and_shows_the_mapping(
     assessment_id = created.json()["assessment"]["assessment_id"]
     path = f"/assessments/{assessment_id}"
     answer = client.get(f"{path}/mapping", headers=auth).json()
-    assert (answer["status"], len(answer["stages"])) == ("WAITING", 3)
+    assert (answer["status"], len(answer["stages"])) == ("WAITING", 4)
     assert client.get(f"{path}/assets", headers=auth).json()["total"] == 0
     assert client.get(f"{path}/assets?limit=0", headers=auth).status_code == 422
+    assert client.get(f"{path}/endpoints", headers=auth).json()["total"] == 0
+    assert client.get(f"{path}/endpoints?limit=0", headers=auth).status_code == 422
+    assert client.get("/assessments/asmt_none/endpoints", headers=auth).status_code == 404
+    assert client.get(f"{path}/endpoints").status_code == 401
     assert client.get(f"{path}/mapping").status_code == 401
 
     # A client that knows nothing of domains must not drop the exclusion.

@@ -15,7 +15,8 @@
         "2001:db8::10"
       ],
       "aliases": []
-    }
+    },
+    "page": null
   },
   {
     "schema_version": "1.0",
@@ -31,7 +32,8 @@
       "aliases": [
         "gone.cdn.test"
       ]
-    }
+    },
+    "page": null
   },
   {
     "schema_version": "1.0",
@@ -45,7 +47,8 @@
       "ttl": null,
       "addresses": [],
       "aliases": []
-    }
+    },
+    "page": null
   },
   {
     "schema_version": "1.0",
@@ -64,6 +67,7 @@
         "edge.cdn.test",
         "node1.cdn.test"
       ]
-    }
+    },
+    "page": null
   }
 ]

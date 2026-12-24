@@ -14,6 +14,18 @@ pub struct Job {
     pub timeout_seconds: u64,
     pub max_output_bytes: usize,
     pub wildcard_zones: Vec<String>,
+    pub crawl: Option<CrawlLimits>,
+}
+
+/// Where a crawler may go on the job's only origin, and how far.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlLimits {
+    pub schema_version: String,
+    pub allowed_paths: Vec<String>,
+    pub excluded_paths: Vec<String>,
+    pub max_depth: u32,
+    pub max_pages: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +69,33 @@ pub struct WebAnswer {
     pub technologies: Vec<String>,
 }
 
-/// One line of output. Exactly one of the three parts is set.
+/// A form on a page. Fields are names only, never values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageForm {
+    pub schema_version: String,
+    pub method: String,
+    pub origin: String,
+    pub path: String,
+    pub fields: Vec<String>,
+}
+
+/// An address found by a crawler. Parameters are names only, never values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageAnswer {
+    pub schema_version: String,
+    pub origin: String,
+    pub path: String,
+    pub method: String,
+    pub status_code: Option<u16>,
+    pub parameters: Vec<String>,
+    pub linked_from: Option<String>,
+    pub too_deep: bool,
+    pub forms: Vec<PageForm>,
+}
+
+/// One line of output. Exactly one of the four parts is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -66,6 +104,7 @@ pub struct Record {
     pub found: Option<FoundHost>,
     pub dns: Option<DnsAnswer>,
     pub web: Option<WebAnswer>,
+    pub page: Option<PageAnswer>,
 }
 
 /// A random name made up by this runner, directly below `zone`.

@@ -326,6 +326,51 @@ class AssetObservation(Base):
     confidence: Mapped[float] = mapped_column(Double, nullable=False)
 
 
+class WebEndpoint(Base):
+    """An address a crawler found. Kept apart from ``routes``, which the scan tests."""
+
+    __tablename__ = "web_endpoints"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["assessment_id", "engagement_id"],
+            ["assessments.assessment_id", "assessments.engagement_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["asset_id", "engagement_id"],
+            ["assets.asset_id", "assets.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tool_run_id", "engagement_id"],
+            ["tool_runs.tool_run_id", "tool_runs.engagement_id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("last_seen_at >= first_seen_at", name="seen_order"),
+        CheckConstraint("status_code BETWEEN 100 AND 599", name="status_range"),
+    )
+
+    # Derived from assessment, origin, method and path, so it is also the
+    # uniqueness guarantee for them.
+    endpoint_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    engagement_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    assessment_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    asset_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tool_run_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    line: Mapped[int] = mapped_column(Integer, nullable=False)
+    origin: Mapped[str] = mapped_column(String(2000), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    path: Mapped[str] = mapped_column(String(2000), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    linked_from: Mapped[str | None] = mapped_column(String(2300))
+    # Names only, never values.
+    parameters: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    scope_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AssetRelationship(Base):
     __tablename__ = "asset_relationships"
     __table_args__ = (

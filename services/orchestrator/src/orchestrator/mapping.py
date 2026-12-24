@@ -1,4 +1,4 @@
-"""Map an engagement's domains before the scan: Subfinder, dnsx, httpx (ADR 019).
+"""Map an engagement's domains before the scan (ADR 019): Subfinder, dnsx, httpx, Katana.
 
 ``advance_mapping`` does one step and keeps no state of its own. Every stage is a
 task, its runs are tool jobs, and each stage reads its inputs from the assets the
@@ -33,12 +33,12 @@ from contracts.enums import (
     TaskStatus,
     ToolRunStatus,
 )
-from contracts.runner import MAX_TOOL_INPUTS, MAX_TOOL_SECONDS
+from contracts.runner import MAX_TOOL_INPUTS, MAX_TOOL_SECONDS, CrawlLimits
 from contracts.task import Task
 from contracts.validation import normalize_hostname
 from orchestrator.tool_runs import RunOutcome, close_next_overdue, close_queued, queue_tool_run
 
-STAGES: Final = ("subfinder", "dnsx", "httpx")
+STAGES: Final = ("subfinder", "dnsx", "httpx", "katana")
 MAX_MAPPED_NAMES = 5000
 # No runner took or finished anything for this long: there is none.
 RUNNER_WAIT = timedelta(minutes=10)
@@ -50,6 +50,12 @@ _MIN_TIMEOUT = 300
 _START_SECONDS = 120
 # What httpx may wait for one silent origin, as the runner tells it.
 _ORIGIN_SECONDS = 60
+MAX_CRAWLED_SITES = 50
+MAX_SITE_PAGES = 500
+CRAWL_DEPTH = 5
+# Fewer sites with some depth say more than all sites with a front page each.
+_MIN_SITE_PAGES = 20
+_MIN_SITE_SECONDS = 60
 
 
 @dataclass(slots=True)
@@ -60,6 +66,9 @@ class _Plan:
     batch_size: int = MAX_TOOL_INPUTS
     # Seconds a run may take, for each of its inputs.
     seconds_per_input: float = 0.0
+    # Replaces the time that ``seconds_per_input`` would give a run.
+    timeout_seconds: int | None = None
+    crawl: CrawlLimits | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +76,7 @@ class _Allowance:
     """What mapping may still use: half of what is left, so the scan gets its share."""
 
     requests: int
+    seconds: int
     rate: int
     workers: int
 
@@ -130,8 +140,10 @@ def _start(
         plan = _passive_plan(rules)
     elif tool_id == "dnsx":
         plan = _dns_plan(unit, assessment_id, rules, allowance, now)
-    else:
+    elif tool_id == "httpx":
         plan = _web_plan(unit, assessment_id, rules, allowance, now)
+    else:
+        plan = _crawl_plan(unit, assessment_id, rules, allowance, now)
     limitation = None
     if plan.skipped:
         limitation = (
@@ -151,7 +163,9 @@ def _start(
             tool_id,
             batch,
             now=now,
-            timeout_seconds=int(min(MAX_TOOL_SECONDS, max(_MIN_TIMEOUT, seconds))),
+            timeout_seconds=plan.timeout_seconds
+            or int(min(MAX_TOOL_SECONDS, max(_MIN_TIMEOUT, seconds))),
+            crawl=plan.crawl,
         )
         if queued.reasons:
             # The same rules refuse every batch.
@@ -198,6 +212,7 @@ def _continue(
                 last.inputs,
                 now=now,
                 timeout_seconds=last.timeout_seconds,
+                crawl=last.crawl,
             )
             if again.reasons:
                 final.append(run)
@@ -269,6 +284,7 @@ def _allowance(row: AssessmentRow, rules: EngagementRules, now: datetime) -> _Al
     left = min(float(limits.max_total_requests - row.requests_used), seconds * rate)
     return _Allowance(
         requests=max(0, int(left // 2)),
+        seconds=max(0, int(seconds // 2)),
         rate=rate,
         workers=max(1, min(limits.max_concurrent_requests, 100, rate)),
     )
@@ -360,6 +376,51 @@ def _web_plan(
         skipped=len(allowed) - len(chosen),
         seconds_per_input=seconds,
         batch_size=_batch_size(seconds),
+    )
+
+
+def _crawl_plan(
+    unit: UnitOfWork,
+    assessment_id: str,
+    rules: EngagementRules,
+    allowance: _Allowance,
+    now: datetime,
+) -> _Plan:
+    """One run for each site that answered, so every site has limits of its own."""
+
+    live = [
+        origin
+        for origin in unit.assets.reported_by(
+            assessment_id, "httpx", AssetKind.WEB_ORIGIN, state=AssetState.HTTP_LIVE
+        )
+        if not tool_input_violations(rules, "katana", [origin], now=now)
+    ]
+    # What the operator named comes first, then short names.
+    named = set(rules.target.origins)
+    live.sort(key=lambda origin: (origin not in named, origin.count("."), origin))
+    room = min(
+        MAX_CRAWLED_SITES,
+        allowance.requests // _MIN_SITE_PAGES,
+        allowance.seconds // _MIN_SITE_SECONDS,
+    )
+    chosen = live[:room]
+    if not chosen:
+        return _Plan("Crawl no web origin", skipped=len(live))
+    pages = min(MAX_SITE_PAGES, allowance.requests // len(chosen))
+    # Twice the time the rate limit needs, but never the time kept for the scan.
+    seconds = min(_START_SECONDS + 2 * pages // allowance.rate, allowance.seconds // len(chosen))
+    return _Plan(
+        f"Crawl {len(chosen)} live web origins, up to {pages} pages each",
+        inputs=chosen,
+        skipped=len(live) - len(chosen),
+        batch_size=1,
+        timeout_seconds=min(MAX_TOOL_SECONDS, seconds),
+        crawl=CrawlLimits(
+            allowed_paths=list(rules.target.allowed_paths),
+            excluded_paths=list(rules.target.excluded_paths),
+            max_depth=CRAWL_DEPTH,
+            max_pages=pages,
+        ),
     )
 
 

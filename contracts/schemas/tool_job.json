@@ -1,4 +1,54 @@
 {
+  "$defs": {
+    "CrawlLimits": {
+      "additionalProperties": false,
+      "description": "Where a crawler may go on the job's origin, and how far (ADR 020).",
+      "properties": {
+        "allowed_paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Paths",
+          "type": "array"
+        },
+        "excluded_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Paths",
+          "type": "array"
+        },
+        "max_depth": {
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_pages": {
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Max Pages",
+          "type": "integer"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "description": "Contract schema version. Bump on any incompatible change.",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "allowed_paths",
+        "max_depth",
+        "max_pages"
+      ],
+      "title": "CrawlLimits",
+      "type": "object",
+      "x-schema-version": "1.0"
+    }
+  },
   "additionalProperties": false,
   "description": "One approved tool run, ready to start.",
   "properties": {
@@ -7,6 +57,17 @@
       "minimum": 1,
       "title": "Concurrency",
       "type": "integer"
+    },
+    "crawl": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CrawlLimits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "inputs": {
       "items": {

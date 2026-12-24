@@ -147,8 +147,8 @@ def _rules() -> EngagementRules:
         ("httpx", "https://app.example.test:443", True),
         # Discovered, but nobody authorized a connection to it.
         ("httpx", "https://new.example.test:443", False),
-        # Approved for the gateway, but the runner has no build of it yet.
-        ("katana", "https://app.example.test:443", False),
+        ("katana", "https://app.example.test:443", True),
+        ("katana", "https://new.example.test:443", False),
         ("nmap", "app.example.test", False),
     ],
 )

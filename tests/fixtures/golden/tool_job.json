@@ -1,5 +1,16 @@
 {
   "concurrency": 2,
+  "crawl": {
+    "allowed_paths": [
+      "/"
+    ],
+    "excluded_paths": [
+      "/admin"
+    ],
+    "max_depth": 5,
+    "max_pages": 500,
+    "schema_version": "1.0"
+  },
   "inputs": [
     "https://app.example.test:443"
   ],

@@ -46,7 +46,7 @@ from contracts.api_models import (
     ProbeActionRequest,
     SystemHealth,
 )
-from contracts.asm import Asset
+from contracts.asm import Asset, WebEndpoint
 from contracts.assessment import DiscoveryScope
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
@@ -55,8 +55,10 @@ from contracts.enums import (
     AssetKind,
     AssetState,
     Decision,
+    EndpointSource,
     MappingStatus,
     ReportFormat,
+    ScopeStatus,
 )
 from contracts.finding import Finding
 from contracts.proxy import ProxyExchange
@@ -208,6 +210,7 @@ _ASSET_ORDER = (
 )
 _ASSET_COLUMNS = ("Kind", "Asset", "State", "Scope", "Last seen")
 _MAPPING_COLUMNS = ("Tool", "Status", "Runs", "What")
+_ENDPOINT_COLUMNS = ("Method", "Address", "Answer", "Parameters", "Found through")
 _ASSET_STATES = {
     AssetState.CANDIDATE: "not confirmed",
     AssetState.WILDCARD_AMBIGUOUS: "unsure: may be a wildcard answer",
@@ -232,6 +235,18 @@ def _runner_warning(health: SystemHealth | None) -> str | None:
         "10 minutes and ends incomplete. Start it with:[/]\n"
         "docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait"
     )
+
+
+def _endpoint_answer(endpoint: WebEndpoint) -> str:
+    """What the address answered, or why nobody knows."""
+
+    if endpoint.status_code is not None:
+        return str(endpoint.status_code)
+    if endpoint.scope_status is not ScopeStatus.IN_SCOPE:
+        return "out of scope"
+    if endpoint.source is EndpointSource.FORM:
+        return "form, not sent"
+    return "no answer"
 
 
 def _run_summary(stage: MappingStage) -> str:
@@ -752,6 +767,10 @@ class KairosApp(App[None]):
                         id="mapping-table", classes="status-table compact-table", cursor_type="row"
                     )
                     yield DataTable(id="assets-table", classes="status-table", cursor_type="row")
+                with Vertical(classes="section-card"):
+                    yield Static("Crawled endpoints", id="endpoints-title", classes="section-title")
+                    yield Static(id="endpoints-status", classes="footnote-tight")
+                    yield DataTable(id="endpoints-table", classes="status-table", cursor_type="row")
                 with Vertical(classes="section-card"):
                     yield Static("Discovered routes", id="routes-title", classes="section-title")
                     yield DataTable(id="routes-table", classes="status-table", cursor_type="row")
@@ -2575,6 +2594,7 @@ class KairosApp(App[None]):
         )
 
         self._load_mapping(assessment_id)
+        self._load_endpoints(assessment_id)
 
         # Inventory
         try:
@@ -2765,6 +2785,44 @@ class KairosApp(App[None]):
                 for asset in assets
             ],
             keys=[asset.asset_id for asset in assets],
+        )
+
+    def _load_endpoints(self, assessment_id: str) -> None:
+        """What the crawler found. A failed read is shown as unknown, never as empty."""
+
+        status = self.query_one("#endpoints-status", Static)
+        title = self.query_one("#endpoints-title", Static)
+        try:
+            page = self._client.list_endpoints(assessment_id)
+        except KairosClientError as exc:
+            title.update(self._section_heading("Crawled endpoints", 0))
+            status.update(
+                f"[bold {COLOR_DANGER}]▲ Endpoints are unknown, not empty:[/] {escape(str(exc))}"
+            )
+            self._fill_table("#endpoints-table", _ENDPOINT_COLUMNS, [])
+            return
+        title.update(self._section_heading("Crawled endpoints", page.total))
+        note = (
+            f"[{TEXT_MUTED}]Found by crawling without a login. The scan does not test them. "
+            "Links that look like delete, pay or log out are not opened or listed.[/]"
+        )
+        if page.total > len(page.items):
+            note += f"\n[{COLOR_WARNING}]Showing {len(page.items)} of {page.total} endpoints.[/]"
+        status.update(note)
+        self._fill_table(
+            "#endpoints-table",
+            _ENDPOINT_COLUMNS,
+            [
+                (
+                    Text(item.method, style=ACCENT_INDIGO),
+                    Text(f"{item.origin}{item.path}", style=ACCENT_CYAN),
+                    Text(_endpoint_answer(item), style=TEXT_PRIMARY),
+                    Text(", ".join(item.parameters) or "—", style=TEXT_SECONDARY),
+                    Text(item.linked_from or "start", style=TEXT_MUTED),
+                )
+                for item in page.items
+            ],
+            keys=[item.endpoint_id for item in page.items],
         )
 
     def _fill_table(

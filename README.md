@@ -161,7 +161,7 @@ docker compose -f docker-compose.dev.yml --profile asm up -d --build --wait
 ```
 
 > [!CAUTION]
-> Subfinder queries public internet sources about the domains you name. Only map domains you are authorized to assess. Discovered hosts are listed, not scanned, unless their origin is in scope.
+> Subfinder queries public internet sources about the domains you name. Only map domains you are authorized to assess. Discovered hosts are listed, not scanned, unless their origin is in scope. Katana then crawls the live origins that are in scope, without a login; the addresses it finds are listed but not tested.
 
 ## How an Assessment Works
 

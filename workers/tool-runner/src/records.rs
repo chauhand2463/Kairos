@@ -11,7 +11,9 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::contract::{DnsAnswer, FoundHost, Job, Record, WebAnswer, version};
+use crate::contract::{
+    DnsAnswer, FoundHost, Job, PageAnswer, PageForm, Record, WebAnswer, version,
+};
 
 const MAX_RECORDS: usize = 20_000;
 const MAX_ADDRESSES: usize = 64;
@@ -20,6 +22,13 @@ const MAX_SOURCES: usize = 50;
 const MAX_TECHNOLOGIES: usize = 100;
 const MAX_TECHNOLOGY: usize = 200;
 const MAX_TEXT: usize = 300;
+const MAX_NAMES: usize = 200;
+const MAX_NAME: usize = 200;
+const MAX_FORMS: usize = 100;
+const MAX_PATH: usize = 2000;
+const METHODS: [&str; 7] = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
+/// How Katana 1.9.0 marks a link that it found but did not follow.
+const TOO_DEEP: &str = "max depth reached";
 
 pub struct Parsed {
     pub records: Vec<Record>,
@@ -63,20 +72,54 @@ struct HttpxLine {
     tech: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct KatanaLine {
+    request: KatanaRequest,
+    response: Option<KatanaResponse>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KatanaRequest {
+    method: String,
+    endpoint: String,
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KatanaResponse {
+    status_code: Option<u16>,
+    #[serde(default)]
+    forms: Vec<KatanaForm>,
+}
+
+#[derive(Deserialize)]
+struct KatanaForm {
+    #[serde(default)]
+    method: String,
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    parameters: Vec<String>,
+}
+
 /// What the job asked about. An answer about anything else is not its result.
 enum Asked {
     Domains(Vec<String>),
     Hosts(HashSet<String>),
     Origins(HashSet<String>),
+    Pages(HashSet<String>),
 }
 
 impl Asked {
     fn new(job: &Job) -> Option<Self> {
+        let origins = || job.inputs.iter().filter_map(|url| origin(url)).collect();
         let hosts = || job.inputs.iter().filter_map(|input| hostname(input));
         Some(match job.tool_id.as_str() {
             "subfinder" => Self::Domains(hosts().collect()),
             "dnsx" => Self::Hosts(hosts().collect()),
-            "httpx" => Self::Origins(job.inputs.iter().filter_map(|url| origin(url)).collect()),
+            "httpx" => Self::Origins(origins()),
+            "katana" => Self::Pages(origins()),
             _ => return None,
         })
     }
@@ -86,6 +129,7 @@ impl Asked {
             Self::Domains(domains) => found(json(line)?, domains).map(Part::Found),
             Self::Hosts(hosts) => dns(json(line)?, hosts).map(Part::Dns),
             Self::Origins(origins) => web(json(line)?, origins).map(Part::Web),
+            Self::Pages(origins) => page(json(line)?, origins).map(Part::Page),
         }
     }
 }
@@ -94,6 +138,7 @@ enum Part {
     Found(FoundHost),
     Dns(DnsAnswer),
     Web(WebAnswer),
+    Page(PageAnswer),
 }
 
 pub fn parse(job: &Job, output: &[u8]) -> Parsed {
@@ -120,11 +165,13 @@ pub fn parse(job: &Job, output: &[u8]) -> Parsed {
             found: None,
             dns: None,
             web: None,
+            page: None,
         };
         match part {
             Part::Found(found) => record.found = Some(found),
             Part::Dns(dns) => record.dns = Some(dns),
             Part::Web(web) => record.web = Some(web),
+            Part::Page(page) => record.page = Some(page),
         }
         parsed.records.push(record);
     }
@@ -216,6 +263,88 @@ fn web(line: HttpxLine, origins: &HashSet<String>) -> Option<WebAnswer> {
     })
 }
 
+fn page(line: KatanaLine, origins: &HashSet<String>) -> Option<PageAnswer> {
+    let KatanaLine {
+        request,
+        response,
+        error,
+    } = line;
+    let url = Url::parse(&request.endpoint).ok()?;
+    let (origin, path) = address(&url)?;
+    if !origins.contains(&origin) || !METHODS.contains(&request.method.as_str()) {
+        return None;
+    }
+    let names = url.query_pairs().map(|(name, _)| name.into_owned());
+    // Katana writes a status of 0 when there was no answer.
+    let status_code = response
+        .as_ref()
+        .and_then(|response| response.status_code)
+        .filter(|code| (100..=599).contains(code));
+    let forms = response.map(|response| response.forms).unwrap_or_default();
+    Some(PageAnswer {
+        schema_version: version(),
+        origin,
+        path,
+        method: request.method,
+        status_code,
+        parameters: names_of(names)?,
+        linked_from: request.source.and_then(|source| {
+            let (origin, path) = address(&Url::parse(&source).ok()?)?;
+            Some(origin + &path)
+        }),
+        too_deep: error.is_some_and(|error| error == TOO_DEEP),
+        forms: forms_of(forms)?,
+    })
+}
+
+/// The forms that send something over HTTP, unlike `javascript:` or a dialog.
+/// `None` when one does not fit into a record.
+fn forms_of(forms: Vec<KatanaForm>) -> Option<Vec<PageForm>> {
+    let mut found = Vec::new();
+    for form in forms {
+        let method = form.method.to_ascii_uppercase();
+        let target = Url::parse(&form.action).ok();
+        let Some((origin, path)) = target.as_ref().and_then(address) else {
+            continue;
+        };
+        if METHODS.contains(&method.as_str()) {
+            found.push(PageForm {
+                schema_version: version(),
+                method,
+                origin,
+                path,
+                fields: names_of(form.parameters.into_iter())?,
+            });
+        }
+    }
+    (found.len() <= MAX_FORMS).then_some(found)
+}
+
+/// Names of parameters or fields, each once. `None` when there are too many.
+fn names_of(names: impl Iterator<Item = String>) -> Option<Vec<String>> {
+    let names = distinct(names.filter_map(|name| text(&name, MAX_NAME)).collect());
+    (names.len() <= MAX_NAMES).then_some(names)
+}
+
+/// Origin and path. Query and fragment may hold a token and are dropped here.
+fn address(url: &Url) -> Option<(String, String)> {
+    let path = encoded(url.path());
+    (path.len() <= MAX_PATH).then_some((origin_of(url)?, path))
+}
+
+/// A path as it appears in a request: every other byte percent-encoded.
+pub fn encoded(path: &str) -> String {
+    let mut text = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_graphic() && !matches!(byte, b'?' | b'#') {
+            text.push(char::from(byte));
+        } else {
+            text += &format!("%{byte:02X}");
+        }
+    }
+    text
+}
+
 /// Target text without control characters, shortened. `None` when nothing is left.
 fn text(value: &str, limit: usize) -> Option<String> {
     let clean: String = value
@@ -266,8 +395,11 @@ pub fn hostname(value: &str) -> Option<String> {
 }
 
 /// `scheme://host:port` of a URL, or `None` for anything that is not HTTP.
-fn origin(value: &str) -> Option<String> {
-    let url = Url::parse(value).ok()?;
+pub fn origin(value: &str) -> Option<String> {
+    origin_of(&Url::parse(value).ok()?)
+}
+
+fn origin_of(url: &Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() {
         return None;
     }
@@ -292,7 +424,7 @@ mod tests {
         serde_json::from_value(json!({
             "schema_version": "1.0", "tool_run_id": "trn_1", "tool_id": tool_id,
             "inputs": inputs, "requests_per_second": 1, "concurrency": 1,
-            "timeout_seconds": 1, "max_output_bytes": 1, "wildcard_zones": [],
+            "timeout_seconds": 1, "max_output_bytes": 1, "wildcard_zones": [], "crawl": null,
         }))
         .unwrap()
     }
@@ -336,6 +468,11 @@ mod tests {
                 job("subfinder", &["example.test"]),
                 include_str!("../../../tests/fixtures/tools/subfinder.jsonl"),
                 include_str!("../../../tests/fixtures/tools/subfinder.records.json"),
+            ),
+            (
+                job("katana", &["http://site.test:8000"]),
+                include_str!("../../../tests/fixtures/tools/katana.jsonl"),
+                include_str!("../../../tests/fixtures/tools/katana.records.json"),
             ),
         ];
         for (job, output, expected) in cases {
@@ -420,6 +557,49 @@ mod tests {
         assert_eq!(web.web_server, None);
         assert_eq!(web.location.as_deref(), Some("https://app.test/cb"));
         assert_eq!(web.technologies, ["A"]);
+    }
+
+    #[test]
+    fn pages_keep_names_and_lose_values() {
+        let line = |endpoint: &str, more: Value| {
+            let mut line = json!({"request": {
+                "method": "GET", "endpoint": endpoint, "source": "https://app.test/a?t=SECRET#x",
+            }});
+            line.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            one("katana", "https://app.test:443", &line.to_string()).map(|record| record.page)
+        };
+        let forms = json!({"response": {"status_code": 200, "forms": [
+            {"method": "post", "action": "https://sso.test/in?t=SECRET", "parameters": ["u", "u"]},
+            {"method": "POST", "action": "javascript:x()", "parameters": ["k"]},
+            {"method": "DIALOG", "action": "https://app.test/", "parameters": []},
+        ]}});
+        let page = line("https://app.test/x/../b?t=SECRET&n%0Am=1&t=2#SECRET", forms).unwrap();
+        let page = page.unwrap();
+        assert!(!serde_json::to_string(&page).unwrap().contains("SECRET"));
+        assert_eq!((page.path.as_str(), page.status_code), ("/b", Some(200)));
+        assert_eq!(page.parameters, ["t", "n m"]);
+        assert_eq!(page.linked_from.as_deref(), Some("https://app.test:443/a"));
+        let [form] = &page.forms[..] else {
+            panic!("one form expected");
+        };
+        assert_eq!((form.method.as_str(), form.path.as_str()), ("POST", "/in"));
+        assert_eq!(form.fields, ["u"]);
+
+        let deep = line("https://app.test/", json!({"error": "max depth reached"}));
+        assert!(deep.unwrap().unwrap().too_deep);
+        let lost = line("https://app.test/", json!({"error": "timeout"}));
+        assert!(!lost.unwrap().unwrap().too_deep);
+        for other in [
+            "https://evil.test/",
+            "https://app.test:8443/",
+            "ftp://app.test/",
+        ] {
+            assert!(line(other, json!({})).is_none(), "{other}");
+        }
+        let names: String = (0..=MAX_NAMES).map(|index| format!("n{index}=&")).collect();
+        assert!(line(&format!("https://app.test/?{names}"), json!({})).is_none());
     }
 
     #[test]

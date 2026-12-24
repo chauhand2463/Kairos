@@ -34,6 +34,7 @@
       },
       "found": null,
       "line": 1,
+      "page": null,
       "schema_version": "1.0",
       "web": null
     },
@@ -41,6 +42,7 @@
       "dns": null,
       "found": null,
       "line": 3,
+      "page": null,
       "schema_version": "1.0",
       "web": {
         "content_type": null,
@@ -54,6 +56,36 @@
         "title": null,
         "web_server": null
       }
+    },
+    {
+      "dns": null,
+      "found": null,
+      "line": 4,
+      "page": {
+        "forms": [
+          {
+            "fields": [
+              "user"
+            ],
+            "method": "POST",
+            "origin": "https://app.example.test:443",
+            "path": "/login",
+            "schema_version": "1.0"
+          }
+        ],
+        "linked_from": "https://app.example.test:443/",
+        "method": "GET",
+        "origin": "https://app.example.test:443",
+        "parameters": [
+          "q"
+        ],
+        "path": "/search",
+        "schema_version": "1.0",
+        "status_code": 200,
+        "too_deep": false
+      },
+      "schema_version": "1.0",
+      "web": null
     }
   ],
   "records_rejected": 1,

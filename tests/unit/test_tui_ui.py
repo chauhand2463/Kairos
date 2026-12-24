@@ -37,12 +37,13 @@ from contracts.api_models import (
     AuditEventListResponse,
     AuditVerificationResult,
     CreateAssessmentRequest,
+    EndpointListResponse,
     MappingRun,
     MappingSnapshot,
     MappingStage,
     OutboxMessage,
 )
-from contracts.asm import Asset, asset_id_for
+from contracts.asm import Asset, WebEndpoint, asset_id_for, endpoint_id_for
 from contracts.assessment import DiscoveryScope
 from contracts.enums import AssetKind, AssetState, MappingStatus, ScopeStatus, TaskStatus
 from contracts.proxy import ProxyTrafficList
@@ -865,6 +866,59 @@ async def test_an_incomplete_mapping_is_never_shown_as_clean() -> None:
         assert "1 waiting" in str(runs[2])
         row = app.query_one("#assets-table", DataTable).get_row_at(0)
         assert "unsure" in str(row[2])
+
+
+@pytest.mark.asyncio
+async def test_crawled_endpoints_say_what_nobody_tried() -> None:
+    now = datetime.now(UTC)
+    site = "https://a.example.test:443"
+
+    def endpoint(method: str, path: str, **more: object) -> WebEndpoint:
+        values = {
+            "endpoint_id": endpoint_id_for("asmt_1", site, method, path),
+            "engagement_id": "eng_1",
+            "assessment_id": "asmt_1",
+            "asset_id": asset_id_for("eng_1", AssetKind.WEB_ORIGIN, site),
+            "tool_run_id": "trn_1",
+            "line": 1,
+            "origin": site,
+            "method": method,
+            "path": path,
+            "source": "LINK",
+            "scope_status": "IN_SCOPE",
+            "first_seen_at": now,
+            "last_seen_at": now,
+        }
+        return WebEndpoint.model_validate(values | more)
+
+    items = [
+        endpoint("GET", "/[a]", status_code=200, parameters=["id", "q"]),
+        endpoint("GET", "/lost"),
+        endpoint("POST", "/login", source="FORM"),
+        endpoint("POST", "/admin", source="FORM", scope_status="OUT_OF_SCOPE"),
+    ]
+    page = EndpointListResponse(items=items, total=900)
+    app = KairosApp(client=_mapping_client(list_endpoints=page), skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        status = str(app.query_one("#endpoints-status", Static).content)
+        assert "The scan does not test them" in status
+        assert "Showing 4 of 900" in status
+        table = app.query_one("#endpoints-table", DataTable)
+        rows = [[str(cell) for cell in table.get_row_at(index)] for index in range(4)]
+        assert rows[0][1:4] == [f"{site}/[a]", "200", "id, q"]
+        assert [row[2] for row in rows[1:]] == ["no answer", "form, not sent", "out of scope"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_endpoint_read_is_unknown_not_empty() -> None:
+    client = _mapping_client(list_endpoints=KairosClientError("API down"))
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.2)
+        assert "unknown, not empty" in str(app.query_one("#endpoints-status", Static).content)
 
 
 @pytest.mark.asyncio

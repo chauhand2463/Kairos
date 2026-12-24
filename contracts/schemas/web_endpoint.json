@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "EndpointSource": {
+      "description": "How a crawler learned of an endpoint.",
+      "enum": [
+        "START",
+        "LINK",
+        "FORM"
+      ],
+      "title": "EndpointSource",
+      "type": "string"
+    },
+    "ScopeStatus": {
+      "description": "Whether the engagement covers an asset. Discovery alone never proves it.",
+      "enum": [
+        "IN_SCOPE",
+        "OUT_OF_SCOPE",
+        "UNKNOWN"
+      ],
+      "title": "ScopeStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An address that a crawler found on one web origin (ADR 020).\n\nIt is a lead, not evidence, and the scan does not test it. Parameters are\nnames only. ``status_code`` is None when nobody has asked for the address.",
+  "properties": {
+    "assessment_id": {
+      "title": "Assessment Id",
+      "type": "string"
+    },
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "endpoint_id": {
+      "title": "Endpoint Id",
+      "type": "string"
+    },
+    "engagement_id": {
+      "title": "Engagement Id",
+      "type": "string"
+    },
+    "first_seen_at": {
+      "format": "date-time",
+      "title": "First Seen At",
+      "type": "string"
+    },
+    "last_seen_at": {
+      "format": "date-time",
+      "title": "Last Seen At",
+      "type": "string"
+    },
+    "line": {
+      "minimum": 1,
+      "title": "Line",
+      "type": "integer"
+    },
+    "linked_from": {
+      "anyOf": [
+        {
+          "maxLength": 2300,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Linked From"
+    },
+    "method": {
+      "title": "Method",
+      "type": "string"
+    },
+    "origin": {
+      "title": "Origin",
+      "type": "string"
+    },
+    "parameters": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 1000,
+      "title": "Parameters",
+      "type": "array"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "description": "Contract schema version. Bump on any incompatible change.",
+      "pattern": "^\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope_status": {
+      "$ref": "#/$defs/ScopeStatus"
+    },
+    "source": {
+      "$ref": "#/$defs/EndpointSource"
+    },
+    "status_code": {
+      "anyOf": [
+        {
+          "maximum": 599,
+          "minimum": 100,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Status Code"
+    },
+    "tool_run_id": {
+      "title": "Tool Run Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "endpoint_id",
+    "engagement_id",
+    "assessment_id",
+    "asset_id",
+    "tool_run_id",
+    "line",
+    "origin",
+    "method",
+    "path",
+    "source",
+    "scope_status",
+    "first_seen_at",
+    "last_seen_at"
+  ],
+  "title": "WebEndpoint",
+  "type": "object",
+  "x-schema-version": "1.0"
+}

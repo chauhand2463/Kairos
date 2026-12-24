@@ -22,11 +22,13 @@ from orchestrator.tool_runs import (
 from policy_engine.gateway import TOOL_BUILDS, TOOL_CAPABILITIES, ToolBuild
 from sqlalchemy.exc import SQLAlchemyError
 
-from aihacker_database import RecordNotFound, UnitOfWork, UnitOfWorkFactory
+from aihacker_database import GatewayPage, RecordNotFound, UnitOfWork, UnitOfWorkFactory
 from aihacker_database.asm_repositories import ToolJobRecord
 from api.services.asset_mapping import plan_assets
+from api.services.endpoint_mapping import plan_endpoints, refused_off_scope
 from api.services.gateway_service import GatewayService, GrantRejected, token_digest
 from contracts.asm import canonical_asset_key
+from contracts.assessment import EngagementRules
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssetKind,
@@ -76,12 +78,14 @@ def judge(
     active: bool,
     error_answers: int = 0,
     unanswered: Sequence[str] | None = None,
+    off_scope: int = 0,
 ) -> RunOutcome:
     """Decide what a finished run is worth. Every doubt lowers the status.
 
     ``error_answers`` counts the HTTP errors that the gateway recorded for this run.
     ``unanswered`` names the origins behind every gap in the gateway's report. None
-    means that they are not all known.
+    means that they are not all known. ``off_scope`` counts the refused requests of
+    a crawl that led out of scope; a crawler cannot see where a redirect goes.
     """
 
     build = TOOL_BUILDS.get(job.tool_id)
@@ -110,10 +114,13 @@ def judge(
             f"{', '.join(unanswered[:5])}{more}"
         )
     elif not report.complete:
-        gaps.append(
-            f"gateway: {report.denied} denied, {report.failed} failed, "
-            f"{report.truncated} cut off, {report.unrecorded} unrecorded"
-        )
+        denied = max(0, report.denied - off_scope)
+        lost = report.failed + report.truncated + report.unrecorded
+        if denied or lost or not off_scope:
+            gaps.append(
+                f"gateway: {denied} denied, {report.failed} failed, "
+                f"{report.truncated} cut off, {report.unrecorded} unrecorded"
+            )
     # A target without an address, or with an error page, is a finding. A public
     # source like that says nothing, and its tool still ends well with no names.
     if report is not None and TOOL_CAPABILITIES[job.tool_id] is ToolCapability.PASSIVE_SOURCE:
@@ -124,6 +131,7 @@ def judge(
             )
         elif not report.completed:
             gaps.append("no public source answered")
+    gaps += _crawl_gaps(job, result)
     if result.outcome is RunnerOutcome.OUTPUT_LIMIT:
         gaps.append(f"output was cut off at {job.max_output_bytes} bytes")
     if result.records_rejected:
@@ -153,6 +161,26 @@ def judge(
     if gaps:
         return RunOutcome(ToolRunStatus.PARTIAL, limitation="; ".join(gaps))
     return RunOutcome(ToolRunStatus.SUCCEEDED)
+
+
+def _crawl_gaps(job: ToolJob, result: ToolJobResult) -> list[str]:
+    """What a crawler left out. It ends with exit code 0 whatever stopped it."""
+
+    if job.crawl is None:
+        return []
+    pages = [record.page for record in result.records if record.page is not None]
+    visited = [page for page in pages if not page.too_deep]
+    gaps = []
+    if all(page.status_code is None for page in visited):
+        gaps.append("no page of the site could be read")
+    if len(visited) >= job.crawl.max_pages:
+        gaps.append(f"the crawl reached its limit of {job.crawl.max_pages} pages")
+    if len(visited) < len(pages):
+        gaps.append(
+            f"{len(pages) - len(visited)} links were not followed: "
+            f"they are more than {job.crawl.max_depth} steps from the start"
+        )
+    return gaps
 
 
 class ToolRunService:
@@ -293,6 +321,12 @@ class ToolRunService:
                 and row.assessment.state not in TERMINAL_ASSESSMENT_STATES
             )
             unanswered = _unanswered(unit, record, result, grant.grant_id)
+            rules = unit.assessments.get_rules(record.assessment_id)
+            if rules is None:  # pragma: no cover - rules are created with the assessment
+                raise RecordNotFound(f"assessment {record.assessment_id!r} has no engagement rules")
+            requests: list[GatewayPage] = []
+            if record.job.crawl is not None:
+                requests = unit.audit.gateway_pages(record.assessment_id, grant.grant_id)
             outcome = judge(
                 record.job,
                 result,
@@ -300,10 +334,13 @@ class ToolRunService:
                 active=active,
                 error_answers=unit.audit.gateway_errors(record.assessment_id, grant.grant_id),
                 unanswered=unanswered,
+                off_scope=refused_off_scope(rules, requests),
             )
             save = None
             if outcome.status in _TRUSTED:
-                save = partial(self._save_assets, unit, record, result, outcome, unanswered)
+                save = partial(
+                    self._save_assets, unit, rules, record, result, outcome, unanswered, requests
+                )
             finish_tool_run(
                 unit,
                 record,
@@ -319,14 +356,13 @@ class ToolRunService:
     @staticmethod
     def _save_assets(
         unit: UnitOfWork,
+        rules: EngagementRules,
         record: ToolJobRecord,
         result: ToolJobResult,
         outcome: RunOutcome,
         unanswered: Sequence[str] | None,
+        requests: Sequence[GatewayPage],
     ) -> dict[str, int]:
-        rules = unit.assessments.get_rules(record.assessment_id)
-        if rules is None:  # pragma: no cover - rules are created with the assessment
-            raise RecordNotFound(f"assessment {record.assessment_id!r} has no engagement rules")
         plan = plan_assets(
             rules,
             tool_run_id=record.job.tool_run_id,
@@ -343,7 +379,17 @@ class ToolRunService:
         unit.assets.upsert_many(plan.assets.values())
         unit.asset_observations.record_many(plan.observations.values())
         unit.asset_relationships.upsert_many(plan.relationships.values())
+        endpoints = plan_endpoints(
+            rules,
+            assessment_id=record.assessment_id,
+            tool_run_id=record.job.tool_run_id,
+            records=result.records,
+            requests=requests,
+            observed_at=result.finished_at,
+        )
+        unit.web_endpoints.upsert_many(endpoints)
         return {
+            "endpoints": len(endpoints),
             "assets": len(plan.assets),
             "observations": len(plan.observations),
             "relationships": len(plan.relationships),
@@ -361,7 +407,7 @@ def _unanswered(
 
     job, report = record.job, result.gateway_report
     if (
-        TOOL_CAPABILITIES.get(job.tool_id) is not ToolCapability.WEB
+        job.tool_id != "httpx"
         or report is None
         or report.complete
         or report.denied

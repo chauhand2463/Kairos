@@ -59,6 +59,9 @@ TOOL_BUILDS: Final[dict[str, ToolBuild]] = {
     "httpx": ToolBuild(
         "1.13.1", "sha256:2dece1996bc88c191c0ec179c9fb4c8d04e3df5abb69584ee13a907ff0200360"
     ),
+    "katana": ToolBuild(
+        "1.9.0", "sha256:5ef26e3fe506130acd818f098e63c4b295b399af501df29a9509d5c872b5e456"
+    ),
 }
 
 # Public datasets that learn the root domain being mapped. They are not targets,
@@ -187,7 +190,7 @@ def web_violations(
         authority = f"[{host}]" if ":" in host else host
         origin = f"{request.scheme}://{authority}:{request.port}"
         violations.extend(origin_violations(rules, origin))
-        if not _path_permitted(rules, request.path):
+        if not path_permitted(rules, request.path):
             violations.append(_scope(f"path {request.path!r} is excluded or not allowed"))
     else:
         violations.append(_unauthorized(f"{capability.value} tools may not send web requests"))
@@ -231,7 +234,9 @@ def path_readings(path: str) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys((path, decoded, plain, resolved)))
 
 
-def _path_permitted(rules: EngagementRules, path: str) -> bool:
+def path_permitted(rules: EngagementRules, path: str) -> bool:
+    """True when every reading of ``path`` is allowed and none is excluded."""
+
     readings = path_readings(path)
     if readings is None:
         return False

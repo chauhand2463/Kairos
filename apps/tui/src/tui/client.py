@@ -23,6 +23,7 @@ from contracts.api_models import (
     AuditEventListResponse,
     AuditVerificationResult,
     CreateAssessmentRequest,
+    EndpointListResponse,
     EventPage,
     EvidenceListResponse,
     EvidenceView,
@@ -140,6 +141,8 @@ class KairosClient(Protocol):
     def list_assets(
         self, assessment_id: str, *, kind: AssetKind, limit: int = 200
     ) -> AssetListResponse: ...
+
+    def list_endpoints(self, assessment_id: str, *, limit: int = 500) -> EndpointListResponse: ...
 
     def get_evidence(self, evidence_id: str) -> EvidenceView: ...
 
@@ -377,6 +380,12 @@ class HttpKairosClient:
                 f"/assessments/{assessment_id}/assets",
                 params={"kind": kind.value, "limit": limit},
             ),
+        )
+
+    def list_endpoints(self, assessment_id: str, *, limit: int = 500) -> EndpointListResponse:
+        return self._validate(
+            EndpointListResponse,
+            self._get(f"/assessments/{assessment_id}/endpoints", params={"limit": limit}),
         )
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
@@ -951,7 +960,7 @@ class FakeKairosClient:
             status=MappingStatus.WAITING,
             stages=[
                 MappingStage(tool_id=tool_id, status=TaskStatus.PENDING)
-                for tool_id in ("subfinder", "dnsx", "httpx")
+                for tool_id in ("subfinder", "dnsx", "httpx", "katana")
             ],
         )
 
@@ -960,6 +969,10 @@ class FakeKairosClient:
     ) -> AssetListResponse:
         self._require(assessment_id)
         return AssetListResponse(items=[], total=0)
+
+    def list_endpoints(self, assessment_id: str, *, limit: int = 500) -> EndpointListResponse:
+        self._require(assessment_id)
+        return EndpointListResponse(items=[], total=0)
 
     def get_evidence(self, evidence_id: str) -> EvidenceView:
         raise KairosClientError(f"evidence {evidence_id!r} does not exist in the fake client")

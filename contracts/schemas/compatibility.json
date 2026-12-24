@@ -74,10 +74,10 @@
     },
     "enums": {
       "notes": {
-        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016). Added RunnerOutcome (ADR 017)."
+        "1.0": "Additive SessionTokenSource and AuthenticationStatus enums for declarative login, the ScanProfile enum (PASSIVE, ACTIVE, DEEP, WEAPONIZED), and the ReportFormat enum (MARKDOWN, HTML, PDF, JSON, SARIF) for report artifacts. Existing enum values are unchanged. Additive AssetKind, AssetState, ScopeStatus, RelationshipType, RelationshipBasis and ToolRunStatus enums for attack-surface mapping. Added ToolCapability and GatewayOutcome (ADR 016). Added RunnerOutcome (ADR 017). Added EndpointSource (ADR 020)."
       },
       "schema_version": "1.0",
-      "sha256": "ba9f37aa3ae7866a01d3f6d6078eab42556bc06edeaae828a8a2347e7dd15d24"
+      "sha256": "4468cc2bb62e6e88bf0596ab02cce7645f67fc7eed1b44af4872951d12f6ffbe"
     },
     "evidence": {
       "notes": {},
@@ -113,7 +113,7 @@
         "1.0": "New contract: how an allowed gateway request ended (ADR 016). Additive outcome REFUSED (ADR 019)."
       },
       "schema_version": "1.0",
-      "sha256": "d91dffd5ec73bc10e01a9de7d6a6823407e8509bcaecc1b867a80f8404cbfef3"
+      "sha256": "97d9b8d50c70f2f2ae5716dae2900293d13eeb3bee3c5762ada327351970f165"
     },
     "gateway_session": {
       "notes": {
@@ -225,17 +225,17 @@
     },
     "tool_job": {
       "notes": {
-        "1.0": "New contract: one approved tool run for the tool runner (ADR 017). Additive, optional wildcard_zones (ADR 019)."
+        "1.0": "New contract: one approved tool run for the tool runner (ADR 017). Additive, optional wildcard_zones (ADR 019). Additive, optional crawl (ADR 020)."
       },
       "schema_version": "1.0",
-      "sha256": "5e5a34edbfa2dc30170ae36879407039421e0603b279bdbc48672662f442a2be"
+      "sha256": "45e22ca28baca2133a722cdc175d86be5cc305624cc90b7b903280cb8e2d4745"
     },
     "tool_job_result": {
       "notes": {
-        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018). Additive, optional wildcard_probes and gateway_report.refused (ADR 019)."
+        "1.0": "New contract: what the tool runner saw, before the control plane judges it (ADR 017). Additive records and records_rejected, both optional (ADR 018). Additive, optional wildcard_probes and gateway_report.refused (ADR 019). Additive, optional page records (ADR 020)."
       },
       "schema_version": "1.0",
-      "sha256": "711d6174ecd6c681f12f7393de525580499e64e4a763744a5f5adaa6cd48acff"
+      "sha256": "704718d764adcbd5910c0ae422a0c1020a92d6733c05ec76ffa5de74abcc246a"
     },
     "tool_manifest": {
       "notes": {},
@@ -253,6 +253,13 @@
       "notes": {},
       "schema_version": "1.0",
       "sha256": "7cf28ca12bab3ec08ad8e8c6fe7a3ac9bfeb1cd9d0a34578678b827c7fda065d"
+    },
+    "web_endpoint": {
+      "notes": {
+        "1.0": "New contract: an address found by a crawler, with parameter names only (ADR 020)."
+      },
+      "schema_version": "1.0",
+      "sha256": "4e561b0372bcd15097419111e7441064dad7a2f518623b5ddd17c915ad150736"
     }
   }
 }

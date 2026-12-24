@@ -10,7 +10,9 @@ from contracts.asm import (
     AssetObservation,
     AssetRelationship,
     ToolRun,
+    WebEndpoint,
     asset_id_for,
+    endpoint_id_for,
     relationship_id_for,
 )
 from contracts.assessment import (
@@ -36,6 +38,7 @@ from contracts.enums import (
     AuthenticationStatus,
     ConfidenceStatus,
     Decision,
+    EndpointSource,
     EvidenceType,
     ExecutionStatus,
     GatewayOutcome,
@@ -99,8 +102,11 @@ from contracts.reporting import (
     ReportLimitation,
 )
 from contracts.runner import (
+    CrawlLimits,
     DnsAnswer,
     GatewayReport,
+    PageAnswer,
+    PageForm,
     ToolJob,
     ToolJobResult,
     ToolRecord,
@@ -727,6 +733,27 @@ def sample_asset_relationship() -> AssetRelationship:
     )
 
 
+def sample_web_endpoint() -> WebEndpoint:
+    origin = "https://app.example.test:443"
+    return WebEndpoint(
+        endpoint_id=endpoint_id_for("asmt_001", origin, "POST", "/login"),
+        engagement_id="eng_001",
+        assessment_id="asmt_001",
+        asset_id=asset_id_for("eng_001", AssetKind.WEB_ORIGIN, origin),
+        tool_run_id="trun_001",
+        line=3,
+        origin=origin,
+        method="POST",
+        path="/login",
+        source=EndpointSource.FORM,
+        linked_from=f"{origin}/",
+        parameters=["password", "user"],
+        scope_status=ScopeStatus.IN_SCOPE,
+        first_seen_at=NOW,
+        last_seen_at=NOW,
+    )
+
+
 def sample_gateway_session() -> GatewaySession:
     return GatewaySession(
         grant_id="grt_001",
@@ -783,6 +810,9 @@ def sample_tool_job() -> ToolJob:
         timeout_seconds=600,
         max_output_bytes=8_000_000,
         wildcard_zones=["example.test"],
+        crawl=CrawlLimits(
+            allowed_paths=["/"], excluded_paths=["/admin"], max_depth=5, max_pages=500
+        ),
     )
 
 
@@ -815,6 +845,25 @@ def sample_tool_job_result() -> ToolJobResult:
                     status_code=302,
                     location="/login",
                     technologies=["Nginx:1.25.3"],
+                ),
+            ),
+            ToolRecord(
+                line=4,
+                page=PageAnswer(
+                    origin="https://app.example.test:443",
+                    path="/search",
+                    method="GET",
+                    status_code=200,
+                    parameters=["q"],
+                    linked_from="https://app.example.test:443/",
+                    forms=[
+                        PageForm(
+                            method="POST",
+                            origin="https://app.example.test:443",
+                            path="/login",
+                            fields=["user"],
+                        )
+                    ],
                 ),
             ),
         ],
@@ -877,4 +926,5 @@ def sample_contracts() -> dict[str, ContractModel]:
         "gateway_result": sample_gateway_result(),
         "tool_job": sample_tool_job(),
         "tool_job_result": sample_tool_job_result(),
+        "web_endpoint": sample_web_endpoint(),
     }

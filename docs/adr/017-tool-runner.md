@@ -39,8 +39,8 @@ host, and ADR 007 forbids it for workers.
    through a file, and the grant through a configuration file.
 6. **Pinned tools.** Subfinder 2.17.0, dnsx 1.2.2 and httpx 1.13.1, by image
    digest. The digests are in the Dockerfile, in `tools.json` and in
-   `policy_engine.gateway`, and a unit test compares them. Katana follows in
-   step 7.
+   `policy_engine.gateway`, and a unit test compares them. Katana 1.9.0 was added
+   later (ADR 020).
 7. **The runner reports, the control plane judges.** `ToolRunService` turns a
    report into one append-only `ToolRun`. `SUCCEEDED` needs exit code 0, valid
    records, output within its limit and a gateway report with `complete: true`.
@@ -49,7 +49,8 @@ host, and ADR 007 forbids it for workers.
    deadline passes.
 8. **No denial is excused.** ADR 016 asked which denials are expected. None is:
    the arguments avoid the known ones (httpx does not try a second scheme), so a
-   denial always means that something was not covered.
+   denial always means that something was not covered. ADR 020 makes one exception
+   for crawls: redirects that lead out of scope.
 
 ## Alternatives considered
 

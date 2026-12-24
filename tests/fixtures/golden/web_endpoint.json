@@ -1,0 +1,22 @@
+{
+  "assessment_id": "asmt_001",
+  "asset_id": "ast_299fc2d78726a18e12ed57ccc0e22d9c",
+  "endpoint_id": "wep_7ed04b11cfc81839836cb9b54ee3d190",
+  "engagement_id": "eng_001",
+  "first_seen_at": "2026-11-28T12:00:00Z",
+  "last_seen_at": "2026-11-28T12:00:00Z",
+  "line": 3,
+  "linked_from": "https://app.example.test:443/",
+  "method": "POST",
+  "origin": "https://app.example.test:443",
+  "parameters": [
+    "password",
+    "user"
+  ],
+  "path": "/login",
+  "schema_version": "1.0",
+  "scope_status": "IN_SCOPE",
+  "source": "FORM",
+  "status_code": null,
+  "tool_run_id": "trun_001"
+}
