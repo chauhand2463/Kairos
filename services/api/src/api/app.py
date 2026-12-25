@@ -14,7 +14,17 @@ from api.deps import build_runtime
 from api.errors import install_error_handlers
 from api.event_hub import EventHub
 from api.middleware import install_hardening
-from api.routers import assessments, audit, events, evidence, gateway, health, proxy, reports
+from api.routers import (
+    assessments,
+    audit,
+    events,
+    evidence,
+    gateway,
+    health,
+    providers,
+    proxy,
+    reports,
+)
 from api.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -60,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(reports.router)
     app.include_router(proxy.router)
     app.include_router(gateway.router)
+    app.include_router(providers.router)
 
     install_error_handlers(app, logger=logger)
     return app

@@ -43,12 +43,12 @@ def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
 
 @dataclass(frozen=True, slots=True)
 class ProviderConfig:
-    """One OpenAI-compatible chat-completions provider."""
+    """One chat-completions provider (OpenAI-compatible, Anthropic, or Gemini)."""
 
     provider_id: str
     base_url: str
     model_id: str
-    kind: Literal["openai_compatible"] = "openai_compatible"
+    kind: Literal["openai_compatible", "anthropic_native", "gemini_native"] = "openai_compatible"
     api_key_env: str | None = None
     api_key_ref: str | None = None
     timeout_seconds: float = 60.0
