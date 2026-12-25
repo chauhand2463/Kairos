@@ -306,4 +306,3 @@ def test_generic_short_values_and_error_pages_never_become_candidates() -> None:
         )
         == []
     )
-

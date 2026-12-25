@@ -56,7 +56,9 @@ def test_signing_key_mints_verifiable_per_request_proxy_tokens() -> None:
         transport=transport,
         signing_key="unit-signing-key",
     )
-    client.execute(intent={"assessment_id": "asmt_001", "target": {"origin": "https://t.example:443"}})
+    client.execute(
+        intent={"assessment_id": "asmt_001", "target": {"origin": "https://t.example:443"}}
+    )
 
     payload = json.loads(transport.requests[0].content)
     claims = verify_token(signing_key="unit-signing-key", token=payload["proxy_token"])

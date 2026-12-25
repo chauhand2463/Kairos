@@ -67,9 +67,7 @@ class RunnerSettings:
             temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),
             reconcile_seconds=float(os.environ.get("KAIROS_RUNNER_RECONCILE_SECONDS", "2")),
             token_signing_key=_signing_key_from_env(),
-            proxy_token_ttl_seconds=float(
-                os.environ.get("KAIROS_PROXY_TOKEN_TTL_SECONDS", "120")
-            ),
+            proxy_token_ttl_seconds=float(os.environ.get("KAIROS_PROXY_TOKEN_TTL_SECONDS", "120")),
         )
 
     def __repr__(self) -> str:

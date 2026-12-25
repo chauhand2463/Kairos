@@ -85,8 +85,8 @@ from orchestrator.state_machine import (
 )
 from orchestrator.worker_client import WorkerClient, WorkerUnavailable
 from verification import (
-    DifferentialArtifacts,
     DeterministicEvidenceValidator,
+    DifferentialArtifacts,
     validate_differential,
 )
 
@@ -1339,13 +1339,14 @@ class Phase1Runner:
         only a differential control (``_confirm_findings``) can confirm.
         """
 
-        if self._object_reader is None and self._objects is None:
+        objects: ObjectStore
+        if self._object_reader is not None:
+            objects = _ReadOnlyObjectStore(self._object_reader)
+        elif self._objects is not None:
+            # The validator runs inside an event loop, so it awaits the real store.
+            objects = self._objects
+        else:
             return
-        reader = (
-            self._object_reader
-            if self._object_reader is not None
-            else (lambda key: asyncio.run(self._objects.get(key)))
-        )
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -1355,7 +1356,7 @@ class Phase1Runner:
             # SUSPECTED and a later run validates them.
             logger.debug("skipping hypothesis validation inside a running event loop")
             return
-        validator = DeterministicEvidenceValidator(_ReadOnlyObjectStore(reader))
+        validator = DeterministicEvidenceValidator(objects)
         evidence_items = unit.evidence.list(assessment_id)
         for hypothesis in hypotheses:
             declared = [
@@ -1539,9 +1540,7 @@ class Phase1Runner:
                 return None
             return response_bytes
 
-        issues = detect_object_access_issues(
-            objects, evidence_items, read_response=_read_response
-        )
+        issues = detect_object_access_issues(objects, evidence_items, read_response=_read_response)
         if not issues:
             return
         recorded = 0
@@ -1569,9 +1568,7 @@ class Phase1Runner:
                 },
             )
         if recorded:
-            logger.info(
-                "recorded %d object-access finding(s) for %s", recorded, assessment_id
-            )
+            logger.info("recorded %d object-access finding(s) for %s", recorded, assessment_id)
 
     def _correlate(self, unit: Any, assessment_id: str, now: datetime) -> None:
         """Root-cause grouping over every stored finding (dedup visibility).

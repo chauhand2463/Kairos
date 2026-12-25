@@ -187,9 +187,7 @@ class Worker:
             "evidence": [item.model_dump(mode="json") for item in evidence],
         }
 
-    def execute(
-        self, intent: ActionIntent, *, proxy_token: str | None = None
-    ) -> dict[str, Any]:
+    def execute(self, intent: ActionIntent, *, proxy_token: str | None = None) -> dict[str, Any]:
         now = self._clock or datetime.now(UTC)
         headers = resolve_headers(
             self._secrets,
@@ -277,15 +275,9 @@ class Worker:
                 + b"\n\n=== RESPONSE (REDACTED) ===\n"
                 + redact_bytes(response_bytes)
             )
-            redacted_key = (
-                f"raw/{intent.assessment_id}/{intent.action_id}/redacted.txt"
-            )
-            asyncio.run(
-                self._objects.put(redacted_key, redacted, "text/plain; charset=utf-8")
-            )
-            evidence = evidence.model_copy(
-                update={"redacted_ref": f"object://{redacted_key}"}
-            )
+            redacted_key = f"raw/{intent.assessment_id}/{intent.action_id}/redacted.txt"
+            asyncio.run(self._objects.put(redacted_key, redacted, "text/plain; charset=utf-8"))
+            evidence = evidence.model_copy(update={"redacted_ref": f"object://{redacted_key}"})
 
         status = ExecutionStatus.SUCCEEDED
         error: ErrorCode | None = None

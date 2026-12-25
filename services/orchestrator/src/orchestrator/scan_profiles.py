@@ -385,9 +385,7 @@ def plan_control_probes(
             # differential compares like with like; POST controls are
             # state-changing for the same reason their probes are.
             auth_profile=probe.auth_profile,
-            risk_level=(
-                RiskLevel.STATE_CHANGING if probe.body_values else _CHECK_RISK[check_id]
-            ),
+            risk_level=(RiskLevel.STATE_CHANGING if probe.body_values else _CHECK_RISK[check_id]),
             purpose=(
                 f"Differential control for {check_id} on "
                 f"{urlsplit(probe.target.path).path} parameter {parameter!r}"
@@ -483,6 +481,7 @@ def plan_active_probes(
             if len(intents) >= cap:
                 break
             canary = _canary(check_id, assessment_id, candidate.observed_url, candidate.name)
+            path: str | None
             body_values: dict[str, str] = {}
             body_content_type = "application/json"
             if is_body_probe:

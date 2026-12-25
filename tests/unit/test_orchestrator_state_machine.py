@@ -42,8 +42,8 @@ def test_forward_chain_is_single_deterministic_path() -> None:
     for current, following in pairwise(FORWARD_CHAIN):
         assert frozenset({following}) <= PHASE1_FORWARD[current]
     # The mapping-gap terminal is an allowed extra exit from REPORTING.
-    assert (
-        AssessmentState.COMPLETED_WITH_LIMITATIONS in allowed_transitions(AssessmentState.REPORTING)
+    assert AssessmentState.COMPLETED_WITH_LIMITATIONS in allowed_transitions(
+        AssessmentState.REPORTING
     )
     assert missing_phase1_states(chain) == []
 

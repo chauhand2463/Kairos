@@ -379,9 +379,7 @@ def detect_object_access_issues(
             owner = (
                 obj.owning_profile if hasattr(obj, "owning_profile") else obj.get("owning_profile")
             )
-            value = (
-                obj.object_value if hasattr(obj, "object_value") else obj.get("object_value")
-            )
+            value = obj.object_value if hasattr(obj, "object_value") else obj.get("object_value")
             if owner is None or owner == viewer:
                 # Anonymous-owned or own-object content is not a violation.
                 continue
@@ -399,8 +397,7 @@ def detect_object_access_issues(
                 SecurityIssue(
                     check_id=CHECK_OBJECT_ACCESS,
                     title=(
-                        f"Object {value!r} owned by {owner!r} is readable under "
-                        f"identity {viewer!r}"
+                        f"Object {value!r} owned by {owner!r} is readable under identity {viewer!r}"
                     ),
                     cwe="CWE-639",
                     owasp_category="A01:2021 - Broken Access Control",

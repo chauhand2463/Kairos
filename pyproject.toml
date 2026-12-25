@@ -273,7 +273,20 @@ forbidden_modules = ["socket", "socketserver", "http"]
 [[tool.importlinter.contracts]]
 name = "Only an operator command downloads CVE lists (ADR 021)"
 type = "forbidden"
-source_modules = ["api.app", "api.routers", "api.services", "orchestrator", "agents", "workers"]
+source_modules = [
+    "api.app",
+    "api.routers",
+    "api.services",
+    "orchestrator",
+    "agents",
+    "workers",
+    "agent_scheduler",
+    "model_gateway",
+    "skill_registry",
+    "verification",
+    "correlation",
+    "reporting",
+]
 forbidden_modules = ["cve_intelligence.collector"]
 
 [[tool.importlinter.contracts]]
@@ -294,3 +307,6 @@ source_modules = [
     "reporting",
 ]
 forbidden_modules = ["httpx"]
+# `kairos-knowledge-refresh` is an operator command that downloads the CVE list
+# through the designated client. The rule above keeps every other service from using it.
+ignore_imports = ["knowledge_ingestion -> cve_intelligence.collector"]

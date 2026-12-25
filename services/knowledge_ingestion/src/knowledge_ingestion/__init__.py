@@ -104,9 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     names = [name.strip() for name in args.products.split(",") if name.strip()]
     report = refresh_cve_catalogue(database_url, products=names or None)
-    print(
-        f"refreshed={len(report.refreshed)} skipped={report.skipped} failed={len(report.failed)}"
-    )
+    print(f"refreshed={len(report.refreshed)} skipped={report.skipped} failed={len(report.failed)}")
     if report.failed:
         for name in report.failed:
             print(f"FAILED: {name}", file=sys.stderr)

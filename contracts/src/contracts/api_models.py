@@ -289,9 +289,7 @@ class CreateAssessmentRequest(ContractModel):
             if not self.evidence_of_authorization:
                 missing.append("evidence_of_authorization")
             if missing:
-                raise ValueError(
-                    f"REAL_WORLD engagements require: {', '.join(missing)}"
-                )
+                raise ValueError(f"REAL_WORLD engagements require: {', '.join(missing)}")
         return self
 
 
@@ -332,6 +330,7 @@ class WorkerTokenRequest(ContractModel):
     @classmethod
     def _validate_scope(cls, value: str) -> str:
         from contracts.validation import validate_explicit_origin
+
         return validate_explicit_origin(value)
 
 

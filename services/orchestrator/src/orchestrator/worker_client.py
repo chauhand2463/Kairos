@@ -88,9 +88,7 @@ class WorkerClient:
             json={
                 "assessment_id": assessment_id,
                 "profile": profile,
-                "proxy_token": self._proxy_token(
-                    assessment_id, self._origin_of(login_url)
-                ),
+                "proxy_token": self._proxy_token(assessment_id, self._origin_of(login_url)),
             },
         )
 

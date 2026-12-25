@@ -135,9 +135,7 @@ def render_gradient_logo(lines: tuple[str, ...], phase: float) -> Text:
     return rendered
 
 
-def render_codex_wordmark(
-    lines: tuple[str, ...], phase: float, *, reveal: float = 1.0
-) -> Text:
+def render_codex_wordmark(lines: tuple[str, ...], phase: float, *, reveal: float = 1.0) -> Text:
     """Render the Kairos wordmark with a Codex-style scanline reveal and gradient shimmer."""
 
     clamped = max(0.0, min(1.0, reveal))
@@ -228,11 +226,7 @@ def render_codex_boot_steps(
     spinner = SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]
     lines: list[str] = []
     for idx, raw_label in enumerate(steps):
-        label = (
-            raw_label
-            if len(raw_label) <= label_width
-            else f"{raw_label[: label_width - 1]}…"
-        )
+        label = raw_label if len(raw_label) <= label_width else f"{raw_label[: label_width - 1]}…"
         padded = f"{label:<{label_width}}"
         if idx < completed_count:
             lines.append(
@@ -246,8 +240,7 @@ def render_codex_boot_steps(
             )
         else:
             lines.append(
-                f"  [{TEXT_MUTED}]·[/]  [{TEXT_MUTED}]{escape(padded)}[/]  "
-                f"[{TEXT_MUTED}]WAIT[/]"
+                f"  [{TEXT_MUTED}]·[/]  [{TEXT_MUTED}]{escape(padded)}[/]  [{TEXT_MUTED}]WAIT[/]"
             )
     return "\n".join(lines)
 

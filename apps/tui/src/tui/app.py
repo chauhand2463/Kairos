@@ -1130,9 +1130,7 @@ class KairosApp(App[None]):
                                 ("real_world", "REAL WORLD"),
                             ):
                                 mode_cls = (
-                                    "filter-chip -active"
-                                    if mode_id == "lab"
-                                    else "filter-chip"
+                                    "filter-chip -active" if mode_id == "lab" else "filter-chip"
                                 )
                                 yield Button(
                                     mode_label, id=f"create-mode-{mode_id}", classes=mode_cls
@@ -2194,7 +2192,9 @@ class KairosApp(App[None]):
             ("create-mode-lab", EngagementType.LAB),
             ("create-mode-real_world", EngagementType.REAL_WORLD),
         ):
-            self.query_one(f"#{bid}", Button).set_class(mode is self._create_engagement_type, "-active")
+            self.query_one(f"#{bid}", Button).set_class(
+                mode is self._create_engagement_type, "-active"
+            )
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-submit")
@@ -2250,8 +2250,12 @@ class KairosApp(App[None]):
                 constraints=constraints,
                 program_name=self.query_one("#create-program-name", Input).value.strip(),
                 authorization_source=self.query_one("#create-auth-source", Input).value.strip(),
-                program_policy_reference=self.query_one("#create-policy-ref", Input).value.strip() or None,
-                evidence_of_authorization=self.query_one("#create-auth-evidence", Input).value.strip() or None,
+                program_policy_reference=self.query_one("#create-policy-ref", Input).value.strip()
+                or None,
+                evidence_of_authorization=self.query_one(
+                    "#create-auth-evidence", Input
+                ).value.strip()
+                or None,
                 engagement_type=self._create_engagement_type,
                 discovery=DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
                 if domains
@@ -2307,16 +2311,26 @@ class KairosApp(App[None]):
             ACCENT_CYAN if self._create_scan_profile is ScanProfile.PASSIVE else COLOR_WARNING
         )
         mode_label = self._create_engagement_type.value.title().replace("_", " ")
-        mode_color = COLOR_SUCCESS if self._create_engagement_type is EngagementType.LAB else COLOR_WARNING
+        mode_color = (
+            COLOR_SUCCESS if self._create_engagement_type is EngagementType.LAB else COLOR_WARNING
+        )
         program_name = self.query_one("#create-program-name", Input).value.strip()
         auth_source = self.query_one("#create-auth-source", Input).value.strip()
         evidence = self.query_one("#create-auth-evidence", Input).value.strip()
-        auth_ready = bool(program_name and auth_source and evidence) if self._create_engagement_type is EngagementType.REAL_WORLD else True
+        auth_ready = (
+            bool(program_name and auth_source and evidence)
+            if self._create_engagement_type is EngagementType.REAL_WORLD
+            else True
+        )
         auth_status = (
-            f"[{COLOR_SUCCESS}]✓ auth complete[/]"
-            if auth_ready
-            else f"[{COLOR_WARNING}]◆ auth incomplete[/]"
-        ) if self._create_engagement_type is EngagementType.REAL_WORLD else ""
+            (
+                f"[{COLOR_SUCCESS}]✓ auth complete[/]"
+                if auth_ready
+                else f"[{COLOR_WARNING}]◆ auth incomplete[/]"
+            )
+            if self._create_engagement_type is EngagementType.REAL_WORLD
+            else ""
+        )
         domains = self._create_list("#create-domains")
         excluded = self._create_list("#create-excluded")
         mapping = f"[{TEXT_MUTED}]off[/]"
@@ -2401,8 +2415,7 @@ class KairosApp(App[None]):
         health_banner.set_class(True, "-error")
         health_banner.set_class(False, "-ok")
         health_banner.update(
-            f"[bold {COLOR_DANGER}]▲ API UNAVAILABLE[/]\n"
-            f"[{TEXT_SECONDARY}]{escape(str(exc))}[/]"
+            f"[bold {COLOR_DANGER}]▲ API UNAVAILABLE[/]\n[{TEXT_SECONDARY}]{escape(str(exc))}[/]"
         )
         self._set_stat("stat-assessments", "—", "assessments", color=COLOR_DANGER)
         self._set_stat("stat-active", "—", "active", color=COLOR_DANGER)
@@ -2426,9 +2439,7 @@ class KairosApp(App[None]):
         self._render_runtime_settings()
         self._sync_header_subtitle()
 
-    def _apply_health_and_summary(
-        self, health: SystemHealth, summary: Any
-    ) -> None:
+    def _apply_health_and_summary(self, health: SystemHealth, summary: Any) -> None:
         self._available = True
         self._last_health = health
         self._render_health_banner(health)
@@ -2658,7 +2669,16 @@ class KairosApp(App[None]):
 
         self._fill_table(
             "#assessments-table",
-            ("Assessment", "State", "Origins", "Tasks", "Evidence", "Findings", "Requests", "Paused"),
+            (
+                "Assessment",
+                "State",
+                "Origins",
+                "Tasks",
+                "Evidence",
+                "Findings",
+                "Requests",
+                "Paused",
+            ),
             [
                 (
                     Text(item.assessment.name, style=f"bold {TEXT_PRIMARY}"),
