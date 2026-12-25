@@ -461,6 +461,12 @@ Screen.-compact .form-col:first-of-type {
     width: 1fr;
 }
 
+#create-profile-bar {
+    height: 3;
+    width: 1fr;
+    margin-bottom: 1;
+}
+
 #create-actions {
     height: 3;
     width: 1fr;
@@ -785,7 +791,7 @@ Toast.-error {
     color: #eef2f6;
 }
 
-.filter-chip.-active {
+.filter-chip.-selected {
     background: #162436;
     color: #38bdf8;
     border: solid #38bdf8;
@@ -878,6 +884,13 @@ Screen.-compact .inspector-meta-grid {
     width: 1fr;
     height: auto;
     padding-right: 2;
+}
+
+#evidence-mode-bar {
+    height: 3;
+    width: 1fr;
+    margin-top: 1;
+    padding: 0 1;
 }
 
 #evidence-http-grid {
