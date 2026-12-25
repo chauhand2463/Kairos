@@ -100,3 +100,26 @@ def test_redaction_mapping_masks_sensitive_keys_recursively() -> None:
     assert cleaned["items"][0]["session_token"] == REDACTED
     assert cleaned["items"][1] == "plain"
     assert "hunter2" not in redact_text(json.dumps(payload))
+
+
+def test_redaction_covers_gemini_x_goog_api_key_header() -> None:
+    from policy_engine.redaction import redact_headers
+
+    headers = redact_headers(
+        {
+            "x-goog-api-key": "AIza-gemini-secret-1234",
+            "X-Goog-Api-Key": "AIza-gemini-secret-5678",
+            "Authorization": "Bearer tok-secret",
+            "Proxy-Authorization": "Bearer ptok-secret",
+            "Cookie": "sid=cookie-secret",
+            "Set-Cookie": "sid=setcookie-secret",
+            "Content-Type": "application/json",
+        }
+    )
+    assert headers["x-goog-api-key"] == REDACTED
+    assert headers["X-Goog-Api-Key"] == REDACTED
+    assert headers["Authorization"] == REDACTED
+    assert headers["Proxy-Authorization"] == REDACTED
+    assert headers["Cookie"] == REDACTED
+    assert headers["Set-Cookie"] == REDACTED
+    assert headers["Content-Type"] == "application/json"

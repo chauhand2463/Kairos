@@ -105,6 +105,23 @@ def _assessment_state(store: InMemoryWorkflowStore) -> dict[str, Any]:
     }
 
 
+def _mock_api_client(
+    budget_handler: Any = None, budget_calls: list[str] | None = None
+) -> httpx.Client:
+    def _default_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/requests"):
+            if budget_calls is not None:
+                budget_calls.append(req.url.path)
+            if budget_handler is not None:
+                return budget_handler(req)
+            return httpx.Response(200, json={"consumed": 1})
+        # Let existing unit tests continue observing /proxy/audit and /proxy/traffic
+        # events via proxy._api_pending without weakening production behavior.
+        return httpx.Response(503)
+
+    return httpx.Client(transport=httpx.MockTransport(_default_handler))
+
+
 def _proxy(
     store: InMemoryWorkflowStore,
     transport: RecordingTransport | None,
@@ -112,16 +129,23 @@ def _proxy(
     resolver: Any = None,
     settings: WorkerSettings | None = None,
     limiter: ProxyLimiter | None = None,
+    api_client: httpx.Client | None = None,
 ) -> EgressProxy:
-    return EgressProxy(
+    budget_calls: list[str] = []
+    proxy = EgressProxy(
         settings or _settings(),
         resolver=resolver or (lambda host, port: [PUBLIC_IP]),
         transport=transport,
         clock=lambda: UNIT_TEST_NOW,
         limiter=limiter,
+        api_client=api_client
+        if api_client is not None
+        else _mock_api_client(budget_calls=budget_calls),
         rules_fetch=lambda aid: store.rules,
         assessment_fetch=lambda aid: _assessment_state(store),
     )
+    proxy._test_budget_calls = budget_calls  # type: ignore[attr-defined]
+    return proxy
 
 
 def _forward(transport: RecordingTransport, *, origin: str = ORIGIN) -> ForwardRequest:
@@ -155,9 +179,8 @@ def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
     assert base64.b64decode(response.body_b64 or "") == b'{"ok":true}'
     assert response.resolved_ips == [PUBLIC_IP]
     assert response.error_code is None
-    # Request incremented via API call
-    api_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
-    assert len(api_calls) == 1
+    # Request incremented via API call (confirmed HTTP 200, not queued in _api_pending)
+    assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
     # Audit event sent via API
     audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
     assert len(audit_calls) == 1
@@ -289,9 +312,8 @@ def test_transport_failure_maps_to_network_failure_code() -> None:
     assert response.response_b64 is None
     assert response.error_code == ErrorCode.NETWORK_FAILURE.value
     assert len(transport.requests) == 1
-    # Request incremented via API call
-    req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
-    assert len(req_calls) == 1
+    # Request incremented via API call (confirmed HTTP 200, not queued in _api_pending)
+    assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
 
 
 def test_preflight_checks_are_ordered_and_skip_resolution_out_of_scope() -> None:
@@ -488,8 +510,7 @@ def test_rate_limit_blocks_burst_after_configured_rps() -> None:
     assert second.decision.decision is Decision.DENY
     assert second.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
     # Request incremented via API call (first request only)
-    req_calls = [c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"]
-    assert len(req_calls) == 1
+    assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
 
 
 def test_limiter_enforces_per_assessment_and_global_concurrency() -> None:
@@ -892,3 +913,127 @@ def test_source_ip_acl_from_env_invalid_cidr_raises() -> None:
             os.environ.pop("KAIROS_PROXY_ALLOWED_SOURCE_CIDRS", None)
         else:
             os.environ["KAIROS_PROXY_ALLOWED_SOURCE_CIDRS"] = saved
+
+
+@pytest.mark.parametrize(
+    ("budget_outcome", "expected_reason_fragment"),
+    [
+        (httpx.Response(429, json={"detail": "exhausted"}), "exhausted"),
+        (httpx.Response(500, json={"detail": "boom"}), "HTTP 500"),
+        (httpx.Response(200, text="not-json"), "invalid JSON"),
+        (httpx.Response(200, json={"ok": True}), "malformed confirmation"),
+        (httpx.ReadTimeout("timed out"), "timed out"),
+        (httpx.ConnectError("refused"), "ConnectError"),
+    ],
+)
+def test_budget_api_failure_fails_closed_without_retry_or_target_hit(
+    budget_outcome: Any,
+    expected_reason_fragment: str,
+) -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport(status_code=200, content=b"should-not-hit")
+    limiter = InMemoryProxyLimiter()
+    budget_calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal budget_calls
+        if req.url.path.endswith("/requests"):
+            budget_calls += 1
+            if isinstance(budget_outcome, Exception):
+                raise budget_outcome
+            return budget_outcome
+        return httpx.Response(200, json={"status": "accepted"})
+
+    proxy = _proxy(
+        store,
+        transport,
+        limiter=limiter,
+        api_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    resp = proxy.forward(_forward(transport))
+
+    assert resp.decision.decision is Decision.DENY
+    assert resp.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
+    assert expected_reason_fragment in " ".join(resp.decision.reasons)
+    assert budget_calls == 1, "uncertain POST budget increment must never be retried"
+    assert transport.requests == [], "target must never be contacted on budget failure"
+    assert limiter._global_inflight == 0, "limiter slot must be released on failure"
+
+
+def test_persist_traffic_redacts_sensitive_headers_and_textual_bodies_preserves_binary() -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    json_body = json.dumps({"api_key": "sk-secret-body", "safe": "visible"}).encode("utf-8")
+    transport = RecordingTransport(
+        status_code=200,
+        headers={
+            "content-type": "application/json",
+            "set-cookie": "session=secret-cookie",
+            "x-goog-api-key": "AIza-secret-resp",
+        },
+        content=json_body,
+    )
+    recorded_traffic: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/requests"):
+            return httpx.Response(200, json={"consumed": 1})
+        if req.url.path.endswith("/traffic"):
+            recorded_traffic.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(200, json={"status": "accepted"})
+
+    proxy = _proxy(
+        store,
+        transport,
+        api_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    req = ForwardRequest(
+        assessment_id=ASSESSMENT_ID,
+        intent=_intent().model_dump(mode="json"),
+        headers={
+            "authorization": "Bearer secret-bearer",
+            "proxy-authorization": "Bearer secret-proxy-tok",
+            "cookie": "sid=secret-sid",
+            "x-goog-api-key": "AIza-secret-req",
+            "content-type": "application/json",
+        },
+        body_b64=base64.b64encode(b'{"password":"hunter2","note":"ok"}').decode("ascii"),
+    )
+    resp = proxy.forward(req)
+    assert resp.decision.decision is Decision.ALLOW
+    assert len(recorded_traffic) == 1
+    saved = recorded_traffic[0]
+    assert saved["request_headers"]["authorization"] == "[REDACTED]"
+    assert saved["request_headers"]["proxy-authorization"] == "[REDACTED]"
+    assert saved["request_headers"]["cookie"] == "[REDACTED]"
+    assert saved["request_headers"]["x-goog-api-key"] == "[REDACTED]"
+    assert saved["response_headers"]["set-cookie"] == "[REDACTED]"
+    assert saved["response_headers"]["x-goog-api-key"] == "[REDACTED]"
+    req_body = base64.b64decode(saved["request_body_b64"]).decode("utf-8")
+    res_body = base64.b64decode(saved["response_body_b64"]).decode("utf-8")
+    assert "hunter2" not in req_body
+    assert "sk-secret-body" not in res_body
+    assert "visible" in res_body
+
+    # Binary body must be preserved untouched
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRpassword=raw"
+    bin_transport = RecordingTransport(
+        status_code=200,
+        headers={"content-type": "image/png"},
+        content=png_bytes,
+    )
+    bin_proxy = _proxy(
+        store,
+        bin_transport,
+        api_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    bin_resp = bin_proxy.forward(_forward(bin_transport))
+    assert bin_resp.decision.decision is Decision.ALLOW
+    assert base64.b64decode(recorded_traffic[-1]["response_body_b64"]) == png_bytes
+
+
+def test_compose_runner_mounts_shared_vault_and_paths() -> None:
+    compose_text = Path("docker-compose.dev.yml").read_text(encoding="utf-8")
+    runner_block = compose_text.split("  runner:\n", 1)[1].split("\n  worker:\n", 1)[0]
+    assert "KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin" in runner_block
+    assert "KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key" in runner_block
+    assert "kairos_vault:/app/.kairos/vault:rw" in runner_block

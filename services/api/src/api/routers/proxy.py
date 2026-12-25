@@ -16,6 +16,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
+from policy_engine.redaction import redact_headers
 
 from aihacker_database import UnitOfWorkFactory
 from api.auth import require_api_token
@@ -245,9 +246,9 @@ def proxy_traffic(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
             url=event["url"],
             status_code=event.get("status_code"),
             response_time_ms=event.get("response_time_ms"),
-            request_headers=event.get("request_headers", {}),
+            request_headers=redact_headers(event.get("request_headers", {})),
             request_body_b64=event.get("request_body_b64"),
-            response_headers=event.get("response_headers", {}),
+            response_headers=redact_headers(event.get("response_headers", {})),
             response_body_b64=event.get("response_body_b64"),
             resolved_ips=event.get("resolved_ips", []),
             decision=event["decision"],
