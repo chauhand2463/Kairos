@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
+from policy_engine.validators import intent_violations
 
 from agents import HypothesisLoop, ParameterObservation, SurfaceContext
 from agents.hypothesis import LoopResult
@@ -64,6 +65,7 @@ from orchestrator.analysis import (
 )
 from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
+    MAX_INVENTORY_OBJECTS,
     MAX_OBSERVED_TARGETS,
     MAX_PASSIVE_TARGETS,
     ObservedTarget,
@@ -101,6 +103,7 @@ class RunnerError(RuntimeError):
 
 PAUSED_SENTINEL = "PAUSED"
 DEFAULT_CLAIM_LEASE_GRACE_SECONDS = 30
+OBJECT_ACCESS_REPEAT_COUNT = 2
 
 
 def _claim_is_active(task: Task, intent: ActionIntent, now: datetime) -> bool:
@@ -392,6 +395,7 @@ class Phase1Runner:
             if len(intents) >= total_limit:
                 break
         intents.extend(self._active_intents(unit, assessment_id, rules, now))
+        intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
         return intents
 
     def _active_intents(
@@ -444,6 +448,160 @@ class Phase1Runner:
             sessions[profile.profile_id] = (header_secret_refs, header_templates)
         probes = plan_active_probes(assessment_id, rules, candidates, now=now, sessions=sessions)
         return [*probes, *plan_control_probes(assessment_id, rules, probes, now=now)]
+
+    def _object_access_intents(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> list[ActionIntent]:
+        """Plan bounded owner, anonymous and repeated other-profile GETs."""
+
+        permitted = set(rules.permitted_profiles)
+        if "anonymous" not in permitted:
+            return []
+
+        profiles: dict[str, AuthProfile] = {}
+        for session in unit.auth_sessions.list(assessment_id):
+            if session.status is not AuthenticationStatus.ESTABLISHED:
+                continue
+            profile = unit.auth_profiles.get(session.assessment_id, session.profile_id)
+            if (
+                profile is None
+                or profile.login_type is LoginType.NONE
+                or profile.profile_id not in permitted
+                or profile.session_header is None
+                or profile.session_secret_ref is None
+            ):
+                continue
+            profiles[profile.profile_id] = profile
+        if not profiles:
+            return []
+
+        evidence_by_id = {
+            evidence.evidence_id: evidence for evidence in unit.evidence.list(assessment_id)
+        }
+
+        def object_field(item: Any, name: str) -> Any:
+            return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+        objects = sorted(
+            unit.objects.list(assessment_id),
+            key=lambda item: (
+                object_field(item, "owning_profile"),
+                object_field(item, "object_type"),
+                object_field(item, "object_value"),
+                object_field(item, "evidence_ref") or "",
+            ),
+        )
+        intents: list[ActionIntent] = []
+        baselines: set[tuple[str, str, str, str]] = set()
+        pair_count = 0
+
+        for obj in objects:
+            owner = object_field(obj, "owning_profile")
+            evidence_ref = object_field(obj, "evidence_ref")
+            owner_evidence = evidence_by_id.get(evidence_ref) if evidence_ref else None
+            if (
+                owner == "anonymous"
+                or owner not in permitted
+                or owner_evidence is None
+                or owner_evidence.context.auth_profile != owner
+                or owner_evidence.target.method.upper() != "GET"
+                or owner_evidence.artifacts.response_ref is None
+            ):
+                continue
+            matching_profiles = [
+                profile for profile_id, profile in sorted(profiles.items()) if profile_id != owner
+            ]
+            if owner not in profiles or not matching_profiles:
+                continue
+            if pair_count >= MAX_INVENTORY_OBJECTS:
+                return intents
+
+            try:
+                parts = urlsplit(owner_evidence.target.url)
+                if parts.scheme not in {"http", "https"} or not parts.netloc:
+                    continue
+                path = parts.path or "/"
+                if parts.query:
+                    path = f"{path}?{parts.query}"
+                target = Target(
+                    origin=f"{parts.scheme}://{parts.netloc}",
+                    path=path,
+                    method="GET",
+                )
+            except ValueError:
+                continue
+
+            object_key = (
+                object_field(obj, "object_type"),
+                object_field(obj, "object_value"),
+                owner,
+                owner_evidence.evidence_id,
+            )
+            if object_key not in baselines:
+                baseline_scope = [
+                    assessment_id,
+                    "object_access",
+                    *object_key,
+                    "anonymous",
+                    "baseline",
+                ]
+                baseline = ActionIntent(
+                    action_id=deterministic_id("act", *baseline_scope),
+                    assessment_id=assessment_id,
+                    task_id=deterministic_id("tsk", *baseline_scope),
+                    action_type=ActionType.HTTP_REQUEST,
+                    target=target,
+                    auth_profile="anonymous",
+                    risk_level=RiskLevel.PASSIVE,
+                    purpose="Object access comparison without an authenticated profile",
+                    expected_evidence=["http_exchange"],
+                    max_attempts=1,
+                    timeout_seconds=15,
+                )
+                if not intent_violations(rules, baseline, now=now):
+                    intents.append(baseline)
+                    baselines.add(object_key)
+
+            for profile in matching_profiles:
+                if pair_count >= MAX_INVENTORY_OBJECTS:
+                    return intents
+                header_secret_refs = {profile.session_header: profile.session_secret_ref}
+                header_templates = (
+                    {profile.session_header: profile.session_header_template}
+                    if profile.session_header_template is not None
+                    else {}
+                )
+                for attempt in range(OBJECT_ACCESS_REPEAT_COUNT):
+                    scope = [
+                        assessment_id,
+                        "object_access",
+                        *object_key,
+                        profile.profile_id,
+                        attempt,
+                    ]
+                    intent = ActionIntent(
+                        action_id=deterministic_id("act", *scope),
+                        assessment_id=assessment_id,
+                        task_id=deterministic_id("tsk", *scope),
+                        action_type=ActionType.HTTP_REQUEST,
+                        target=target,
+                        auth_profile=profile.profile_id,
+                        risk_level=RiskLevel.PASSIVE,
+                        purpose=f"Object access comparison under {profile.profile_id}",
+                        expected_evidence=["http_exchange"],
+                        max_attempts=1,
+                        timeout_seconds=15,
+                        header_secret_refs=header_secret_refs,
+                        header_templates=header_templates,
+                    )
+                    if not intent_violations(rules, intent, now=now):
+                        intents.append(intent)
+                pair_count += 1
+        return intents
 
     def _ensure_intent_tasks(
         self,
@@ -1511,11 +1669,8 @@ class Phase1Runner:
     ) -> None:
         """Execute the object-access skill over stored evidence and record findings.
 
-        Uses the inventory's objects (value + owning profile) and every
-        integrity-verified response: a response captured under a different
-        identity that still contains the object value becomes a PROBABLE
-        object-level authorization finding. No target I/O; only stored,
-        hash-verified exchanges are compared.
+        Compare only permitted anonymous evidence and evidence from established
+        sessions. No target I/O; only stored, hash-verified exchanges are read.
         """
 
         if self._object_reader is None and self._objects is None:
@@ -1523,7 +1678,20 @@ class Phase1Runner:
         objects = unit.objects.list(assessment_id)
         if not objects:
             return
-        evidence_items = unit.evidence.list(assessment_id)
+        permitted = set(rules.permitted_profiles)
+        established_profiles = {
+            session.profile_id
+            for session in unit.auth_sessions.list(assessment_id)
+            if session.status is AuthenticationStatus.ESTABLISHED
+            and session.profile_id in permitted
+        }
+        if "anonymous" in permitted:
+            established_profiles.add("anonymous")
+        evidence_items = [
+            evidence
+            for evidence in unit.evidence.list(assessment_id)
+            if evidence.context.auth_profile in established_profiles
+        ]
         if not evidence_items:
             return
 

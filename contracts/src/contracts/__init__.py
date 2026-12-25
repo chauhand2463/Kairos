@@ -31,8 +31,6 @@ from contracts.api_models import (
     ScopeUpdateRequest,
     SystemHealth,
     TaskListResponse,
-    WorkerTokenRequest,
-    WorkerTokenResponse,
 )
 from contracts.asm import (
     Asset,
@@ -318,8 +316,6 @@ __all__ = [
     "VersionRange",
     "WebEndpoint",
     "Worker",
-    "WorkerTokenRequest",
-    "WorkerTokenResponse",
     "asset_id_for",
     "canonical_asset_key",
     "credential_secret_ref",

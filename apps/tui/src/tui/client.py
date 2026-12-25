@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import os
-import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,8 +43,6 @@ from contracts.api_models import (
     ReportContent,
     RevokeAssessmentRequest,
     SystemHealth,
-    WorkerTokenRequest,
-    WorkerTokenResponse,
 )
 from contracts.assessment import (
     Assessment,
@@ -122,10 +119,6 @@ class KairosClient(Protocol):
     def cancel(self, assessment_id: str) -> AssessmentDetail: ...
 
     def revoke(self, assessment_id: str, reason: str) -> AssessmentDetail: ...
-
-    def issue_worker_token(
-        self, assessment_id: str, scope: str, ttl_seconds: int
-    ) -> WorkerTokenResponse: ...
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse: ...
 
@@ -365,17 +358,6 @@ class HttpKairosClient:
             self._post(
                 f"/assessments/{assessment_id}/revoke",
                 RevokeAssessmentRequest(reason=reason).model_dump(mode="json"),
-            ),
-        )
-
-    def issue_worker_token(
-        self, assessment_id: str, scope: str, ttl_seconds: int
-    ) -> WorkerTokenResponse:
-        return self._validate(
-            WorkerTokenResponse,
-            self._post(
-                f"/assessments/{assessment_id}/worker-token",
-                WorkerTokenRequest(scope=scope, ttl_seconds=ttl_seconds).model_dump(mode="json"),
             ),
         )
 
@@ -904,19 +886,6 @@ class FakeKairosClient:
         detail = self._update(assessment_id, state=AssessmentState.CANCELLED, paused=False)
         self._emit(assessment_id, "ASSESSMENT_REVOKED", {"reason": reason})
         return detail
-
-    def issue_worker_token(
-        self, assessment_id: str, scope: str, ttl_seconds: int
-    ) -> WorkerTokenResponse:
-        self._require(assessment_id)
-        expires = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
-        token = f"fake-worker-token-{assessment_id}-{uuid.uuid4().hex[:12]}"
-        return WorkerTokenResponse(
-            token=token,
-            grant_id=f"wtok_fake_{uuid.uuid4().hex[:12]}",
-            scope=scope,
-            expires_at=expires.isoformat(),
-        )
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
         detail = self._require(assessment_id)

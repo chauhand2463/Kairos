@@ -322,25 +322,6 @@ class RevokeAssessmentRequest(ContractModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
-class WorkerTokenRequest(ContractModel):
-    scope: str = Field(min_length=1, max_length=500)
-    ttl_seconds: int = Field(default=300, ge=60, le=3600)
-
-    @field_validator("scope")
-    @classmethod
-    def _validate_scope(cls, value: str) -> str:
-        from contracts.validation import validate_explicit_origin
-
-        return validate_explicit_origin(value)
-
-
-class WorkerTokenResponse(ContractModel):
-    token: str
-    grant_id: str
-    scope: str
-    expires_at: str
-
-
 class PreflightCheck(ContractModel):
     name: str = Field(min_length=1, max_length=100)
     passed: bool

@@ -444,7 +444,7 @@ def plan_active_probes(
     # Destructive testing is outside this planner regardless of profile. A
     # caller that sets the flag still only receives controlled probes.
     intents: list[ActionIntent] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str]] = set()
     for candidate in candidates:
         if len(intents) >= cap:
             break
@@ -495,13 +495,14 @@ def plan_active_probes(
                 path = _path_with_parameter(candidate.observed_url, candidate.name, canary)
             if path is None or not path_allowed(rules, path):
                 continue
-            key = (method, path, check_id)
+            key = (method, path, check_id, candidate.name, auth_profile)
             if key in seen:
                 continue
             seen.add(key)
             scope = [assessment_id, "active", check_id, path, auth_profile]
             if is_body_probe:
                 scope.append("body")
+                scope.append(candidate.name)
             digest = sha256_hex(canonical_json_bytes(scope))[:20]
             intent = ActionIntent(
                 action_id=f"act_{digest}",
