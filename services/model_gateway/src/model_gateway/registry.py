@@ -417,7 +417,8 @@ def _parse_anthropic_response(provider_id: str, response: httpx.Response) -> Pro
         for b in (blocks if isinstance(blocks, list) else [])
         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
     ]
-    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    raw_usage = body.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     in_tok = usage.get("input_tokens")
     out_tok = usage.get("output_tokens")
     return ProviderResult(
@@ -452,12 +453,15 @@ def _parse_gemini_response(provider_id: str, response: httpx.Response) -> Provid
             retryable=True,
         )
     cand = candidates[0]
-    content_obj = cand.get("content") if isinstance(cand.get("content"), dict) else {}
-    parts = content_obj.get("parts") if isinstance(content_obj.get("parts"), list) else []
+    raw_content = cand.get("content")
+    content_obj: dict[str, Any] = raw_content if isinstance(raw_content, dict) else {}
+    raw_parts = content_obj.get("parts")
+    parts: list[Any] = raw_parts if isinstance(raw_parts, list) else []
     text = "".join(
         p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
     )
-    usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
+    raw_usage = body.get("usageMetadata")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     in_tok = usage.get("promptTokenCount")
     out_tok = usage.get("candidatesTokenCount")
     return ProviderResult(
@@ -542,7 +546,8 @@ async def _send_with_retries(
                     raise err
                 last = err
             else:
-                return parser(provider_id, response)
+                parsed: ProviderResult = parser(provider_id, response)
+                return parsed
         if attempt < max_retries:
             await asyncio.sleep(min(0.25 * (2**attempt), 2.0))
     assert last is not None
@@ -962,7 +967,7 @@ def build_gateway_from_store(
     if primary_entry is None:
         return None
 
-    ordered_specs = [primary_entry, *routing.explicit_fallbacks]
+    ordered_specs: list[Mapping[str, str | None]] = [primary_entry, *routing.explicit_fallbacks]
     providers: list[ChatProvider] = []
     seen: set[tuple[str, str]] = set()
     for idx, spec in enumerate(ordered_specs):

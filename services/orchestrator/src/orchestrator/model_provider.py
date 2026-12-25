@@ -43,13 +43,14 @@ def model_provider_from_store(
     """Build a ``ModelProvider`` backed by ``ProviderStore`` and encrypted Vault."""
 
     store = ProviderStore(providers_path)
-    return build_gateway_from_store(
+    gateway: ModelProvider | None = build_gateway_from_store(
         store,
         builtin_prompts(),
         secret_store=secret_store,
         task_kind=task_kind,
         transport=transport,
     )
+    return gateway
 
 
 def model_provider_from_env(env: Mapping[str, str] | None = None) -> ModelProvider | None:
