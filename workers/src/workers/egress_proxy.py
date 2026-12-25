@@ -36,6 +36,7 @@ from evidence.hashing import canonical_json_bytes, sha256_hex
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
+from policy_engine.redaction import redact_bytes, redact_headers
 from policy_engine.validators import (
     address_allowed,
     engagement_violations,
@@ -120,6 +121,40 @@ class _PinnedNetworkBackend(httpcore.NetworkBackend):
             local_address=local_address,
             socket_options=socket_options,
         )
+
+
+def _is_textual_content_type(headers: dict[str, str]) -> bool:
+    ct = ""
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            ct = v.split(";", 1)[0].strip().lower()
+            break
+    if not ct:
+        return True  # Default to safe redaction when content-type is absent
+    return (
+        ct.startswith("text/")
+        or ct
+        in {
+            "application/json",
+            "application/x-www-form-urlencoded",
+            "application/xml",
+            "application/javascript",
+        }
+        or ct.endswith("+json")
+        or ct.endswith("+xml")
+    )
+
+
+def _redact_body_b64(body_b64: str | None, headers: dict[str, str]) -> str | None:
+    if body_b64 is None:
+        return None
+    if not _is_textual_content_type(headers):
+        return body_b64
+    try:
+        raw = base64.b64decode(body_b64, validate=True)
+    except ValueError:
+        return body_b64
+    return base64.b64encode(redact_bytes(raw)).decode("ascii")
 
 
 def _error_code(reasons: list[str]) -> ErrorCode:
@@ -323,6 +358,59 @@ class EgressProxy:
             },
         )
 
+    def _consume_request_budget(
+        self,
+        assessment_id: str,
+        action_id: str,
+        max_total: int,
+    ) -> tuple[bool, ErrorCode, str]:
+        """Atomically consume one request budget slot from the control-plane API.
+
+        Fails closed on any error, timeout, malformed response, or HTTP >= 400.
+        Never retries an uncertain POST to avoid accidental double-counting.
+        """
+
+        url = f"{self._settings.api_url.rstrip('/')}/proxy/assessments/{assessment_id}/requests"
+        headers = self._api_headers()
+        try:
+            resp = self._api_client.post(
+                url,
+                json={"action_id": action_id, "max_total": max_total},
+                headers=headers,
+            )
+        except httpx.TimeoutException:
+            return False, ErrorCode.RESOURCE_LIMIT_EXCEEDED, "request budget API timed out"
+        except httpx.HTTPError as exc:
+            return (
+                False,
+                ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                f"request budget API failed: {type(exc).__name__}",
+            )
+
+        if resp.status_code == 429:
+            return False, ErrorCode.RESOURCE_LIMIT_EXCEEDED, "request budget exhausted"
+        if resp.status_code != 200:
+            return (
+                False,
+                ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                f"request budget API returned HTTP {resp.status_code}",
+            )
+        try:
+            body = resp.json()
+        except ValueError:
+            return (
+                False,
+                ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                "request budget API returned invalid JSON",
+            )
+        if not isinstance(body, dict) or not isinstance(body.get("consumed"), int):
+            return (
+                False,
+                ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                "request budget API returned malformed confirmation",
+            )
+        return True, ErrorCode.RESOURCE_LIMIT_EXCEEDED, ""
+
     def _persist_traffic(
         self,
         *,
@@ -342,6 +430,10 @@ class EgressProxy:
         error_code: str | None,
         created_at: datetime,
     ) -> None:
+        safe_req_headers = redact_headers(request_headers)
+        safe_res_headers = redact_headers(response_headers)
+        safe_req_body = _redact_body_b64(request_body_b64, request_headers)
+        safe_res_body = _redact_body_b64(response_body_b64, response_headers)
         self._api_post(
             "/proxy/traffic",
             {
@@ -352,10 +444,10 @@ class EgressProxy:
                 "url": url,
                 "status_code": status_code,
                 "response_time_ms": response_time_ms,
-                "request_headers": request_headers,
-                "request_body_b64": request_body_b64,
-                "response_headers": response_headers,
-                "response_body_b64": response_body_b64,
+                "request_headers": safe_req_headers,
+                "request_body_b64": safe_req_body,
+                "response_headers": safe_res_headers,
+                "response_body_b64": safe_res_body,
                 "resolved_ips": resolved_ips,
                 "decision": decision,
                 "error_code": error_code,
@@ -579,14 +671,23 @@ class EgressProxy:
                 )
                 return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
 
-            # Increment request budget via the API.
-            self._api_post(
-                f"/proxy/assessments/{intent.assessment_id}/requests",
-                {
-                    "action_id": intent.action_id,
-                    "max_total": rules.constraints.max_total_requests,
-                },
+            # Fail-closed request budget consumption (never retried on uncertain POST).
+            ok, err_code, err_reason = self._consume_request_budget(
+                intent.assessment_id,
+                intent.action_id,
+                rules.constraints.max_total_requests,
             )
+            if not ok:
+                if release_limit is not None:
+                    with contextlib.suppress(Exception):
+                        release_limit()
+                    release_limit = None
+                denied = self._make_decision(
+                    intent.assessment_id,
+                    f"{err_code.value}: {err_reason}",
+                    now,
+                )
+                return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
 
             self._record_audit(
                 assessment_id=intent.assessment_id,

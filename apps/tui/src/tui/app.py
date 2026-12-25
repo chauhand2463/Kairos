@@ -80,6 +80,7 @@ from tui.screens import (
     ConfirmStartScreen,
     DetailScreen,
     KairosSplash,
+    ModelManagerScreen,
     PolicyCheckScreen,
     classify_target_origin,
     expected_hostname,
@@ -660,6 +661,7 @@ class KairosApp(App[None]):
         Binding("u", "resume", "Resume", show=True),
         Binding("c", "cancel", "Cancel", show=True),
         Binding("k", "policy_check", "Policy", show=True),
+        Binding("m", "open_models", "Models", show=True),
         Binding("q", "quit", "Quit", show=True),
     ]
 
@@ -1316,6 +1318,11 @@ class KairosApp(App[None]):
         if tabs.active != "events":
             tabs.active = "events"
         self.query_one("#events-filter", Input).focus()
+
+    def action_open_models(self) -> None:
+        """Open the universal AI provider and model manager modal."""
+
+        self.push_screen(ModelManagerScreen(self._client))
 
     def action_refresh(self) -> None:
         self._refresh_all()

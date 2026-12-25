@@ -791,6 +791,7 @@ Toast.-error {
     color: #eef2f6;
 }
 
+.filter-chip.-active,
 .filter-chip.-selected {
     background: #162436;
     color: #38bdf8;
@@ -1052,6 +1053,145 @@ KairosModernSplash.-tiny #modern-splash-rule {
 KairosModernSplash.-tiny #modern-splash-ready {
     border: none;
     padding: 0 1;
+}
+
+/* ------------------------------------------- universal AI model manager */
+ModelManagerScreen {
+    align: center middle;
+    background: #06090f 82%;
+}
+
+#model-manager-dialog {
+    background: #0c121d;
+    border: round #253046;
+    border-top: heavy #38bdf8;
+    width: 96%;
+    max-width: 132;
+    height: 92%;
+    padding: 0 2 1 2;
+}
+
+#mm-routing-banner {
+    height: auto;
+    padding: 0 1;
+    margin-bottom: 1;
+    background: #0a0e14;
+    border: solid #1f2a3d;
+}
+
+#mm-preset-bar,
+#mm-actions {
+    height: 1;
+    width: 1fr;
+    margin-bottom: 1;
+}
+
+.mm-chip,
+.mm-btn {
+    min-width: 0;
+    width: auto;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    margin-right: 0;
+    background: #161e2e;
+    color: #94a3b8;
+}
+
+.mm-chip:hover,
+.mm-btn:hover {
+    background: #1d283d;
+    color: #eef2f6;
+}
+
+.mm-chip.-selected {
+    background: #162436;
+    color: #38bdf8;
+    text-style: bold;
+}
+
+.mm-btn.-primary {
+    background: #0e4a6b;
+    color: #eef2f6;
+    text-style: bold;
+}
+
+#mm-task-row {
+    height: 3;
+    width: 1fr;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+#mm-task-row .mm-btn {
+    height: 3;
+    margin-right: 0;
+}
+
+#mm-scroll {
+    height: 1fr;
+    width: 1fr;
+}
+
+#mm-providers-table {
+    height: 5;
+    margin-bottom: 1;
+}
+
+#mm-models-preview {
+    height: auto;
+    margin-bottom: 1;
+}
+
+#mm-status {
+    height: auto;
+    min-height: 1;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+#mm-form-grid {
+    layout: horizontal;
+    height: auto;
+    width: 1fr;
+}
+
+ModelManagerScreen.-compact #model-manager-dialog {
+    width: 98%;
+    height: 98%;
+    padding: 0 1;
+}
+
+ModelManagerScreen.-compact #mm-providers-table {
+    height: 4;
+}
+
+ModelManagerScreen.-compact #mm-preset-bar {
+    layout: grid;
+    grid-size: 4 2;
+    grid-gutter: 0 1;
+    height: 2;
+}
+
+ModelManagerScreen.-compact #mm-preset-bar .mm-chip,
+ModelManagerScreen.-compact #mm-actions .mm-btn {
+    width: 1fr;
+}
+
+ModelManagerScreen.-compact #mm-actions {
+    layout: grid;
+    grid-size: 4 2;
+    grid-gutter: 0 1;
+    height: 2;
+}
+
+ModelManagerScreen.-compact #mm-form-grid {
+    layout: vertical;
+}
+
+#mm-task-kind {
+    width: 1fr;
+    margin-right: 1;
 }
 
 #modern-splash-ribbon {

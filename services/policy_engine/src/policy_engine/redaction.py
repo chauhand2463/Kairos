@@ -17,13 +17,14 @@ _SENSITIVE_HEADER_NAMES = frozenset(
         "set-cookie",
         "x-api-key",
         "x-auth-token",
+        "x-goog-api-key",
     }
 )
 
 _SENSITIVE_KEY_MARKERS = ("password", "passwd", "secret", "token", "api_key", "session", "cookie")
 
 _HEADER_LINE_RE = re.compile(
-    r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)\s*:\s*.*$"
+    r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-goog-api-key)\s*:\s*.*$"
 )
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 _JSON_SECRET_RE = re.compile(

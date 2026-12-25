@@ -169,6 +169,20 @@ class KairosClient(Protocol):
 
     def get_proxy_traffic(self, exchange_id: str) -> ProxyExchange: ...
 
+    def list_providers(self) -> dict[str, Any]: ...
+
+    def create_provider(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+    def update_provider(self, provider_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+    def delete_provider(self, provider_id: str) -> None: ...
+
+    def test_provider(self, provider_id: str) -> dict[str, Any]: ...
+
+    def discover_provider_models(self, provider_id: str) -> dict[str, Any]: ...
+
+    def update_provider_routing(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+
     def stream_events(
         self, assessment_id: str, *, since_seq: int = 0
     ) -> AsyncIterator[OutboxMessage]: ...
@@ -235,6 +249,21 @@ class HttpKairosClient:
         except httpx.HTTPError as exc:
             raise _transport_error(exc) from exc
         return self._payload(response)
+
+    def _put(self, path: str, payload: Any = None) -> Any:
+        try:
+            response = self._client.put(path, json=payload)
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from exc
+        return self._payload(response)
+
+    def _delete(self, path: str) -> None:
+        try:
+            response = self._client.delete(path)
+        except httpx.HTTPError as exc:
+            raise _transport_error(exc) from exc
+        if response.status_code >= 400:
+            self._payload(response)
 
     @staticmethod
     def _payload(response: httpx.Response) -> Any:
@@ -458,6 +487,27 @@ class HttpKairosClient:
         """Return the full request/response for one captured exchange via the API."""
         return self._validate(ProxyExchange, self._get(f"/proxy/traffic/{exchange_id}"))
 
+    def list_providers(self) -> dict[str, Any]:
+        return dict(self._get("/providers"))
+
+    def create_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._post("/providers", payload))
+
+    def update_provider(self, provider_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._put(f"/providers/{provider_id}", payload))
+
+    def delete_provider(self, provider_id: str) -> None:
+        self._delete(f"/providers/{provider_id}")
+
+    def test_provider(self, provider_id: str) -> dict[str, Any]:
+        return dict(self._post(f"/providers/{provider_id}/test"))
+
+    def discover_provider_models(self, provider_id: str) -> dict[str, Any]:
+        return dict(self._post(f"/providers/{provider_id}/discover"))
+
+    def update_provider_routing(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._put("/providers/routing/default", payload))
+
     async def stream_events(
         self, assessment_id: str, *, since_seq: int = 0
     ) -> AsyncIterator[OutboxMessage]:
@@ -490,6 +540,13 @@ class FakeKairosClient:
         self._reports: dict[str, list[tuple[ReportArtifact, ReportContent]]] = {}
         self._findings: dict[str, list[Finding]] = {}
         self._proxy_exchanges: list[ProxyExchange] = []
+        self._providers: dict[str, dict[str, Any]] = {}
+        self._routing: dict[str, Any] = {
+            "default_provider_id": None,
+            "default_model_id": None,
+            "task_models": {},
+            "explicit_fallbacks": [],
+        }
         self._next = 0
 
     @classmethod
@@ -1075,6 +1132,135 @@ class FakeKairosClient:
             if exchange.exchange_id == exchange_id:
                 return exchange
         raise KairosClientError(f"proxy exchange {exchange_id!r} does not exist in the fake client")
+
+    def list_providers(self) -> dict[str, Any]:
+        presets = [
+            {
+                "preset_id": "openai",
+                "display_name": "OpenAI",
+                "kind": "openai_compatible",
+                "default_base_url": "https://api.openai.com/v1",
+            },
+            {
+                "preset_id": "anthropic",
+                "display_name": "Anthropic",
+                "kind": "anthropic_native",
+                "default_base_url": "https://api.anthropic.com/v1",
+            },
+            {
+                "preset_id": "gemini",
+                "display_name": "Google Gemini",
+                "kind": "gemini_native",
+                "default_base_url": "https://generativelanguage.googleapis.com/v1beta",
+            },
+            {
+                "preset_id": "deepseek",
+                "display_name": "DeepSeek",
+                "kind": "openai_compatible",
+                "default_base_url": "https://api.deepseek.com/v1",
+            },
+            {
+                "preset_id": "nvidia",
+                "display_name": "NVIDIA NIM",
+                "kind": "openai_compatible",
+                "default_base_url": "https://integrate.api.nvidia.com/v1",
+            },
+            {
+                "preset_id": "groq",
+                "display_name": "Groq",
+                "kind": "openai_compatible",
+                "default_base_url": "https://api.groq.com/openai/v1",
+            },
+            {
+                "preset_id": "openrouter",
+                "display_name": "OpenRouter",
+                "kind": "openai_compatible",
+                "default_base_url": "https://openrouter.ai/api/v1",
+            },
+            {
+                "preset_id": "custom",
+                "display_name": "Custom OpenAI-Compatible",
+                "kind": "openai_compatible",
+                "default_base_url": "",
+            },
+        ]
+        return {
+            "presets": presets,
+            "providers": [dict(p) for p in self._providers.values()],
+            "routing": dict(self._routing),
+        }
+
+    def create_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
+        pid = str(payload.get("provider_id") or "").strip().lower()
+        if not pid:
+            raise KairosClientError("provider_id is required")
+        if pid in self._providers:
+            raise KairosClientError(f"provider {pid!r} already exists")
+        raw_key = str(payload.get("api_key") or "").strip()
+        masked = (
+            f"{raw_key[:3]}••••{raw_key[-4:]}"
+            if len(raw_key) > 6
+            else ("••••" if raw_key else None)
+        )
+        entry = {
+            "provider_id": pid,
+            "display_name": str(payload.get("display_name") or pid),
+            "kind": str(payload.get("kind") or "openai_compatible"),
+            "base_url": str(payload.get("base_url") or ""),
+            "default_model": str(payload.get("default_model") or ""),
+            "api_key_configured": bool(raw_key),
+            "api_key_masked": masked,
+            "enabled": bool(payload.get("enabled", True)),
+            "available_models": [],
+            "last_check_ok": None,
+            "last_check_error": None,
+            "last_checked_at": None,
+        }
+        self._providers[pid] = entry
+        return dict(entry)
+
+    def update_provider(self, provider_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        entry = self._providers.get(provider_id)
+        if entry is None:
+            raise KairosClientError(f"provider {provider_id!r} not found")
+        for key in ("display_name", "base_url", "default_model", "enabled"):
+            if key in payload and payload[key] is not None:
+                entry[key] = payload[key]
+        raw_key = str(payload.get("api_key") or "").strip()
+        if raw_key:
+            entry["api_key_configured"] = True
+            entry["api_key_masked"] = (
+                f"{raw_key[:3]}••••{raw_key[-4:]}" if len(raw_key) > 6 else "••••"
+            )
+        return dict(entry)
+
+    def delete_provider(self, provider_id: str) -> None:
+        if self._providers.pop(provider_id, None) is None:
+            raise KairosClientError(f"provider {provider_id!r} not found")
+        if self._routing.get("default_provider_id") == provider_id:
+            self._routing["default_provider_id"] = None
+            self._routing["default_model_id"] = None
+
+    def test_provider(self, provider_id: str) -> dict[str, Any]:
+        entry = self._providers.get(provider_id)
+        if entry is None:
+            raise KairosClientError(f"provider {provider_id!r} not found")
+        raise KairosClientError("live provider testing is unavailable in offline fake mode")
+
+    def discover_provider_models(self, provider_id: str) -> dict[str, Any]:
+        entry = self._providers.get(provider_id)
+        if entry is None:
+            raise KairosClientError(f"provider {provider_id!r} not found")
+        raise KairosClientError("live model discovery is unavailable in offline fake mode")
+
+    def update_provider_routing(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._routing = {
+            "default_provider_id": payload.get("default_provider_id"),
+            "default_model_id": payload.get("default_model_id"),
+            "task_models": dict(payload.get("task_models") or {}),
+            "explicit_fallbacks": list(payload.get("explicit_fallbacks") or []),
+        }
+        return dict(self._routing)
 
     async def stream_events(
         self, assessment_id: str, *, since_seq: int = 0
