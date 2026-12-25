@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
+from evidence.http_artifact import decode_http_artifact
 from policy_engine.validators import intent_violations
 
 from agents import HypothesisLoop, ParameterObservation, SurfaceContext
@@ -68,9 +69,11 @@ from orchestrator.discovery import (
     MAX_INVENTORY_OBJECTS,
     MAX_OBSERVED_TARGETS,
     MAX_PASSIVE_TARGETS,
+    InventoryObject,
     ObservedTarget,
     build_inventory,
     discover_passive_targets,
+    observed_objects_from_url,
     observed_targets,
 )
 from orchestrator.mapping import advance_mapping, mapping_gaps
@@ -449,6 +452,75 @@ class Phase1Runner:
         probes = plan_active_probes(assessment_id, rules, candidates, now=now, sessions=sessions)
         return [*probes, *plan_control_probes(assessment_id, rules, probes, now=now)]
 
+    def _verified_object_observations(
+        self,
+        stored_objects: Sequence[Any],
+        evidence_items: Sequence[Evidence],
+    ) -> list[InventoryObject]:
+        """Rebuild endpoint-specific object observations from verified evidence."""
+
+        if self._object_reader is None and self._objects is None:
+            return []
+        known_objects = {
+            (
+                item.get("object_type") if isinstance(item, dict) else item.object_type,
+                item.get("object_value") if isinstance(item, dict) else item.object_value,
+                item.get("owning_profile") if isinstance(item, dict) else item.owning_profile,
+            )
+            for item in stored_objects
+        }
+        if not known_objects:
+            return []
+
+        observations: dict[
+            tuple[str, str, str, str],
+            InventoryObject,
+        ] = {}
+        for evidence in sorted(
+            evidence_items,
+            key=lambda item: (item.observed_at, item.evidence_id),
+        ):
+            if evidence.target.method.upper() != "GET":
+                continue
+            candidates = [
+                item
+                for item in observed_objects_from_url(evidence.target.url, evidence)
+                if (
+                    item.object_type,
+                    item.object_value,
+                    item.owning_profile,
+                )
+                in known_objects
+                and (item.object_type, item.object_value, item.owning_profile, evidence.target.url)
+                not in observations
+            ]
+            if not candidates or evidence.artifacts.response_ref is None:
+                continue
+            try:
+                request_bytes = self._read_object(evidence.artifacts.request_ref)
+                response_bytes = self._read_object(evidence.artifacts.response_ref)
+            except (KeyError, OSError, ValueError):
+                continue
+            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+                continue
+            status, _headers, _body = decode_http_artifact(response_bytes)
+            if status is None or not 200 <= status < 300:
+                continue
+            for item in candidates:
+                observations[
+                    (
+                        item.object_type,
+                        item.object_value,
+                        item.owning_profile,
+                        evidence.target.url,
+                    )
+                ] = item
+                if len(observations) >= MAX_INVENTORY_OBJECTS:
+                    break
+            if len(observations) >= MAX_INVENTORY_OBJECTS:
+                break
+        return [observations[key] for key in sorted(observations)]
+
     def _object_access_intents(
         self,
         unit: Any,
@@ -479,38 +551,22 @@ class Phase1Runner:
         if not profiles:
             return []
 
-        evidence_by_id = {
-            evidence.evidence_id: evidence for evidence in unit.evidence.list(assessment_id)
-        }
-
-        def object_field(item: Any, name: str) -> Any:
-            return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
-
-        objects = sorted(
+        evidence_items = unit.evidence.list(assessment_id)
+        evidence_by_id = {evidence.evidence_id: evidence for evidence in evidence_items}
+        objects = self._verified_object_observations(
             unit.objects.list(assessment_id),
-            key=lambda item: (
-                object_field(item, "owning_profile"),
-                object_field(item, "object_type"),
-                object_field(item, "object_value"),
-                object_field(item, "evidence_ref") or "",
-            ),
+            evidence_items,
         )
         intents: list[ActionIntent] = []
         baselines: set[tuple[str, str, str, str]] = set()
         pair_count = 0
 
         for obj in objects:
-            owner = object_field(obj, "owning_profile")
-            evidence_ref = object_field(obj, "evidence_ref")
-            owner_evidence = evidence_by_id.get(evidence_ref) if evidence_ref else None
-            if (
-                owner == "anonymous"
-                or owner not in permitted
-                or owner_evidence is None
-                or owner_evidence.context.auth_profile != owner
-                or owner_evidence.target.method.upper() != "GET"
-                or owner_evidence.artifacts.response_ref is None
-            ):
+            owner = obj.owning_profile
+            owner_evidence = evidence_by_id.get(obj.evidence_ref)
+            if owner == "anonymous" or owner not in permitted:
+                continue
+            if owner_evidence is None or owner_evidence.context.auth_profile != owner:
                 continue
             matching_profiles = [
                 profile for profile_id, profile in sorted(profiles.items()) if profile_id != owner
@@ -536,10 +592,10 @@ class Phase1Runner:
                 continue
 
             object_key = (
-                object_field(obj, "object_type"),
-                object_field(obj, "object_value"),
+                obj.object_type,
+                obj.object_value,
                 owner,
-                owner_evidence.evidence_id,
+                owner_evidence.target.url,
             )
             if object_key not in baselines:
                 baseline_scope = [
@@ -1675,8 +1731,8 @@ class Phase1Runner:
 
         if self._object_reader is None and self._objects is None:
             return
-        objects = unit.objects.list(assessment_id)
-        if not objects:
+        stored_objects = unit.objects.list(assessment_id)
+        if not stored_objects:
             return
         permitted = set(rules.permitted_profiles)
         established_profiles = {
@@ -1693,6 +1749,9 @@ class Phase1Runner:
             if evidence.context.auth_profile in established_profiles
         ]
         if not evidence_items:
+            return
+        objects = self._verified_object_observations(stored_objects, evidence_items)
+        if not objects:
             return
 
         def _read_response(evidence: Evidence) -> bytes | None:

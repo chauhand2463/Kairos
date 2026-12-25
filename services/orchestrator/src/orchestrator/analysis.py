@@ -459,13 +459,14 @@ def detect_object_access_issues(
                 continue
             seen_objects.add(object_key)
             first, second = repeated[:2]
+            # Report replay treats the first proof reference as the deciding response.
             references = tuple(
                 dict.fromkeys(
                     (
+                        second.evidence_id,
                         owner_evidence.evidence_id,
                         anonymous_evidence.evidence_id,
                         first.evidence_id,
-                        second.evidence_id,
                     )
                 )
             )

@@ -684,41 +684,66 @@ def test_object_access_plans_anonymous_baseline_and_two_other_user_reads() -> No
         _established(viewer.profile_id)["authentication"]
     )
     seed_intent = build_intents(ASSESSMENT_ID, rules)[0]
-    owner_evidence = _evidence_for_artifacts(
-        seed_intent,
-        b'{"method":"GET"}',
-        _response_artifact(b'{"order":"ord_0001"}'),
-        suffix="object-owner",
-    ).model_copy(
-        update={
-            "context": EvidenceContext(auth_profile=owner.profile_id),
-            "target": EvidenceTarget(
-                url=f"{seed_intent.target.origin}/api/orders/ord_0001",
-                method="GET",
-            ),
-        }
+    artifacts: dict[str, bytes] = {}
+
+    def add_owner_observation(path: str, suffix: str) -> Evidence:
+        request = b'{"method":"GET"}'
+        response = _response_artifact(b'{"order":"ord_0001"}')
+        evidence = _evidence_for_artifacts(seed_intent, request, response, suffix=suffix)
+        evidence = evidence.model_copy(
+            update={
+                "context": EvidenceContext(auth_profile=owner.profile_id),
+                "target": EvidenceTarget(
+                    url=f"{seed_intent.target.origin}{path}",
+                    method="GET",
+                ),
+            }
+        )
+        store.evidence[evidence.evidence_id] = evidence
+        artifacts[f"raw/{suffix}/request.json"] = request
+        artifacts[f"raw/{suffix}/response.json"] = response
+        return evidence
+
+    owner_evidence = add_owner_observation("/api/orders/ord_0001", "object-owner")
+    latest_owner_evidence = add_owner_observation(
+        "/api/archive/orders/ord_0001",
+        "object-owner-archive",
     )
-    store.evidence[owner_evidence.evidence_id] = owner_evidence
-    runner = _runner(store, FakeWorkerClient())
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
 
     with runner._uow_factory() as unit:
         unit.objects.upsert(
             assessment_id=ASSESSMENT_ID,
-            object_type="order",
+            object_type="orders",
             object_value="ord_0001",
             owning_profile=owner.profile_id,
             evidence_ref=owner_evidence.evidence_id,
+        )
+        unit.objects.upsert(
+            assessment_id=ASSESSMENT_ID,
+            object_type="orders",
+            object_value="ord_0001",
+            owning_profile=owner.profile_id,
+            evidence_ref=latest_owner_evidence.evidence_id,
         )
         intents = runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
         restricted_rules = rules.model_copy(update={"permitted_profiles": ["user_a", "user_b"]})
         restricted = runner._build_intents(unit, ASSESSMENT_ID, restricted_rules, UNIT_TEST_NOW)
 
     checks = [item for item in intents if item.purpose.startswith("Object access comparison")]
-    assert [item.auth_profile for item in checks].count("anonymous") == 1
+    assert [item.auth_profile for item in checks].count("anonymous") == 2
     viewer_checks = [item for item in checks if item.auth_profile == "user_b"]
-    assert len(viewer_checks) == 2
-    assert len({item.action_id for item in viewer_checks}) == 2
-    assert all(item.target.path == "/api/orders/ord_0001" for item in checks)
+    assert len(viewer_checks) == 4
+    assert len({item.action_id for item in viewer_checks}) == 4
+    assert {item.target.path for item in checks} == {
+        "/api/orders/ord_0001",
+        "/api/archive/orders/ord_0001",
+    }
     assert all(item.max_attempts == 1 for item in checks)
     assert all(
         item.header_secret_refs == {"cookie": str(viewer.session_secret_ref)}
@@ -1018,13 +1043,13 @@ def test_object_access_skill_records_a_probable_cross_identity_finding() -> None
     intent = build_intents(ASSESSMENT_ID, rules)[0]
     request = b'{"method":"GET"}'
 
-    def capture(profile: str, suffix: str, response: bytes) -> Evidence:
+    def capture(profile: str, suffix: str, response: bytes, path: str) -> Evidence:
         evidence = _evidence_for_artifacts(intent, request, response, suffix=suffix)
         evidence = evidence.model_copy(
             update={
                 "context": EvidenceContext(auth_profile=profile),
                 "target": evidence.target.model_copy(
-                    update={"url": f"{intent.target.origin}/api/orders/ord_0001"}
+                    update={"url": f"{intent.target.origin}{path}"}
                 ),
             }
         )
@@ -1034,26 +1059,37 @@ def test_object_access_skill_records_a_probable_cross_identity_finding() -> None
         return evidence
 
     artifacts: dict[str, bytes] = {}
-    owner_evidence = capture(
-        "user_a",
-        "owner",
-        _response_artifact(b'{"order":"ord_0001","status":"shipped"}'),
-    )
-    capture(
-        "anonymous",
-        "anonymous",
-        _response_artifact(b'{"error":"unauthorized"}', status=403),
-    )
-    capture(
-        "user_b",
-        "viewer",
-        _response_artifact(b'{"order":"ord_0001","status":"shipped"}'),
-    )
-    capture(
-        "user_b",
-        "viewer-repeat",
-        _response_artifact(b'{"order":"ord_0001","status":"delivered"}'),
-    )
+    endpoint_evidence: dict[str, list[Evidence]] = {}
+    for path, suffix in (
+        ("/api/orders/ord_0001", "orders"),
+        ("/api/archive/orders/ord_0001", "archive"),
+    ):
+        endpoint_evidence[path] = [
+            capture(
+                "user_a",
+                f"owner-{suffix}",
+                _response_artifact(b'{"order":"ord_0001","status":"shipped"}'),
+                path,
+            ),
+            capture(
+                "anonymous",
+                f"anonymous-{suffix}",
+                _response_artifact(b'{"error":"unauthorized"}', status=403),
+                path,
+            ),
+            capture(
+                "user_b",
+                f"viewer-{suffix}",
+                _response_artifact(b'{"order":"ord_0001","status":"shipped"}'),
+                path,
+            ),
+            capture(
+                "user_b",
+                f"viewer-repeat-{suffix}",
+                _response_artifact(b'{"order":"ord_0001","status":"delivered"}'),
+                path,
+            ),
+        ]
     owner_profile = sample_auth_profile()
     viewer_profile = owner_profile.model_copy(
         update={
@@ -1078,19 +1114,29 @@ def test_object_access_skill_records_a_probable_cross_identity_finding() -> None
     with FakeUnitOfWorkFactory(store)() as unit:
         unit.objects.upsert(
             assessment_id=ASSESSMENT_ID,
-            object_type="order",
+            object_type="orders",
             object_value="ord_0001",
             owning_profile="user_a",
-            evidence_ref=owner_evidence.evidence_id,
+            evidence_ref=endpoint_evidence["/api/orders/ord_0001"][0].evidence_id,
+        )
+        unit.objects.upsert(
+            assessment_id=ASSESSMENT_ID,
+            object_type="orders",
+            object_value="ord_0001",
+            owning_profile="user_a",
+            evidence_ref=endpoint_evidence["/api/archive/orders/ord_0001"][0].evidence_id,
         )
         runner._record_object_access(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
 
     findings = list(store.findings_by_id.values())
-    assert len(findings) == 1
-    assert findings[0].classification.cwe == "CWE-639"
-    assert findings[0].confidence.status is ConfidenceStatus.PROBABLE
-    assert len(findings[0].proof.evidence_refs) == 4
-    assert findings[0].proof.verified is False
+    assert len(findings) == 2
+    for finding in findings:
+        assert finding.classification.cwe == "CWE-639"
+        assert finding.confidence.status is ConfidenceStatus.PROBABLE
+        assert len(finding.proof.evidence_refs) == 4
+        assert finding.proof.verified is False
+        endpoint = finding.affected.url.removeprefix(intent.target.origin)
+        assert finding.proof.evidence_refs[0] == endpoint_evidence[endpoint][3].evidence_id
     assert "FINDING_RECORDED" in store.event_types
 
 
