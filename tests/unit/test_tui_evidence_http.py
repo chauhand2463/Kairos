@@ -184,21 +184,21 @@ async def test_evidence_screen_switches_pretty_raw_hex_without_mutating_view() -
         await pilot.pause(0.05)
 
         assert "HTTP/1.1 200 OK" in str(app.query_one("#evidence-res-pane", Static).content)
-        assert app.query_one("#ev-mode-pretty", Button).has_class("-active")
+        assert app.query_one("#ev-mode-pretty", Button).has_class("-selected")
 
         await pilot.click("#ev-mode-raw")
         await pilot.pause(0.05)
         assert "SANITIZED RESPONSE (RAW)" in str(
             app.query_one("#evidence-res-pane", Static).content
         )
-        assert app.query_one("#ev-mode-raw", Button).has_class("-active")
+        assert app.query_one("#ev-mode-raw", Button).has_class("-selected")
 
         await pilot.click("#ev-mode-hex")
         await pilot.pause(0.05)
         res_hex = str(app.query_one("#evidence-res-pane", Static).content)
         assert "SANITIZED RESPONSE (HEX)" in res_hex
         assert "00000000" in res_hex
-        assert app.query_one("#ev-mode-hex", Button).has_class("-active")
+        assert app.query_one("#ev-mode-hex", Button).has_class("-selected")
 
         # Original view strings remain untouched
         assert view.redacted_request_preview == req_json
