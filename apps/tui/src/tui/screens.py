@@ -722,20 +722,45 @@ class ProxyTrafficScreen(ModalScreen[None]):
             self._open_exchange_detail(exchange)
 
 
-_MODEL_PRESETS: tuple[tuple[str, str, str, str], ...] = (
-    ("openai", "OpenAI", "openai_compatible", "https://api.openai.com/v1"),
-    ("anthropic", "Anthropic", "anthropic_native", "https://api.anthropic.com/v1"),
+_MODEL_PRESETS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("openai", "OpenAI", "openai_compatible", "https://api.openai.com/v1", "gpt-4o-mini"),
+    (
+        "anthropic",
+        "Anthropic",
+        "anthropic_native",
+        "https://api.anthropic.com/v1",
+        "claude-sonnet-4-5",
+    ),
     (
         "gemini",
-        "Google Gemini",
+        "Gemini",
         "gemini_native",
         "https://generativelanguage.googleapis.com/v1beta",
+        "gemini-2.5-flash",
     ),
-    ("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com/v1"),
-    ("nvidia", "NVIDIA NIM", "openai_compatible", "https://integrate.api.nvidia.com/v1"),
-    ("groq", "Groq", "openai_compatible", "https://api.groq.com/openai/v1"),
-    ("openrouter", "OpenRouter", "openai_compatible", "https://openrouter.ai/api/v1"),
-    ("custom", "Custom", "openai_compatible", ""),
+    ("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com/v1", "deepseek-chat"),
+    (
+        "nvidia",
+        "NVIDIA",
+        "openai_compatible",
+        "https://integrate.api.nvidia.com/v1",
+        "meta/llama-3.3-70b-instruct",
+    ),
+    (
+        "groq",
+        "Groq",
+        "openai_compatible",
+        "https://api.groq.com/openai/v1",
+        "llama-3.3-70b-versatile",
+    ),
+    (
+        "openrouter",
+        "OpenRouter",
+        "openai_compatible",
+        "https://openrouter.ai/api/v1",
+        "openai/gpt-4o-mini",
+    ),
+    ("custom", "Custom", "openai_compatible", "", "model-id"),
 )
 
 
@@ -759,17 +784,18 @@ class ModelManagerScreen(ModalScreen[None]):
         with Vertical(id="model-manager-dialog"):
             yield Static(
                 f"[bold {ACCENT_CYAN}]AI PROVIDERS & MODEL ROUTING[/]  "
-                f"[{TEXT_MUTED}]·  keys encrypted via Vault (never shown)[/]",
+                f"[{TEXT_MUTED}]·  keys encrypted via Vault[/]",
                 id="mm-title",
                 classes="modal-title",
             )
             yield Static("", id="mm-routing-banner", classes="banner")
             with Horizontal(id="mm-preset-bar"):
-                for pid, label, _kind, _url in _MODEL_PRESETS:
-                    cls = "filter-chip -selected" if pid == "openai" else "filter-chip"
+                for pid, label, _kind, _url, _placeholder in _MODEL_PRESETS:
+                    cls = "mm-chip -selected" if pid == "openai" else "mm-chip"
                     yield Button(label, id=f"mm-preset-{pid}", classes=cls)
             with VerticalScroll(id="mm-scroll"):
                 yield DataTable(id="mm-providers-table", cursor_type="row")
+                yield Static("", id="mm-models-preview", classes="footnote")
                 with Horizontal(id="mm-form-grid"):
                     with Vertical(classes="form-col"):
                         yield Label("Provider ID", classes="field-label")
@@ -788,18 +814,17 @@ class ModelManagerScreen(ModalScreen[None]):
                         yield Checkbox("Enabled", id="mm-enabled", value=True)
                 with Horizontal(id="mm-task-row"):
                     yield Input(id="mm-task-kind", placeholder="Task override kind (e.g. triage)")
-                    yield Button("Set Task Model", id="mm-set-task")
-                yield Static("", id="mm-models-preview", classes="footnote")
-                yield Static("", id="mm-status", classes="footnote")
+                    yield Button("Set Task Model", id="mm-set-task", classes="mm-btn")
+            yield Static("", id="mm-status", classes="footnote")
             with Horizontal(id="mm-actions"):
-                yield Button("Save Provider", id="mm-save", variant="primary")
-                yield Button("Test Connection", id="mm-test")
-                yield Button("Discover Models", id="mm-discover")
-                yield Button("Set Default", id="mm-set-default")
-                yield Button("Refresh", id="mm-refresh")
-                yield Button("Delete", id="mm-delete")
-                yield Button("Clear", id="mm-clear")
-                yield Button("Close", id="mm-close")
+                yield Button("Save", id="mm-save", variant="primary", classes="mm-btn")
+                yield Button("Test", id="mm-test", classes="mm-btn")
+                yield Button("Discover", id="mm-discover", classes="mm-btn")
+                yield Button("Default", id="mm-set-default", classes="mm-btn")
+                yield Button("Refresh", id="mm-refresh", classes="mm-btn")
+                yield Button("Delete", id="mm-delete", classes="mm-btn")
+                yield Button("Clear", id="mm-clear", classes="mm-btn")
+                yield Button("Close", id="mm-close", classes="mm-btn")
 
     def on_mount(self) -> None:
         sync_screen_classes(self, self.app.size.width, self.app.size.height)
@@ -829,12 +854,47 @@ class ModelManagerScreen(ModalScreen[None]):
     def _apply_preset(self, preset_id: str) -> None:
         self._disarm_delete()
         self._selected_preset = preset_id
-        for pid, label, _kind, url in _MODEL_PRESETS:
+        for pid, label, _kind, url, model_placeholder in _MODEL_PRESETS:
             self.query_one(f"#mm-preset-{pid}", Button).set_class(pid == preset_id, "-selected")
             if pid == preset_id:
+                existing = next((p for p in self._providers if p.get("provider_id") == pid), None)
                 self.query_one("#mm-id", Input).value = "" if pid == "custom" else pid
-                self.query_one("#mm-name", Input).value = "" if pid == "custom" else label
-                self.query_one("#mm-url", Input).value = url
+                self.query_one("#mm-name", Input).value = (
+                    str(existing.get("display_name") or label)
+                    if existing
+                    else ("" if pid == "custom" else label)
+                )
+                self.query_one("#mm-url", Input).value = (
+                    str(existing.get("base_url") or url) if existing else url
+                )
+                model_input = self.query_one("#mm-model", Input)
+                model_input.placeholder = model_placeholder
+                model_input.value = str(existing.get("default_model") or "") if existing else ""
+                self.query_one("#mm-key", Input).value = ""
+                self.query_one("#mm-enabled", Checkbox).value = (
+                    bool(existing.get("enabled", True)) if existing else True
+                )
+                self._selected_id = pid if existing else None
+                self._render_models_preview(existing)
+
+    def _render_models_preview(self, entry: dict[str, Any] | None) -> None:
+        preview = self.query_one("#mm-models-preview", Static)
+        if not entry:
+            preview.update("")
+            return
+        parts: list[str] = []
+        full_model = str(entry.get("default_model") or "").strip()
+        if full_model:
+            parts.append(
+                f"[{TEXT_MUTED}]Selected:[/] [{ACCENT_TEAL}]"
+                f"{markup(entry.get('provider_id', ''))} / {markup(full_model)}[/]"
+            )
+        models = entry.get("available_models") or []
+        if models:
+            shown = ", ".join(models[:12])
+            extra = f" (+{len(models) - 12} more)" if len(models) > 12 else ""
+            parts.append(f"[{TEXT_MUTED}]Discovered:[/] {markup(shown)}{extra}")
+        preview.update("   ".join(parts))
 
     @on(Button.Pressed)
     def _on_preset_or_action(self, event: Button.Pressed) -> None:
@@ -914,15 +974,7 @@ class ModelManagerScreen(ModalScreen[None]):
         self.query_one("#mm-model", Input).value = str(entry.get("default_model") or "")
         self.query_one("#mm-key", Input).value = ""
         self.query_one("#mm-enabled", Checkbox).value = bool(entry.get("enabled", True))
-        models = entry.get("available_models") or []
-        if models:
-            shown = ", ".join(models[:12])
-            extra = f" (+{len(models) - 12} more)" if len(models) > 12 else ""
-            self.query_one("#mm-models-preview", Static).update(
-                f"[{TEXT_MUTED}]Discovered models:[/] {markup(shown)}{extra}"
-            )
-        else:
-            self.query_one("#mm-models-preview", Static).update("")
+        self._render_models_preview(entry)
 
     @on(Button.Pressed, "#mm-save")
     def _on_save(self) -> None:
@@ -974,13 +1026,21 @@ class ModelManagerScreen(ModalScreen[None]):
         if not pid:
             self._set_status("Select or enter a provider ID first.", color=COLOR_DANGER)
             return
+        if self.query_one("#mm-key", Input).value.strip():
+            self._set_status(
+                "Click Save first to encrypt the new API key in Vault, then click Test.",
+                color=COLOR_WARNING,
+            )
+            return
         self._disarm_delete()
         self._set_status(f"Testing connection to '{pid}'…")
         try:
             res = self._client.test_provider(pid)
             color = COLOR_SUCCESS if res.get("ok") else COLOR_DANGER
+            tested_model = res.get("model_id") or self.query_one("#mm-model", Input).value.strip()
+            target = f"{pid} / {tested_model}" if tested_model else pid
             self._set_status(
-                f"[{res.get('category', 'result')}] {res.get('message', '')} "
+                f"[{res.get('category', 'result')}] {target} — {res.get('message', '')} "
                 f"({res.get('latency_ms', 0)} ms)",
                 color=color,
             )

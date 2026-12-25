@@ -300,6 +300,8 @@ async def test_provider(provider_id: str, request: Request) -> dict[str, Any]:
         "category": result.category,
         "message": result.message,
         "latency_ms": result.latency_ms,
+        "provider_id": result.provider_id or provider_id,
+        "model_id": result.model_id or profile.default_model,
         "models": list(result.models),
     }
 
