@@ -905,7 +905,7 @@ class KairosApp(App[None]):
                             ("hex", "Hex"),
                         ):
                             mode_cls = (
-                                "filter-chip -active" if mode_id == "pretty" else "filter-chip"
+                                "filter-chip -selected" if mode_id == "pretty" else "filter-chip"
                             )
                             yield Button(mode_label, id=f"ev-mode-{mode_id}", classes=mode_cls)
                     with Horizontal(id="evidence-http-grid"):
@@ -1492,7 +1492,7 @@ class KairosApp(App[None]):
             return
         self._evidence_view_mode = selected
         for bid, mode in mode_map.items():
-            self.query_one(f"#{bid}", Button).set_class(mode == selected, "-active")
+            self.query_one(f"#{bid}", Button).set_class(mode == selected, "-selected")
         if self._current_evidence_view is not None:
             self._render_evidence_http_panes(self._current_evidence_view)
 
