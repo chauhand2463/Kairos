@@ -40,9 +40,9 @@ from contracts.api_models import (
     ProbeActionRequest,
     ProbeResponse,
     ReadinessReport,
-    RevokeAssessmentRequest,
     ReportArtifactListResponse,
     ReportContent,
+    RevokeAssessmentRequest,
     SystemHealth,
     WorkerTokenRequest,
     WorkerTokenResponse,
@@ -912,7 +912,10 @@ class FakeKairosClient:
         expires = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
         token = f"fake-worker-token-{assessment_id}-{uuid.uuid4().hex[:12]}"
         return WorkerTokenResponse(
-            token=token, grant_id=f"wtok_fake_{uuid.uuid4().hex[:12]}", scope=scope, expires_at=expires.isoformat()
+            token=token,
+            grant_id=f"wtok_fake_{uuid.uuid4().hex[:12]}",
+            scope=scope,
+            expires_at=expires.isoformat(),
         )
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:

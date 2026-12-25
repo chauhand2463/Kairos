@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from agent_scheduler import DEFAULT_TASK_KIND, ROLE_TASK_KINDS, task_kind_for_role
-from knowledge_ingestion import IngestionReport, main
 
+from agent_scheduler import DEFAULT_TASK_KIND, ROLE_TASK_KINDS, task_kind_for_role
 from contracts.enums import AgentRole
+from knowledge_ingestion import IngestionReport, main
 
 
 def test_every_agent_role_has_a_routing_key_and_the_tester_is_the_pentester() -> None:

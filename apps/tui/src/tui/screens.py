@@ -1169,9 +1169,7 @@ class ModelManagerScreen(ModalScreen[None]):
 
     def _apply_discover_result(self, pid: str, res: dict[str, Any]) -> None:
         models = res.get("models") or []
-        self._set_status(
-            f"Discovered {len(models)} model(s) from '{pid}'.", color=COLOR_SUCCESS
-        )
+        self._set_status(f"Discovered {len(models)} model(s) from '{pid}'.", color=COLOR_SUCCESS)
         self._reload()
 
     async def _run_discover_async(self, pid: str) -> None:

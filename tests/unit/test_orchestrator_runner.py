@@ -49,6 +49,7 @@ from tests.fixtures.samples import sample_auth_profile, sample_engagement_rules,
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
     FakeUnitOfWorkFactory,
+    InMemoryObjectStore,
     InMemoryWorkflowStore,
 )
 
@@ -982,7 +983,8 @@ def test_object_access_skill_records_a_probable_cross_identity_finding() -> None
     assert "FINDING_RECORDED" in store.event_types
 
 
-def test_validator_records_verdict_and_upgrades_a_verified_hypothesis() -> None:
+@pytest.mark.parametrize("source", ["object_reader", "object_store"])
+def test_validator_records_verdict_and_upgrades_a_verified_hypothesis(source: str) -> None:
     rules = _single_target_rules()
     store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
     intent = build_intents(ASSESSMENT_ID, rules)[0]
@@ -1024,11 +1026,19 @@ def test_validator_records_verdict_and_upgrades_a_verified_hypothesis() -> None:
             evidence_ref=evidence.evidence_id,
             first_seen_at=UNIT_TEST_NOW,
         )
+    # The deployed runner gets an object store and no reader; both must validate.
+    objects = InMemoryObjectStore()
+    objects.objects.update(artifacts)
+    reads: dict[str, Any] = (
+        {"object_reader": lambda key: artifacts[key]}
+        if source == "object_reader"
+        else {"object_store": objects}
+    )
     runner = Phase1Runner(
         FakeUnitOfWorkFactory(store),
         FakeWorkerClient(),
         clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
-        object_reader=lambda key: artifacts[key],
+        **reads,
     )
 
     assert runner.propose_hypotheses(ASSESSMENT_ID) == 1

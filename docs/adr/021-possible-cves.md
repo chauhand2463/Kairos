@@ -24,6 +24,9 @@ changing the version, and a server can announce whatever it likes.
    of a product from a fixed table, and redirects are not followed. `import-linter`
    keeps the API's routes and services, the orchestrator, agents and workers from
    importing the collector.
+   Added 2026-12-25: `kairos-knowledge-refresh` (`knowledge_ingestion`) is a second
+   operator command for the same download, through the same client. Only that one
+   import is allowed; no other service may reach the collector, directly or through it.
 4. **Product names are a checked table.** `products.py` maps the fingerprint names to
    NVD names. The mapping that comes with the fingerprints is partly out of date
    (`zeit:next.js`), and a wrong name finds nothing, which would look clean. Each name
