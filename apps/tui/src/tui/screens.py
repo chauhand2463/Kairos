@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Sequence
 from typing import Any, ClassVar
@@ -83,6 +84,104 @@ def normalize_origin(value: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     return f"{scheme}://{host}:{port}"
+
+
+def classify_target_origin(
+    origin: str,
+    *,
+    allow_private_ranges: bool = False,
+    allowed_private_cidrs: Sequence[str] = (),
+) -> tuple[str, str]:
+    """Classify a normalized target origin for operator feedback in the TUI.
+
+    Returns ``(kind, message)`` where ``kind`` is one of ``EMPTY``, ``INVALID``,
+    ``BLOCKED``, ``PRIVATE_ALLOWED``, ``PRIVATE_NEEDS_OPT_IN``, ``DOCKER_SERVICE``,
+    or ``PUBLIC``. This mirrors the contract/policy rules without importing
+    backend internals; the API and egress proxy remain the authoritative gates.
+    """
+
+    value = origin.strip()
+    if not value:
+        return "EMPTY", "enter a target origin (e.g. http://crapi-web:80 or https://example.com)"
+    if any(ch in value for ch in ("\r", "\n", "\t", " ")):
+        return "INVALID", "target origin must not contain whitespace"
+    try:
+        parts = urlsplit(value)
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "INVALID", "target origin is not a valid URL or port"
+    if scheme not in {"http", "https"} or not host:
+        return "INVALID", "use http:// or https:// with a valid hostname or IP"
+    if parts.username is not None or parts.password is not None:
+        return "INVALID", "target origin must not contain embedded credentials"
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return "INVALID", "put paths in 'Allowed path'; omit query/fragment from origin"
+    if port is None or not 1 <= port <= 65535:
+        return "INVALID", "target port must be between 1 and 65535"
+
+    if host == "localhost" or host.endswith(".localhost"):
+        return (
+            "BLOCKED",
+            "loopback hostnames are denied by policy; inside Docker use a service name "
+            "(e.g. http://crapi-web:80, http://juice-shop:3000, http://aegis-shop:8000)",
+        )
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        candidates = [ip]
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        if any(
+            c.is_loopback or c.is_link_local or c.is_multicast or c.is_unspecified or c.is_reserved
+            for c in candidates
+        ):
+            return (
+                "BLOCKED",
+                "loopback, link-local, metadata, multicast, or reserved IPs are always blocked "
+                "by policy (127.0.0.1 inside Docker is the API container, not the host)",
+            )
+        if ip.is_global:
+            return "PUBLIC", "public external IP origin (explicit authorization required)"
+        if allow_private_ranges and allowed_private_cidrs:
+            for cidr in allowed_private_cidrs:
+                try:
+                    net = ipaddress.ip_network(cidr, strict=False)
+                except ValueError:
+                    continue
+                cand = (
+                    ip.ipv4_mapped
+                    if isinstance(ip, ipaddress.IPv6Address)
+                    and ip.ipv4_mapped is not None
+                    and net.version == 4
+                    else ip
+                )
+                if cand.version == net.version and cand in net:
+                    return "PRIVATE_ALLOWED", f"private lab IP allowed by {cidr}"
+        return (
+            "PRIVATE_NEEDS_OPT_IN",
+            "private IP requires 'Allow private lab ranges' with a matching CIDR",
+        )
+
+    if "*" in host:
+        return "PUBLIC", "wildcard origin (requires explicit allow_wildcard_origins=true)"
+    if "." not in host:
+        if allow_private_ranges and allowed_private_cidrs:
+            return (
+                "DOCKER_SERVICE",
+                f"Docker/internal hostname; private range enabled ({', '.join(allowed_private_cidrs)})",
+            )
+        return (
+            "PRIVATE_NEEDS_OPT_IN",
+            "single-label Docker hostname typically resolves to a private range — enable "
+            "'Allow private lab ranges' (e.g. 172.16.0.0/12)",
+        )
+    return "PUBLIC", "public external hostname (explicit authorization required)"
 
 
 def sync_screen_classes(screen: ModalScreen[Any], width: int, height: int) -> None:

@@ -1024,3 +1024,63 @@ async def test_a_missing_tool_runner_is_shown_before_the_start(
         shown = [str(item.content) for item in app.screen.query("#confirm-warning").results(Static)]
         assert len(shown) == (0 if expected is None else 1)
         assert expected is None or expected in shown[0]
+
+
+@pytest.mark.asyncio
+async def test_create_form_profile_selection_classification_and_loopback_rejection() -> None:
+    from contracts.enums import ScanProfile
+
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("9")
+        await pilot.pause(0.2)
+
+        # 1. Blocked loopback target is warned in preview and rejected on submit
+        app.query_one("#create-name", Input).value = "Loopback test"
+        app.query_one("#create-origin", Input).value = "http://127.0.0.1:8080"
+        app.query_one("#create-approver", Input).value = "owner"
+        await pilot.pause(0.1)
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "BLOCKED" in preview
+        before_count = len(client.list_assessments().items)
+        app._create_from_form()
+        await pilot.pause(0.2)
+        assert len(client.list_assessments().items) == before_count
+
+        # 2. Docker service with private range opt-in + ACTIVE profile succeeds safely
+        app.query_one("#create-name", Input).value = "crAPI real target"
+        app.query_one("#create-origin", Input).value = "http://crapi-web"
+        app.query_one("#create-private", Checkbox).value = True
+        await pilot.click("#create-prof-active")
+        await pilot.pause(0.1)
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "DOCKER_SERVICE" in preview
+        assert "ACTIVE" in preview
+        app._create_from_form()
+        await pilot.pause(0.2)
+        created = [
+            item
+            for item in client.list_assessments().items
+            if item.assessment.name == "crAPI real target"
+        ]
+        assert len(created) == 1
+        detail = client.get_assessment(created[0].assessment.assessment_id)
+        assert detail.rules is not None
+        assert detail.rules.target.origins == ["http://crapi-web:80"]
+        assert detail.rules.scan_profile is ScanProfile.ACTIVE
+        assert "injection" in detail.rules.constraints.allowed_categories
+        assert "access_control" in detail.rules.constraints.allowed_categories
+        assert "denial_of_service" in detail.rules.constraints.prohibited_categories
+        assert "persistence" in detail.rules.constraints.prohibited_categories
+        assert detail.rules.constraints.destructive_testing is False
+        assert detail.rules.constraints.state_modification is False
+
+        # 3. Reset restores PASSIVE profile
+        await pilot.press("9")
+        await pilot.pause(0.1)
+        app._reset_create_form()
+        await pilot.pause(0.1)
+        assert app._create_scan_profile is ScanProfile.PASSIVE
+        assert app.query_one("#create-prof-passive", Button).has_class("-active")
+        assert not app.query_one("#create-prof-active", Button).has_class("-active")

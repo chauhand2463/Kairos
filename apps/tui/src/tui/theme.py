@@ -6,6 +6,7 @@ import base64
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from rich.markup import escape
 from rich.text import Text
@@ -658,3 +659,495 @@ def workspace_header_markup(title: str, subtitle: str, meta: str = "") -> str:
     if meta:
         head += f"   [bold {ACCENT_TEAL}]· {markup(meta)}[/]"
     return head
+
+
+# ---------------------------------------------------------------------------
+# Burp-style HTTP Evidence Inspector (Pretty / Raw / Hex, always redacted)
+# ---------------------------------------------------------------------------
+_HTTP_REASON_PHRASES: dict[int, str] = {
+    100: "Continue",
+    101: "Switching Protocols",
+    200: "OK",
+    201: "Created",
+    202: "Accepted",
+    204: "No Content",
+    206: "Partial Content",
+    301: "Moved Permanently",
+    302: "Found",
+    304: "Not Modified",
+    307: "Temporary Redirect",
+    308: "Permanent Redirect",
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    409: "Conflict",
+    413: "Content Too Large",
+    415: "Unsupported Media Type",
+    422: "Unprocessable Content",
+    429: "Too Many Requests",
+    500: "Internal Server Error",
+    502: "Bad Gateway",
+    503: "Service Unavailable",
+    504: "Gateway Timeout",
+}
+
+
+_BINARY_CONTENT_TYPES = (
+    "image/",
+    "audio/",
+    "video/",
+    "font/",
+    "application/octet-stream",
+    "application/pdf",
+    "application/zip",
+    "application/gzip",
+    "application/x-gzip",
+    "application/x-tar",
+    "application/x-bzip",
+    "application/wasm",
+)
+
+
+@dataclass(slots=True)
+class HttpMessageView:
+    """Parsed, redacted representation of a captured HTTP request or response."""
+
+    is_response: bool
+    method: str | None = None
+    url: str | None = None
+    status_code: int | None = None
+    reason: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    body_bytes: bytes = b""
+    body_text: str | None = None
+    is_binary: bool = False
+    content_type: str | None = None
+    body_error: str | None = None
+    truncated: bool = False
+    parsed_structured: bool = False
+
+
+def _header_value(headers: Mapping[str, str], name: str) -> str | None:
+    target = name.lower()
+    for key, val in headers.items():
+        if key.lower() == target:
+            return val
+    return None
+
+
+def _looks_binary(data: bytes, content_type: str | None) -> bool:
+    if not data:
+        return False
+    if content_type:
+        ct = content_type.split(";", 1)[0].strip().lower()
+        if any(ct.startswith(prefix) for prefix in _BINARY_CONTENT_TYPES):
+            return True
+    if b"\x00" in data[:1024]:
+        return True
+    sample = data[:512]
+    try:
+        decoded = sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    non_printable = sum(1 for ch in decoded if ord(ch) < 32 and ch not in "\r\n\t")
+    return (non_printable / max(len(decoded), 1)) > 0.15
+
+
+def _redact_body_bytes(data: bytes, content_type: str | None) -> tuple[bytes, str | None, bool]:
+    """Decode and redact JSON bodies; detect binary payloads without exposing raw base64."""
+
+    if not data:
+        return b"", None, False
+    if _looks_binary(data, content_type):
+        return data, None, True
+    text = data.decode("utf-8", errors="replace")
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+            redacted_text = json.dumps(
+                redact_sensitive_json(parsed), indent=2, sort_keys=True, default=str
+            )
+            return redacted_text.encode("utf-8"), redacted_text, False
+        except ValueError:
+            pass
+    return data, text, False
+
+
+def _recover_truncated_envelope(inner: str, *, is_response: bool) -> dict[str, object] | None:
+    """Best-effort field extraction from a truncated captured JSON message."""
+
+    result: dict[str, object] = {}
+    if is_response:
+        m_status = re.search(r'"(?:status|status_code)"\s*:\s*(\d{3})', inner)
+        if m_status:
+            result["status"] = int(m_status.group(1))
+    else:
+        m_method = re.search(r'"method"\s*:\s*"([^"]+)"', inner)
+        m_url = re.search(r'"url"\s*:\s*"([^"]+)"', inner)
+        if m_method:
+            result["method"] = m_method.group(1)
+        if m_url:
+            result["url"] = m_url.group(1)
+    m_b64 = re.search(r'"body_b64"\s*:\s*"([A-Za-z0-9+/=_-]*)', inner)
+    if m_b64:
+        b64 = m_b64.group(1)
+        usable = len(b64) - (len(b64) % 4)
+        if usable > 0:
+            result["body_b64"] = b64[:usable]
+    m_hdr = re.search(r'"headers"\s*:\s*(\{[^{}]*\})', inner)
+    if m_hdr:
+        try:
+            hdrs = json.loads(m_hdr.group(1))
+            if isinstance(hdrs, dict):
+                result["headers"] = hdrs
+        except ValueError:
+            pass
+    return result or None
+
+
+def _build_from_dict(
+    payload: Mapping[str, object], *, is_response: bool, truncated: bool
+) -> HttpMessageView:
+    raw_headers = payload.get("headers")
+    headers: dict[str, str] = {}
+    if isinstance(raw_headers, Mapping):
+        headers = redact_headers({str(k): v for k, v in raw_headers.items()})
+    content_type = _header_value(headers, "content-type")
+
+    status_code: int | None = None
+    reason: str | None = None
+    method: str | None = None
+    url: str | None = None
+
+    if is_response:
+        raw_status = payload.get("status")
+        if raw_status is None:
+            raw_status = payload.get("status_code")
+        if isinstance(raw_status, int) and 100 <= raw_status <= 599:
+            status_code = raw_status
+            reason = _HTTP_REASON_PHRASES.get(raw_status)
+    else:
+        raw_method = payload.get("method")
+        raw_url = payload.get("url")
+        method = str(raw_method).upper() if raw_method else None
+        url = str(raw_url) if raw_url else None
+
+    body_bytes = b""
+    body_text: str | None = None
+    is_binary = False
+    body_error: str | None = None
+
+    raw_b64 = payload.get("body_b64")
+    if isinstance(raw_b64, str) and raw_b64:
+        try:
+            decoded = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            body_error = "invalid base64 body"
+        else:
+            body_bytes, body_text, is_binary = _redact_body_bytes(decoded, content_type)
+    elif isinstance(payload.get("body"), str) and payload["body"]:
+        raw_body = str(payload["body"]).encode("utf-8", errors="replace")
+        body_bytes, body_text, is_binary = _redact_body_bytes(raw_body, content_type)
+
+    return HttpMessageView(
+        is_response=is_response,
+        method=method,
+        url=url,
+        status_code=status_code,
+        reason=reason,
+        headers=headers,
+        body_bytes=body_bytes,
+        body_text=body_text,
+        is_binary=is_binary,
+        content_type=content_type,
+        body_error=body_error,
+        truncated=truncated,
+        parsed_structured=True,
+    )
+
+
+def _parse_plain_http(raw: str, *, is_response: bool) -> HttpMessageView:
+    lines = raw.splitlines()
+    if not lines:
+        return HttpMessageView(is_response=is_response)
+    first = lines[0].strip()
+    status_code: int | None = None
+    reason: str | None = None
+    method: str | None = None
+    url: str | None = None
+    body_lines: list[str] = []
+    raw_headers: dict[str, str] = {}
+    in_body = False
+
+    if is_response and first.startswith("HTTP/"):
+        m = re.match(r"^HTTP/\d+(?:\.\d+)?\s+(\d{3})(?:\s+(.*))?$", first)
+        if m:
+            status_code = int(m.group(1))
+            reason = (m.group(2) or "").strip() or None
+    elif not is_response:
+        parts = first.split(" ", 2)
+        if len(parts) >= 2 and parts[0].isupper() and parts[0].isalpha():
+            method, url = parts[0], parts[1]
+
+    for line in lines[1:]:
+        if not in_body and line == "":
+            in_body = True
+            continue
+        if not in_body and ":" in line:
+            k, v = line.split(":", 1)
+            raw_headers[k.strip()] = v.strip()
+        else:
+            in_body = True
+            body_lines.append(line)
+
+    headers = redact_headers(raw_headers)
+    content_type = _header_value(headers, "content-type")
+    body_raw = "\n".join(body_lines).encode("utf-8", errors="replace") if body_lines else b""
+    body_bytes, body_text, is_binary = _redact_body_bytes(body_raw, content_type)
+    return HttpMessageView(
+        is_response=is_response,
+        method=method,
+        url=url,
+        status_code=status_code,
+        reason=reason,
+        headers=headers,
+        body_bytes=body_bytes,
+        body_text=body_text,
+        is_binary=is_binary,
+        content_type=content_type,
+        truncated=len(raw) >= 4000,
+        parsed_structured=False,
+    )
+
+
+def parse_evidence_http_message(raw_preview: str, *, is_response: bool) -> HttpMessageView:
+    """Parse double-encoded, single-encoded, truncated, or plain-text HTTP evidence."""
+
+    if not raw_preview or not raw_preview.strip():
+        return HttpMessageView(is_response=is_response)
+
+    truncated = len(raw_preview) >= 4000
+    stripped = raw_preview.lstrip()
+    if stripped.startswith("{"):
+        try:
+            outer = json.loads(raw_preview)
+        except ValueError:
+            # Server preview was likely cut off at 4000 chars inside {"bytes":"..."}
+            m_bytes = re.match(r'^\s*\{\s*"bytes"\s*:\s*"(.*)', raw_preview, re.DOTALL)
+            if m_bytes:
+                unescaped = (
+                    m_bytes.group(1).replace('\\"', '"').replace("\\\\", "\\").replace("\\n", "\n")
+                )
+                recovered = _recover_truncated_envelope(unescaped, is_response=is_response)
+                if recovered is not None:
+                    return _build_from_dict(recovered, is_response=is_response, truncated=True)
+            recovered = _recover_truncated_envelope(raw_preview, is_response=is_response)
+            if recovered is not None:
+                return _build_from_dict(recovered, is_response=is_response, truncated=True)
+        else:
+            if isinstance(outer, dict):
+                if isinstance(outer.get("bytes"), str):
+                    inner_str = outer["bytes"]
+                    try:
+                        inner = json.loads(inner_str)
+                    except ValueError:
+                        recovered = _recover_truncated_envelope(inner_str, is_response=is_response)
+                        if recovered is not None:
+                            return _build_from_dict(
+                                recovered, is_response=is_response, truncated=True
+                            )
+                    else:
+                        if isinstance(inner, dict):
+                            return _build_from_dict(
+                                inner, is_response=is_response, truncated=truncated
+                            )
+                if any(
+                    k in outer for k in ("body_b64", "headers", "method", "status", "status_code")
+                ):
+                    return _build_from_dict(outer, is_response=is_response, truncated=truncated)
+
+    return _parse_plain_http(raw_preview, is_response=is_response)
+
+
+def _start_line(view: HttpMessageView) -> str:
+    if view.is_response:
+        if view.status_code is not None:
+            suffix = f" {view.reason}" if view.reason else ""
+            return f"HTTP/1.1 {view.status_code}{suffix}"
+        return ""
+    if view.method and view.url:
+        return f"{view.method} {view.url} HTTP/1.1"
+    if view.method:
+        return view.method
+    return ""
+
+
+def _serialize_raw_http(view: HttpMessageView) -> tuple[str, bytes]:
+    lines: list[str] = []
+    first = _start_line(view)
+    if first:
+        lines.append(first)
+    for k, v in view.headers.items():
+        lines.append(f"{k}: {v}")
+    head_text = "\r\n".join(lines)
+    head_bytes = (head_text + "\r\n\r\n").encode("utf-8", errors="replace") if head_text else b""
+    if view.body_error:
+        body_display = f"[{view.body_error}]"
+        return (
+            f"{head_text}\r\n\r\n{body_display}" if head_text else body_display,
+            head_bytes + body_display.encode("utf-8"),
+        )
+    if view.is_binary:
+        ct = view.content_type or "application/octet-stream"
+        placeholder = f"[binary content: {ct}, {len(view.body_bytes)} bytes]"
+        return (
+            f"{head_text}\r\n\r\n{placeholder}" if head_text else placeholder,
+            head_bytes + view.body_bytes,
+        )
+    body_text = view.body_text or ""
+    if head_text:
+        return (
+            f"{head_text}\r\n\r\n{body_text}",
+            head_bytes + body_text.encode("utf-8", errors="replace"),
+        )
+    return body_text, view.body_bytes
+
+
+def format_hex_dump(data: bytes, *, max_bytes: int = 1024) -> str:
+    """Format bytes as a bounded side-by-side hexadecimal and ASCII dump."""
+
+    if not data:
+        return "(empty)"
+    truncated = len(data) > max_bytes
+    chunk = data[:max_bytes]
+    lines: list[str] = []
+    for offset in range(0, len(chunk), 16):
+        row = chunk[offset : offset + 16]
+        left = " ".join(f"{b:02x}" for b in row[:8])
+        right = " ".join(f"{b:02x}" for b in row[8:])
+        hex_col = f"{left:<23}  {right:<23}"
+        ascii_col = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
+        lines.append(f"{offset:08x}  {hex_col}  |{ascii_col}|")
+    if truncated:
+        lines.append(f"… truncated at {max_bytes} of {len(data)} bytes")
+    return "\n".join(lines)
+
+
+def _format_html_readable(text: str) -> str:
+    """Add gentle line breaks between adjacent HTML tags for minified pages."""
+
+    if "\n" not in text and "><" in text:
+        return text.replace("><", ">\n<")
+    return text
+
+
+def render_evidence_http(
+    raw_preview: str,
+    *,
+    mode: str = "pretty",
+    is_response: bool = False,
+    max_chars: int = 4000,
+    max_hex_bytes: int = 1024,
+) -> str:
+    """Render captured HTTP evidence in Pretty, Raw, or Hex mode (always redacted)."""
+
+    if not raw_preview or not raw_preview.strip():
+        return f"[{TEXT_MUTED}](empty)[/]"
+
+    view = parse_evidence_http_message(raw_preview, is_response=is_response)
+    normalized_mode = mode.lower()
+    trunc_note = (
+        f"\n[{COLOR_WARNING}]… preview truncated at server/display limit[/]"
+        if view.truncated
+        else ""
+    )
+
+    if normalized_mode == "raw":
+        raw_text, _ = _serialize_raw_http(view)
+        body_truncated = len(raw_text) > max_chars
+        shown = raw_text[:max_chars]
+        note = (
+            f"\n[{COLOR_WARNING}]… truncated at {max_chars} chars[/]"
+            if body_truncated
+            else trunc_note
+        )
+        return f"[{TEXT_PRIMARY}]{escape(shown)}[/]{note}"
+
+    if normalized_mode == "hex":
+        _, raw_bytes = _serialize_raw_http(view)
+        return f"[{TEXT_SECONDARY}]{escape(format_hex_dump(raw_bytes, max_bytes=max_hex_bytes))}[/]"
+
+    # Pretty mode
+    out: list[str] = []
+    first = _start_line(view)
+    if first:
+        if view.is_response and view.status_code is not None:
+            color = COLOR_SUCCESS
+            if view.status_code >= 400:
+                color = COLOR_DANGER
+            elif view.status_code >= 300:
+                color = COLOR_WARNING
+            out.append(f"[bold {color}]{escape(first)}[/]")
+        else:
+            out.append(f"[bold {ACCENT_CYAN}]{escape(first)}[/]")
+
+    for k, v in view.headers.items():
+        if k.strip().lower() in _SENSITIVE_HEADERS:
+            out.append(
+                f"[{ACCENT_INDIGO}]{escape(k)}[/][{TEXT_MUTED}]:[/] [bold {COLOR_WARNING}]\\[REDACTED][/]"
+            )
+        else:
+            out.append(f"[{ACCENT_INDIGO}]{escape(k)}[/][{TEXT_MUTED}]:[/] {escape(v)}")
+
+    meta_parts: list[str] = []
+    if view.content_type:
+        meta_parts.append(f"Content-Type: {view.content_type}")
+    if view.body_bytes:
+        meta_parts.append(f"Body: {len(view.body_bytes)} bytes")
+    if view.is_response and meta_parts:
+        out.append(f"[{TEXT_MUTED}]{escape(' · '.join(meta_parts))}[/]")
+
+    if view.body_error:
+        out.append("")
+        out.append(f"[bold {COLOR_WARNING}]▲ {escape(view.body_error)}[/]")
+        return "\n".join(out) + trunc_note
+
+    if view.is_binary:
+        ct = view.content_type or "application/octet-stream"
+        out.append("")
+        out.append(
+            f"[bold {COLOR_WARNING}]◆ BINARY CONTENT[/]  "
+            f"[{TEXT_SECONDARY}]{escape(ct)} · {len(view.body_bytes)} bytes · "
+            f"switch to Hex view to inspect bytes[/]"
+        )
+        return "\n".join(out) + trunc_note
+
+    if not view.body_text:
+        if view.headers or first:
+            out.append("")
+            out.append(f"[{TEXT_MUTED}](empty body)[/]")
+        return "\n".join(out) + trunc_note
+
+    out.append("")
+    body_text = view.body_text
+    ct_low = (view.content_type or "").lower()
+    if "json" in ct_low or body_text.lstrip().startswith(("{", "[")):
+        try:
+            rendered_body = format_json_preview(json.loads(body_text))
+        except ValueError:
+            rendered_body = f"[{TEXT_PRIMARY}]{escape(body_text[:max_chars])}[/]"
+    elif "html" in ct_low or body_text.lstrip().lower().startswith(("<!doctype", "<html")):
+        formatted_html = _format_html_readable(body_text)
+        rendered_body = f"[{TEXT_PRIMARY}]{escape(formatted_html[:max_chars])}[/]"
+    else:
+        rendered_body = f"[{TEXT_PRIMARY}]{escape(body_text[:max_chars])}[/]"
+
+    out.append(rendered_body)
+    if len(body_text) > max_chars:
+        out.append(f"[{COLOR_WARNING}]… body truncated at {max_chars} chars[/]")
+    elif trunc_note:
+        out.append(trunc_note.lstrip("\n"))
+    return "\n".join(out)

@@ -47,7 +47,11 @@ from contracts.api_models import (
     SystemHealth,
 )
 from contracts.asm import Asset, WebEndpoint
-from contracts.assessment import DiscoveryScope
+from contracts.assessment import (
+    DEFAULT_ALLOWED_CATEGORIES,
+    DiscoveryScope,
+    EngagementConstraints,
+)
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
 from contracts.cve import PossibleCve, TechnologyCves
@@ -60,6 +64,7 @@ from contracts.enums import (
     EndpointSource,
     MappingStatus,
     ReportFormat,
+    ScanProfile,
     ScopeStatus,
 )
 from contracts.finding import Finding
@@ -76,6 +81,7 @@ from tui.screens import (
     DetailScreen,
     KairosSplash,
     PolicyCheckScreen,
+    classify_target_origin,
     expected_hostname,
     normalize_origin,
 )
@@ -96,15 +102,16 @@ from tui.theme import (
     decision_text,
     decode_safe_body_preview,
     event_type_text,
-    format_http_preview,
     format_json_preview,
     kv,
     lifecycle_stepper,
     markup,
     method_text,
+    parse_evidence_http_message,
     pill_markup,
     redact_headers,
     render_budget_bar,
+    render_evidence_http,
     risk_text,
     sev_badge,
     short_timestamp,
@@ -677,6 +684,9 @@ class KairosApp(App[None]):
         self._events_order: list[OutboxMessage] = []
         self._event_filter = ""
         self._event_category = "ALL"
+        self._create_scan_profile: ScanProfile = ScanProfile.PASSIVE
+        self._evidence_view_mode: str = "pretty"
+        self._current_evidence_view: Any = None
         self._findings_list: list[Finding] = []
         self._findings_filter_query = ""
         self._findings_filter_severity = "ALL"
@@ -888,6 +898,16 @@ class KairosApp(App[None]):
                         id="evidence-preview",
                         classes="panel-body",
                     )
+                    with Horizontal(id="evidence-mode-bar"):
+                        for mode_id, mode_label in (
+                            ("pretty", "Pretty"),
+                            ("raw", "Raw"),
+                            ("hex", "Hex"),
+                        ):
+                            mode_cls = (
+                                "filter-chip -active" if mode_id == "pretty" else "filter-chip"
+                            )
+                            yield Button(mode_label, id=f"ev-mode-{mode_id}", classes=mode_cls)
                     with Horizontal(id="evidence-http-grid"):
                         yield Static("", id="evidence-req-pane", classes="evidence-http-pane")
                         yield Static("", id="evidence-res-pane", classes="evidence-http-pane")
@@ -1066,10 +1086,24 @@ class KairosApp(App[None]):
                         yield Input(id="create-origin", placeholder="https://target.example:443")
                         yield Label("Allowed path", classes="field-label")
                         yield Input(id="create-path", value="/", placeholder="/")
+                        yield Label("Assessment profile", classes="field-label")
+                        with Horizontal(id="create-profile-bar"):
+                            for prof_id, prof_label in (
+                                ("passive", "PASSIVE"),
+                                ("active", "ACTIVE"),
+                                ("deep", "DEEP"),
+                            ):
+                                prof_cls = (
+                                    "filter-chip -active" if prof_id == "passive" else "filter-chip"
+                                )
+                                yield Button(
+                                    prof_label, id=f"create-prof-{prof_id}", classes=prof_cls
+                                )
                         yield Static(
-                            f"[{TEXT_MUTED}]Use explicit scheme://host:port origins. "
-                            f"Bare hosts default to https://host:443. "
-                            f"Wildcards require explicit policy opt-in.[/]",
+                            f"[{TEXT_MUTED}]Distinct from the KAIROS API URL. "
+                            f"Docker labs: http://crapi-web:80, http://juice-shop:3000, "
+                            f"http://aegis-shop:8000 (enable private range). "
+                            f"External: https://example.com:443.[/]",
                             classes="form-hint",
                         )
                     with Vertical(classes="form-col"):
@@ -1446,6 +1480,55 @@ class KairosApp(App[None]):
         except NoMatches:
             return
 
+    @on(Button.Pressed, "#ev-mode-pretty, #ev-mode-raw, #ev-mode-hex")
+    def _on_evidence_mode_pressed(self, event: Button.Pressed) -> None:
+        mode_map = {
+            "ev-mode-pretty": "pretty",
+            "ev-mode-raw": "raw",
+            "ev-mode-hex": "hex",
+        }
+        selected = mode_map.get(event.button.id or "")
+        if selected is None:
+            return
+        self._evidence_view_mode = selected
+        for bid, mode in mode_map.items():
+            self.query_one(f"#{bid}", Button).set_class(mode == selected, "-active")
+        if self._current_evidence_view is not None:
+            self._render_evidence_http_panes(self._current_evidence_view)
+
+    def _render_evidence_http_panes(self, view: Any) -> None:
+        req_pane = self.query_one("#evidence-req-pane", Static)
+        res_pane = self.query_one("#evidence-res-pane", Static)
+        mode_label = self._evidence_view_mode.upper()
+        if view.redacted_request_preview:
+            req_pane.update(
+                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST ({mode_label})[/]\n"
+                + render_evidence_http(
+                    view.redacted_request_preview,
+                    mode=self._evidence_view_mode,
+                    is_response=False,
+                )
+            )
+        else:
+            req_pane.update(
+                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST ({mode_label})[/]\n"
+                f"[{TEXT_MUTED}](unavailable or empty)[/]"
+            )
+        if view.redacted_response_preview:
+            res_pane.update(
+                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE ({mode_label})[/]\n"
+                + render_evidence_http(
+                    view.redacted_response_preview,
+                    mode=self._evidence_view_mode,
+                    is_response=True,
+                )
+            )
+        else:
+            res_pane.update(
+                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE ({mode_label})[/]\n"
+                f"[{TEXT_MUTED}](no response artifact captured)[/]"
+            )
+
     def _load_evidence_inspector(self, evidence_id: str) -> None:
         preview = self.query_one("#evidence-preview", Static)
         req_pane = self.query_one("#evidence-req-pane", Static)
@@ -1453,6 +1536,7 @@ class KairosApp(App[None]):
         try:
             view = self._client.get_evidence(evidence_id)
         except KairosClientError as exc:
+            self._current_evidence_view = None
             preview.update(
                 f"[bold {COLOR_DANGER}]▲ EVIDENCE UNAVAILABLE[/]   {markup(evidence_id)}\n"
                 f"[{TEXT_SECONDARY}]{markup(exc)}[/]"
@@ -1462,6 +1546,7 @@ class KairosApp(App[None]):
             self.notify(str(exc), severity="error", markup=False)
             return
 
+        self._current_evidence_view = view
         ev = view.evidence
         badge = (
             f"[bold {COLOR_SUCCESS}]✓ SHA-256 VERIFIED[/]"
@@ -1471,9 +1556,15 @@ class KairosApp(App[None]):
         skill_label = (
             f"{ev.context.skill_id}@{ev.context.skill_version}" if ev.context.skill_id else "—"
         )
-        req_first_line = (
-            view.redacted_request_preview.splitlines()[0] if view.redacted_request_preview else "—"
+        parsed_req = parse_evidence_http_message(
+            view.redacted_request_preview or "", is_response=False
         )
+        if parsed_req.parsed_structured and parsed_req.method and parsed_req.url:
+            req_summary = f"{parsed_req.method} {parsed_req.url}"
+        elif view.redacted_request_preview:
+            req_summary = view.redacted_request_preview.splitlines()[0][:120]
+        else:
+            req_summary = "—"
         preview.update(
             "\n".join(
                 [
@@ -1483,7 +1574,7 @@ class KairosApp(App[None]):
                     + "   "
                     + kv("Observed", short_timestamp(ev.observed_at.isoformat()), 10),
                     kv("Target", f"{ev.target.method} {ev.target.url}", 14),
-                    kv("Request", req_first_line, 14),
+                    kv("Request", req_summary, 14),
                     kv("Auth profile", ev.context.auth_profile, 14)
                     + "   "
                     + kv("Skill", skill_label, 8),
@@ -1495,38 +1586,7 @@ class KairosApp(App[None]):
                 ]
             )
         )
-        if view.redacted_request_preview:
-            req_trunc = (
-                f"\n[{COLOR_WARNING}]… truncated at preview limit[/]"
-                if len(view.redacted_request_preview) >= 4000
-                else ""
-            )
-            req_pane.update(
-                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST PREVIEW[/]\n"
-                + format_http_preview(view.redacted_request_preview)
-                + req_trunc
-            )
-        else:
-            req_pane.update(
-                f"[bold {ACCENT_INDIGO}]SANITIZED REQUEST PREVIEW[/]\n"
-                f"[{TEXT_MUTED}](unavailable or empty)[/]"
-            )
-        if view.redacted_response_preview:
-            res_trunc = (
-                f"\n[{COLOR_WARNING}]… truncated at preview limit[/]"
-                if len(view.redacted_response_preview) >= 4000
-                else ""
-            )
-            res_pane.update(
-                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE PREVIEW[/]\n"
-                + format_http_preview(view.redacted_response_preview)
-                + res_trunc
-            )
-        else:
-            res_pane.update(
-                f"[bold {ACCENT_TEAL}]SANITIZED RESPONSE PREVIEW[/]\n"
-                f"[{TEXT_MUTED}](no response artifact captured)[/]"
-            )
+        self._render_evidence_http_panes(view)
 
     @on(DataTable.RowSelected, "#audit-table")
     def _on_audit_selected(self, event: DataTable.RowSelected) -> None:
@@ -1906,6 +1966,22 @@ class KairosApp(App[None]):
     def _on_create_input_changed(self, _event: Input.Changed) -> None:
         self._update_create_preview()
 
+    @on(Button.Pressed, "#create-prof-passive, #create-prof-active, #create-prof-deep")
+    def _on_create_profile_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        profile_map = {
+            "create-prof-passive": ScanProfile.PASSIVE,
+            "create-prof-active": ScanProfile.ACTIVE,
+            "create-prof-deep": ScanProfile.DEEP,
+        }
+        selected = profile_map.get(button_id)
+        if selected is None:
+            return
+        self._create_scan_profile = selected
+        for bid, prof in profile_map.items():
+            self.query_one(f"#{bid}", Button).set_class(prof is selected, "-active")
+        self._update_create_preview()
+
     @on(Button.Pressed, "#create-reset")
     def _reset_create_form(self) -> None:
         self.query_one("#create-name", Input).value = ""
@@ -1918,6 +1994,9 @@ class KairosApp(App[None]):
         self.query_one("#create-cidr", Input).disabled = True
         self.query_one("#create-domains", Input).value = ""
         self.query_one("#create-excluded", Input).value = ""
+        self._create_scan_profile = ScanProfile.PASSIVE
+        for bid in ("create-prof-passive", "create-prof-active", "create-prof-deep"):
+            self.query_one(f"#{bid}", Button).set_class(bid == "create-prof-passive", "-active")
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-submit")
@@ -1939,10 +2018,28 @@ class KairosApp(App[None]):
                     raise ValueError("an allowed private CIDR is required")
                 ipaddress.ip_network(cidr_raw, strict=False)
                 cidrs = [cidr_raw]
+            target_kind, target_msg = classify_target_origin(
+                origin,
+                allow_private_ranges=allow_private,
+                allowed_private_cidrs=cidrs,
+            )
+            if target_kind == "BLOCKED":
+                raise ValueError(target_msg)
             domains = self._create_list("#create-domains")
             excluded = self._create_list("#create-excluded")
             if excluded and not domains:
                 raise ValueError("hosts to leave alone need a domain to map")
+            categories = list(DEFAULT_ALLOWED_CATEGORIES)
+            if self._create_scan_profile is not ScanProfile.PASSIVE:
+                for cat in ("injection", "access_control"):
+                    if cat not in categories:
+                        categories.append(cat)
+            constraints = EngagementConstraints(
+                allowed_categories=categories,
+                prohibited_categories=["denial_of_service", "persistence"],
+                destructive_testing=False,
+                state_modification=False,
+            )
             request = CreateAssessmentRequest(
                 name=name,
                 target_origins=[origin],
@@ -1951,6 +2048,8 @@ class KairosApp(App[None]):
                 expires_at=datetime.now(UTC) + timedelta(hours=hours),
                 allow_private_ranges=allow_private,
                 allowed_private_cidrs=cidrs,
+                scan_profile=self._create_scan_profile,
+                constraints=constraints,
                 discovery=DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
                 if domains
                 else None,
@@ -1973,18 +2072,36 @@ class KairosApp(App[None]):
         if not self.is_running:
             return
         name = self.query_one("#create-name", Input).value.strip() or "(unnamed)"
-        origin = normalize_origin(self.query_one("#create-origin", Input).value) or (
-            "(origin required)"
-        )
+        raw_origin = self.query_one("#create-origin", Input).value
+        origin = normalize_origin(raw_origin) or "(origin required)"
         path = self.query_one("#create-path", Input).value.strip() or "/"
         approver = self.query_one("#create-approver", Input).value.strip() or "(approver required)"
         hours = self.query_one("#create-hours", Input).value.strip() or "24"
         allow_private = self.query_one("#create-private", Checkbox).value
         cidr = self.query_one("#create-cidr", Input).value.strip()
+        cidrs = [cidr] if allow_private and cidr else []
+        target_kind, target_msg = classify_target_origin(
+            normalize_origin(raw_origin),
+            allow_private_ranges=allow_private,
+            allowed_private_cidrs=cidrs,
+        )
+        kind_color = {
+            "PUBLIC": COLOR_SUCCESS,
+            "PRIVATE_ALLOWED": ACCENT_TEAL,
+            "DOCKER_SERVICE": ACCENT_TEAL,
+            "PRIVATE_NEEDS_OPT_IN": COLOR_WARNING,
+            "BLOCKED": COLOR_DANGER,
+            "INVALID": COLOR_DANGER,
+            "EMPTY": TEXT_MUTED,
+        }.get(target_kind, TEXT_SECONDARY)
         scope_mode = (
             f"[{COLOR_WARNING}]private range allowed ({markup(cidr or 'unset')})[/]"
             if allow_private
             else f"[{COLOR_SUCCESS}]public origins only[/]"
+        )
+        profile_label = self._create_scan_profile.value
+        profile_color = (
+            ACCENT_CYAN if self._create_scan_profile is ScanProfile.PASSIVE else COLOR_WARNING
         )
         domains = self._create_list("#create-domains")
         excluded = self._create_list("#create-excluded")
@@ -2001,9 +2118,13 @@ class KairosApp(App[None]):
             f"[bold {ACCENT_CYAN}]AUTHORIZATION PREVIEW[/]\n"
             f"[{TEXT_SECONDARY}]Name:[/] [bold]{markup(name)}[/]   "
             f"[{TEXT_SECONDARY}]Approver:[/] {markup(approver)}   "
-            f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h\n"
+            f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h   "
+            f"[{TEXT_SECONDARY}]Profile:[/] [bold {profile_color}]{markup(profile_label)}[/] "
+            f"[{TEXT_MUTED}](non-destructive)[/]\n"
             f"[{TEXT_SECONDARY}]Scope:[/] [{ACCENT_TEAL}]{markup(origin)}{markup(path)}[/]   "
             f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
+            f"[{TEXT_SECONDARY}]Target check:[/] [bold {kind_color}]{markup(target_kind)}[/] "
+            f"[{TEXT_SECONDARY}]— {markup(target_msg)}[/]\n"
             f"[{TEXT_SECONDARY}]Mapping:[/] {mapping}"
         )
 
