@@ -658,6 +658,14 @@ async def discover_models(
             retryable=False,
         ) from exc
 
+    if isinstance(body, dict) and body.get("error"):
+        raise ProviderError(
+            f"provider {config.provider_id!r} returned an API-level error during discovery",
+            outcome=ModelOutcome.PROVIDER_FAILURE,
+            retryable=False,
+            status_code=response.status_code,
+        )
+
     models: set[str] = set()
     if config.kind == "gemini_native" and isinstance(body, dict):
         for item in body.get("models") or []:
@@ -677,6 +685,8 @@ class ConnectionTestResult:
     message: str
     latency_ms: int
     models: tuple[str, ...] = ()
+    provider_id: str = ""
+    model_id: str = ""
 
 
 async def probe_provider_connection(
@@ -705,6 +715,8 @@ async def probe_provider_connection(
             category=category,
             message=str(exc),
             latency_ms=int((time.monotonic() - started) * 1000),
+            provider_id=config.provider_id,
+            model_id=config.model_id,
         )
     latency = int((time.monotonic() - started) * 1000)
     if config.model_id and models and config.model_id not in models:
@@ -714,6 +726,8 @@ async def probe_provider_connection(
             message=f"model {config.model_id!r} not listed by provider {config.provider_id!r}",
             latency_ms=latency,
             models=tuple(models),
+            provider_id=config.provider_id,
+            model_id=config.model_id,
         )
     return ConnectionTestResult(
         ok=True,
@@ -721,6 +735,8 @@ async def probe_provider_connection(
         message=f"connected ({len(models)} model(s) discovered)",
         latency_ms=latency,
         models=tuple(models),
+        provider_id=config.provider_id,
+        model_id=config.model_id,
     )
 
 
@@ -863,7 +879,8 @@ class ModelRouter:
         if task_kind and task_kind in routing.task_models:
             ov = routing.task_models[task_kind]
             _add(ov.get("provider_id"), ov.get("model_id"))
-        _add(routing.default_provider_id, routing.default_model_id)
+        else:
+            _add(routing.default_provider_id, routing.default_model_id)
         # No silent fallback: ONLY explicitly configured fallbacks are appended.
         for fb in routing.explicit_fallbacks:
             _add(fb.get("provider_id"), fb.get("model_id"))
@@ -903,6 +920,103 @@ class ModelRouter:
                     raise
         assert first_error is not None
         raise first_error
+
+
+def build_gateway_from_store(
+    store: ProviderStore,
+    prompts: Any,
+    *,
+    secret_store: SecretStore | None = None,
+    task_kind: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    tracer: Any = None,
+    context_resolver: Any = None,
+) -> Any:
+    """Build a ``ModelGateway`` from persisted ``ProviderStore`` routing rules.
+
+    - Uses ``task_kind`` override if present, otherwise the saved default.
+    - Appends ONLY explicitly configured ``explicit_fallbacks`` (never silently
+      switches from a task override to the global default or another provider).
+    - Validates that every selected provider is enabled, has a valid base URL,
+      and that the selected model is compatible with discovered ``available_models``
+      when discovery data is present.
+    - Resolves API keys exclusively through ``secret_store`` at call time.
+    - Returns ``None`` when no default or task provider is configured.
+    """
+
+    from model_gateway.gateway import ModelGateway
+
+    profiles, routing = store.load()
+    primary_entry: dict[str, str | None] | None = None
+    if task_kind and task_kind in routing.task_models:
+        ov = routing.task_models[task_kind]
+        primary_entry = {
+            "provider_id": ov.get("provider_id"),
+            "model_id": ov.get("model_id"),
+        }
+    elif routing.default_provider_id:
+        primary_entry = {
+            "provider_id": routing.default_provider_id,
+            "model_id": routing.default_model_id,
+        }
+    if primary_entry is None:
+        return None
+
+    ordered_specs = [primary_entry, *routing.explicit_fallbacks]
+    providers: list[ChatProvider] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, spec in enumerate(ordered_specs):
+        pid = (spec.get("provider_id") or "").strip()
+        if not pid:
+            continue
+        profile = profiles.get(pid)
+        if profile is None:
+            if idx == 0:
+                raise ProviderConfigError(f"configured provider {pid!r} does not exist")
+            continue
+        if not profile.enabled:
+            if idx == 0:
+                raise ProviderConfigError(f"configured provider {pid!r} is disabled")
+            continue
+        model_id = (spec.get("model_id") or profile.default_model or "").strip()
+        if not model_id:
+            if idx == 0:
+                raise ProviderConfigError(f"provider {pid!r} has no model configured")
+            continue
+        if profile.available_models and model_id not in profile.available_models:
+            raise ProviderConfigError(
+                f"model {model_id!r} is not listed as available for provider {pid!r}"
+            )
+        try:
+            validated_url = validate_provider_base_url(profile.base_url)
+        except ValueError as exc:
+            raise ProviderConfigError(f"provider {pid!r}: {exc}") from exc
+        key = (pid, model_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        cfg = ProviderConfig(
+            provider_id=profile.provider_id,
+            base_url=validated_url,
+            model_id=model_id,
+            kind=profile.kind,
+            api_key_ref=profile.api_key_ref,
+            timeout_seconds=profile.timeout_seconds,
+            max_retries=profile.max_retries,
+            supports_json_mode=profile.supports_json_mode,
+        )
+        providers.append(
+            build_provider(cfg, api_key=None, secret_store=secret_store, transport=transport)
+        )
+
+    if not providers:
+        return None
+    return ModelGateway(
+        providers,
+        prompts,
+        tracer=tracer,
+        context_resolver=context_resolver,
+    )
 
 
 def utc_now_iso() -> str:

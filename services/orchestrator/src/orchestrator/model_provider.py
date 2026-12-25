@@ -1,29 +1,59 @@
-"""Optional live model provider built from environment configuration.
+"""Optional live model provider built from ProviderStore/Vault or environment.
 
-Without an API key in the environment the runner stays fully deterministic
-and never contacts a model. With ``KAIROS_<PROVIDER>_API_KEY`` (or a
-``secret://`` reference resolvable through the gateway) present, hypothesis
-requests route through the configured provider(s) and, when
-``KAIROS_LANGFUSE_*`` is complete, through Langfuse tracing. Construction
-never performs I/O; a failing provider falls back to deterministic proposals.
+Priority order in ``build_configured_model_provider()``:
+1. Saved ``ProviderStore`` (``providers.json`` alongside the encrypted Vault)
+   with API keys resolved strictly through ``EncryptedLocalSecretStore`` at
+   call time and explicit-only fallback (never silently switches providers).
+2. Environment configuration (``KAIROS_<PROVIDER>_API_KEY``) via
+   ``model_provider_from_env()`` for deployments without ``providers.json``.
+3. ``None`` (fully deterministic runner).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
 
 from model_gateway.prompts import builtin_prompts
 from model_gateway.settings import GatewaySettings
+from policy_engine.secrets import EncryptedLocalSecretStore
 
-from contracts.interfaces import ModelProvider
-from model_gateway import ModelGateway
+from contracts.interfaces import ModelProvider, SecretStore
+from model_gateway import (
+    ModelGateway,
+    ProviderConfigError,
+    ProviderStore,
+    build_gateway_from_store,
+)
 
+logger = logging.getLogger(__name__)
 _API_KEY_SUFFIX = "_API_KEY"
 
 
+def model_provider_from_store(
+    providers_path: Path,
+    *,
+    secret_store: SecretStore,
+    task_kind: str | None = None,
+    transport: Any = None,
+) -> ModelProvider | None:
+    """Build a ``ModelProvider`` backed by ``ProviderStore`` and encrypted Vault."""
+
+    store = ProviderStore(providers_path)
+    return build_gateway_from_store(
+        store,
+        builtin_prompts(),
+        secret_store=secret_store,
+        task_kind=task_kind,
+        transport=transport,
+    )
+
+
 def model_provider_from_env(env: Mapping[str, str] | None = None) -> ModelProvider | None:
-    """Return the configured model provider, or ``None`` when unconfigured."""
+    """Return the env-configured model provider, or ``None`` when unconfigured."""
 
     source = os.environ if env is None else env
     if not any(
@@ -35,4 +65,42 @@ def model_provider_from_env(env: Mapping[str, str] | None = None) -> ModelProvid
     return ModelGateway.from_settings(settings, builtin_prompts(), env=dict(source))
 
 
-__all__ = ["model_provider_from_env"]
+def build_configured_model_provider(
+    env: Mapping[str, str] | None = None,
+    *,
+    secret_store: SecretStore | None = None,
+    task_kind: str | None = None,
+    transport: Any = None,
+) -> ModelProvider | None:
+    """Return the active ``ModelProvider`` preferring ``ProviderStore`` + Vault."""
+
+    source = os.environ if env is None else env
+    vault_path = Path(source.get("KAIROS_VAULT_PATH", ".kairos/vault/secrets.enc"))
+    key_path = Path(source.get("KAIROS_VAULT_KEY_PATH", ".kairos/vault/secrets.key"))
+    providers_path = Path(
+        source.get("KAIROS_PROVIDERS_PATH") or str(vault_path.with_name("providers.json"))
+    )
+
+    if providers_path.exists():
+        effective_store = secret_store or EncryptedLocalSecretStore(vault_path, key_path)
+        try:
+            gateway = model_provider_from_store(
+                providers_path,
+                secret_store=effective_store,
+                task_kind=task_kind,
+                transport=transport,
+            )
+        except ProviderConfigError as exc:
+            logger.warning("saved provider configuration invalid: %s", exc)
+            return None
+        if gateway is not None:
+            return gateway
+
+    return model_provider_from_env(source)
+
+
+__all__ = [
+    "build_configured_model_provider",
+    "model_provider_from_env",
+    "model_provider_from_store",
+]

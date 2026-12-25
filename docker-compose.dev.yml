@@ -296,6 +296,8 @@ services:
       # validate differential test/control pairs. It must see the same object
       # volume the API and worker write.
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
+      KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
       KAIROS_TEMPORAL_ADDRESS: temporal:7233
       KAIROS_TEMPORAL_NAMESPACE: default
       KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
@@ -329,6 +331,7 @@ services:
     volumes:
       - .:/app:ro
       - kairos_objects:/app/.kairos/objects
+      - kairos_vault:/app/.kairos/vault:rw
     networks:
       - control-net
       - worker-net

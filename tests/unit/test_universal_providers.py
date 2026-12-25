@@ -836,3 +836,244 @@ async def test_openai_provider_blocks_redirects() -> None:
             _sample_request(), [{"role": "user", "content": "hi"}], json_mode=False
         )
     assert exc_info.value.outcome is ModelOutcome.BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_discover_models_rejects_http_200_api_level_error() -> None:
+    def error_body_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"error": {"message": "invalid api key"}})
+
+    cfg = ProviderConfig(
+        provider_id="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model_id="gemini-2.5-flash",
+        kind="gemini_native",
+    )
+    with pytest.raises(ProviderError, match="API-level error"):
+        await discover_models(
+            cfg,
+            api_key="AIza-secret-test-key",
+            transport=httpx.MockTransport(error_body_handler),
+        )
+
+
+@pytest.mark.asyncio
+async def test_tui_model_manager_provider_switch_clears_incompatible_model_and_guards_unsaved_key() -> (
+    None
+):
+    from textual.widgets import Input, Static
+    from tui.app import KairosApp
+    from tui.client import FakeKairosClient
+    from tui.screens import ModelManagerScreen
+
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(120, 34)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("m")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, ModelManagerScreen)
+
+        # Enter an OpenAI model and key, then switch to Gemini preset
+        app.screen.query_one("#mm-model", Input).value = "gpt-4o-mini"
+        app.screen.query_one("#mm-key", Input).value = "sk-unsaved-openai-key"
+        app.screen._apply_preset("gemini")
+        await pilot.pause(0.05)
+
+        # Incompatible model ID and unsaved key MUST be cleared
+        assert app.screen.query_one("#mm-model", Input).value == ""
+        assert app.screen.query_one("#mm-model", Input).placeholder == "gemini-2.5-flash"
+        assert app.screen.query_one("#mm-key", Input).value == ""
+
+        # Clicking Test with an unsaved key instructs user to Save to Vault first
+        app.screen.query_one("#mm-key", Input).value = "AIza-unsaved-key"
+        app.screen._on_test()
+        await pilot.pause(0.05)
+        status = str(app.screen.query_one("#mm-status", Static).content)
+        assert "save first" in status.lower()
+        assert "AIza-unsaved-key" not in status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(80, 24), (100, 30), (120, 34), (140, 46)])
+async def test_tui_model_manager_no_clipped_buttons_and_status_visible(
+    size: tuple[int, int],
+) -> None:
+    from textual.widgets import Button
+    from tui.app import KairosApp
+    from tui.client import FakeKairosClient
+    from tui.screens import ModelManagerScreen
+
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("m")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, ModelManagerScreen)
+
+        dlg = app.screen.query_one("#model-manager-dialog")
+        status = app.screen.query_one("#mm-status")
+        assert status.region.y >= dlg.region.y
+        assert status.region.bottom <= dlg.region.bottom
+
+        for bar_id in ("#mm-preset-bar", "#mm-actions"):
+            bar = app.screen.query_one(bar_id)
+            for btn in bar.query(Button):
+                assert btn.region.right <= bar.region.right, (
+                    f"{btn.id} clipped at {size}: {btn.region} > {bar.region}"
+                )
+                assert btn.region.bottom <= bar.region.bottom, (
+                    f"{btn.id} vertically clipped at {size}: {btn.region} > {bar.region}"
+                )
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_uses_saved_provider_store_and_vault_not_env(tmp_path: Path) -> None:
+    from orchestrator.model_provider import build_configured_model_provider
+
+    vault_path = tmp_path / "secrets.enc"
+    key_path = tmp_path / "secrets.key"
+    providers_path = tmp_path / "providers.json"
+
+    vault = EncryptedLocalSecretStore(vault_path, key_path)
+    secret_key = "AIza-ORCH-VAULT-SECRET-7777"
+    await vault.put(provider_secret_ref("gemini"), secret_key)
+
+    store = ProviderStore(providers_path)
+    store.save(
+        {
+            "gemini": ProviderProfile(
+                provider_id="gemini",
+                display_name="Gemini",
+                kind="gemini_native",
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                default_model="gemini-2.5-flash",
+                api_key_ref=provider_secret_ref("gemini"),
+                api_key_masked=mask_api_key(secret_key),
+                available_models=["gemini-2.5-flash", "gemini-2.5-pro"],
+                max_retries=0,
+            ),
+        },
+        RoutingConfig(default_provider_id="gemini", default_model_id="gemini-2.5-flash"),
+    )
+
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"parts": [{"text": "orchestrator reply"}]},
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+            },
+        )
+
+    env = {
+        "KAIROS_VAULT_PATH": str(vault_path),
+        "KAIROS_VAULT_KEY_PATH": str(key_path),
+        "KAIROS_PROVIDERS_PATH": str(providers_path),
+        # Must NOT override saved ProviderStore configuration
+        "KAIROS_OPENAI_API_KEY": "sk-env-ignored",
+    }
+    provider = build_configured_model_provider(
+        env,
+        transport=httpx.MockTransport(handler),
+    )
+    assert provider is not None
+    assert provider.provider_id == "gemini"
+
+    resp = await provider.complete(_sample_request())
+    assert resp.content == "orchestrator reply"
+    assert resp.model_id == "gemini-2.5-flash"
+    assert len(seen) == 1
+    assert seen[0].headers["x-goog-api-key"] == secret_key
+    assert "authorization" not in {k.lower() for k in seen[0].headers}
+    assert seen[0].url.path.endswith("/models/gemini-2.5-flash:generateContent")
+    assert secret_key not in json.dumps(resp.model_dump(mode="json"))
+    assert secret_key not in providers_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_router_task_override_never_silently_falls_back_to_default(tmp_path: Path) -> None:
+    vault = EncryptedLocalSecretStore(tmp_path / "vault.bin", tmp_path / "vault.key")
+    await vault.put(provider_secret_ref("p_default"), "key-default-secret")
+    await vault.put(provider_secret_ref("p_task"), "key-task-secret")
+
+    store = ProviderStore(tmp_path / "providers.json")
+    store.save(
+        {
+            "p_default": ProviderProfile(
+                provider_id="p_default",
+                display_name="Default",
+                kind="openai_compatible",
+                base_url="https://default.example.test/v1",
+                default_model="model-d",
+                api_key_ref=provider_secret_ref("p_default"),
+                max_retries=0,
+            ),
+            "p_task": ProviderProfile(
+                provider_id="p_task",
+                display_name="Task",
+                kind="openai_compatible",
+                base_url="https://task.example.test/v1",
+                default_model="model-t",
+                api_key_ref=provider_secret_ref("p_task"),
+                max_retries=0,
+            ),
+        },
+        RoutingConfig(
+            default_provider_id="p_default",
+            default_model_id="model-d",
+            task_models={"triage": {"provider_id": "p_task", "model_id": "model-t"}},
+            explicit_fallbacks=[],
+        ),
+    )
+
+    called_hosts: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        called_hosts.append(req.url.host)
+        if "task.example.test" in req.url.host:
+            return httpx.Response(429, json={"error": "rate limited"})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "should not happen"}}]},
+        )
+
+    router = ModelRouter(store, secret_store=vault, transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderError):
+        await router.route_complete(
+            _sample_request(), [{"role": "user", "content": "hi"}], task_kind="triage"
+        )
+    # MUST NOT have silently fallen back to p_default!
+    assert called_hosts == ["task.example.test"]
+
+
+def test_build_gateway_from_store_rejects_incompatible_model(tmp_path: Path) -> None:
+    from model_gateway.prompts import builtin_prompts
+
+    from model_gateway import ProviderConfigError, build_gateway_from_store
+
+    store = ProviderStore(tmp_path / "providers.json")
+    store.save(
+        {
+            "gemini": ProviderProfile(
+                provider_id="gemini",
+                display_name="Gemini",
+                kind="gemini_native",
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                default_model="gpt-4o-mini",
+                available_models=["gemini-2.5-flash"],
+            ),
+        },
+        RoutingConfig(default_provider_id="gemini", default_model_id="gpt-4o-mini"),
+    )
+    with pytest.raises(ProviderConfigError, match="not listed as available"):
+        build_gateway_from_store(store, builtin_prompts())

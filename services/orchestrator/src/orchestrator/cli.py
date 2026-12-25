@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from evidence.object_store import LocalContentObjectStore
 
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
-from orchestrator.model_provider import model_provider_from_env
+from orchestrator.model_provider import build_configured_model_provider
 from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
 from orchestrator.worker_client import WorkerClient
@@ -30,7 +30,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         factory,
         worker,
         object_store=LocalContentObjectStore(settings.object_root),
-        model_provider=model_provider_from_env(),
+        model_provider=build_configured_model_provider(),
     )
     if args.once:
         print(f"advanced={runner.run_once()}")
