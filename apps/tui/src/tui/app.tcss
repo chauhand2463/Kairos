@@ -791,7 +791,7 @@ Toast.-error {
     color: #eef2f6;
 }
 
-.filter-chip.-active {
+.filter-chip.-selected {
     background: #162436;
     color: #38bdf8;
     border: solid #38bdf8;
