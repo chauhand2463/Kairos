@@ -28,6 +28,7 @@ from contracts.cve import TechnologyCves
 from contracts.enums import (
     AssetKind,
     AssetState,
+    EngagementType,
     ErrorCode,
     LoginType,
     MappingStatus,
@@ -220,6 +221,12 @@ class CreateAssessmentRequest(ContractModel):
     # Domains to map before the scan. None skips asset mapping.
     discovery: DiscoveryScope | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    # Real-world bug bounty engagement metadata.
+    program_name: str = ""
+    authorization_source: str = ""
+    program_policy_reference: str | None = None
+    evidence_of_authorization: str | None = None
+    engagement_type: EngagementType = EngagementType.LAB
 
     @field_validator("discovery")
     @classmethod
@@ -271,6 +278,22 @@ class CreateAssessmentRequest(ContractModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_real_world_metadata(self) -> Self:
+        if self.engagement_type is EngagementType.REAL_WORLD:
+            missing = []
+            if not self.program_name.strip():
+                missing.append("program_name")
+            if not self.authorization_source.strip():
+                missing.append("authorization_source")
+            if not self.evidence_of_authorization:
+                missing.append("evidence_of_authorization")
+            if missing:
+                raise ValueError(
+                    f"REAL_WORLD engagements require: {', '.join(missing)}"
+                )
+        return self
+
 
 class ScopeUpdateRequest(ContractModel):
     target: EngagementTarget
@@ -295,6 +318,28 @@ class ScopeUpdateRequest(ContractModel):
 
 class CancelAssessmentRequest(ContractModel):
     reason: str = Field(default="Cancelled by operator", min_length=1, max_length=500)
+
+
+class RevokeAssessmentRequest(ContractModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class WorkerTokenRequest(ContractModel):
+    scope: str = Field(min_length=1, max_length=500)
+    ttl_seconds: int = Field(default=300, ge=60, le=3600)
+
+    @field_validator("scope")
+    @classmethod
+    def _validate_scope(cls, value: str) -> str:
+        from contracts.validation import validate_explicit_origin
+        return validate_explicit_origin(value)
+
+
+class WorkerTokenResponse(ContractModel):
+    token: str
+    grant_id: str
+    scope: str
+    expires_at: str
 
 
 class PreflightCheck(ContractModel):

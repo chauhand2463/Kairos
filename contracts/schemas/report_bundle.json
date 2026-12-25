@@ -284,6 +284,11 @@
         "authorization": {
           "$ref": "#/$defs/AuthorizationGrant"
         },
+        "authorization_source": {
+          "default": "",
+          "title": "Authorization Source",
+          "type": "string"
+        },
         "constraints": {
           "$ref": "#/$defs/EngagementConstraints"
         },
@@ -301,6 +306,22 @@
         "engagement_id": {
           "title": "Engagement Id",
           "type": "string"
+        },
+        "engagement_type": {
+          "$ref": "#/$defs/EngagementType",
+          "default": "LAB"
+        },
+        "evidence_of_authorization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Of Authorization"
         },
         "notes": {
           "anyOf": [
@@ -322,6 +343,23 @@
           "minItems": 1,
           "title": "Permitted Profiles",
           "type": "array"
+        },
+        "program_name": {
+          "default": "",
+          "title": "Program Name",
+          "type": "string"
+        },
+        "program_policy_reference": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program Policy Reference"
         },
         "scan_profile": {
           "$ref": "#/$defs/ScanProfile",
@@ -389,6 +427,14 @@
       "title": "EngagementTarget",
       "type": "object",
       "x-schema-version": "1.0"
+    },
+    "EngagementType": {
+      "enum": [
+        "LAB",
+        "REAL_WORLD"
+      ],
+      "title": "EngagementType",
+      "type": "string"
     },
     "ErrorCode": {
       "enum": [

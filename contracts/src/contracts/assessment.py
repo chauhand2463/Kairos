@@ -14,6 +14,7 @@ from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     ActionType,
     AssessmentState,
+    EngagementType,
     LoginType,
     ScanProfile,
     SessionTokenSource,
@@ -178,6 +179,12 @@ class EngagementRules(ContractModel):
     allow_weaponized: bool = False
     discovery: DiscoveryScope | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    # Real-world bug bounty engagement metadata.
+    program_name: str = ""
+    authorization_source: str = ""
+    program_policy_reference: str | None = None
+    evidence_of_authorization: str | None = None
+    engagement_type: EngagementType = EngagementType.LAB
 
     @field_validator("engagement_id")
     @classmethod

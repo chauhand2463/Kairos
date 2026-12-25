@@ -232,7 +232,12 @@
     },
     "discovery": null,
     "engagement_id": "eng_001",
+    "engagement_type": "LAB",
+    "evidence_of_authorization": null,
     "notes": "Lab engagement only.",
+    "authorization_source": "",
+    "program_name": "",
+    "program_policy_reference": null,
     "permitted_profiles": [
       "anonymous",
       "user_a",

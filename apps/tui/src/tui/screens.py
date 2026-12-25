@@ -1073,6 +1073,12 @@ class ModelManagerScreen(ModalScreen[None]):
         if not pid or not model:
             self._set_status("Provider ID and Model ID are required.", color=COLOR_DANGER)
             return
+        if not any(p.get("provider_id") == pid for p in self._providers):
+            self._set_status(
+                f"Provider '{pid}' isn't saved yet. Save it first, then set it as default.",
+                color=COLOR_DANGER,
+            )
+            return
         try:
             self._client.update_provider_routing(
                 {
@@ -1095,6 +1101,12 @@ class ModelManagerScreen(ModalScreen[None]):
         if not task_kind or not pid or not model:
             self._set_status(
                 "Task kind, provider ID, and model ID are required.", color=COLOR_DANGER
+            )
+            return
+        if not any(p.get("provider_id") == pid for p in self._providers):
+            self._set_status(
+                f"Provider '{pid}' isn't saved yet. Save it first, then route task '{task_kind}'.",
+                color=COLOR_DANGER,
             )
             return
         try:

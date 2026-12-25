@@ -51,6 +51,7 @@ from contracts.assessment import (
     DEFAULT_ALLOWED_CATEGORIES,
     DiscoveryScope,
     EngagementConstraints,
+    EngagementType,
 )
 from contracts.audit import AuditEvent
 from contracts.base import ContractModel
@@ -687,6 +688,7 @@ class KairosApp(App[None]):
         self._event_filter = ""
         self._event_category = "ALL"
         self._create_scan_profile: ScanProfile = ScanProfile.PASSIVE
+        self._create_engagement_type: EngagementType = EngagementType.LAB
         self._evidence_view_mode: str = "pretty"
         self._current_evidence_view: Any = None
         self._findings_list: list[Finding] = []
@@ -1120,6 +1122,40 @@ class KairosApp(App[None]):
                             value="172.16.0.0/12",
                             placeholder="172.16.0.0/12",
                             disabled=True,
+                        )
+                        yield Label("Engagement mode", classes="field-label")
+                        with Horizontal(id="create-engagement-mode-bar"):
+                            for mode_id, mode_label in (
+                                ("lab", "LAB"),
+                                ("real_world", "REAL WORLD"),
+                            ):
+                                mode_cls = (
+                                    "filter-chip -active"
+                                    if mode_id == "lab"
+                                    else "filter-chip"
+                                )
+                                yield Button(
+                                    mode_label, id=f"create-mode-{mode_id}", classes=mode_cls
+                                )
+                        yield Label("Program name", classes="field-label")
+                        yield Input(
+                            id="create-program-name",
+                            placeholder="e.g. Myntra Bug Bounty Program",
+                        )
+                        yield Label("Authorization source", classes="field-label")
+                        yield Input(
+                            id="create-auth-source",
+                            placeholder="e.g. HackerOne, Bugcrowd, direct email",
+                        )
+                        yield Label("Program policy reference", classes="field-label")
+                        yield Input(
+                            id="create-policy-ref",
+                            placeholder="URL or ticket ref for program policy",
+                        )
+                        yield Label("Evidence of authorization", classes="field-label")
+                        yield Input(
+                            id="create-auth-evidence",
+                            placeholder="ticket/email ref proving authorization",
                         )
                 with Vertical(classes="form-col"):
                     yield Label("Domains to map (optional)", classes="field-label")
@@ -1989,6 +2025,21 @@ class KairosApp(App[None]):
             self.query_one(f"#{bid}", Button).set_class(prof is selected, "-active")
         self._update_create_preview()
 
+    @on(Button.Pressed, "#create-mode-lab, #create-mode-real_world")
+    def _on_create_mode_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        mode_map = {
+            "create-mode-lab": EngagementType.LAB,
+            "create-mode-real_world": EngagementType.REAL_WORLD,
+        }
+        selected = mode_map.get(button_id)
+        if selected is None:
+            return
+        self._create_engagement_type = selected
+        for bid, mode in mode_map.items():
+            self.query_one(f"#{bid}", Button).set_class(mode is selected, "-active")
+        self._update_create_preview()
+
     @on(Button.Pressed, "#create-reset")
     def _reset_create_form(self) -> None:
         self.query_one("#create-name", Input).value = ""
@@ -2002,8 +2053,14 @@ class KairosApp(App[None]):
         self.query_one("#create-domains", Input).value = ""
         self.query_one("#create-excluded", Input).value = ""
         self._create_scan_profile = ScanProfile.PASSIVE
+        self._create_engagement_type = EngagementType.LAB
         for bid in ("create-prof-passive", "create-prof-active", "create-prof-deep"):
             self.query_one(f"#{bid}", Button).set_class(bid == "create-prof-passive", "-active")
+        for bid, mode in (
+            ("create-mode-lab", EngagementType.LAB),
+            ("create-mode-real_world", EngagementType.REAL_WORLD),
+        ):
+            self.query_one(f"#{bid}", Button).set_class(mode is self._create_engagement_type, "-active")
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-submit")
@@ -2057,6 +2114,11 @@ class KairosApp(App[None]):
                 allowed_private_cidrs=cidrs,
                 scan_profile=self._create_scan_profile,
                 constraints=constraints,
+                program_name=self.query_one("#create-program-name", Input).value.strip(),
+                authorization_source=self.query_one("#create-auth-source", Input).value.strip(),
+                program_policy_reference=self.query_one("#create-policy-ref", Input).value.strip() or None,
+                evidence_of_authorization=self.query_one("#create-auth-evidence", Input).value.strip() or None,
+                engagement_type=self._create_engagement_type,
                 discovery=DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
                 if domains
                 else None,
@@ -2110,6 +2172,13 @@ class KairosApp(App[None]):
         profile_color = (
             ACCENT_CYAN if self._create_scan_profile is ScanProfile.PASSIVE else COLOR_WARNING
         )
+        mode_label = self._create_engagement_type.value.title().replace("_", " ")
+        mode_color = COLOR_SUCCESS if self._create_engagement_type is EngagementType.LAB else COLOR_WARNING
+        program_name = self.query_one("#create-program-name", Input).value.strip()
+        auth_source = self.query_one("#create-auth-source", Input).value.strip()
+        evidence = self.query_one("#create-auth-evidence", Input).value.strip()
+        auth_ready = bool(program_name and auth_source and evidence) if self._create_engagement_type is EngagementType.REAL_WORLD else True
+        auth_status = f"[{COLOR_SUCCESS if auth_ready else COLOR_WARNING}]auth complete[/]" if self._create_engagement_type is EngagementType.REAL_WORLD else ""
         domains = self._create_list("#create-domains")
         excluded = self._create_list("#create-excluded")
         mapping = f"[{TEXT_MUTED}]off[/]"
@@ -2127,7 +2196,8 @@ class KairosApp(App[None]):
             f"[{TEXT_SECONDARY}]Approver:[/] {markup(approver)}   "
             f"[{TEXT_SECONDARY}]Window:[/] {markup(hours)}h   "
             f"[{TEXT_SECONDARY}]Profile:[/] [bold {profile_color}]{markup(profile_label)}[/] "
-            f"[{TEXT_MUTED}](non-destructive)[/]\n"
+            f"[{TEXT_MUTED}](non-destructive)[/]   "
+            f"[{TEXT_SECONDARY}]Mode:[/] [bold {mode_color}]{markup(mode_label)}[/] {auth_status}\n"
             f"[{TEXT_SECONDARY}]Scope:[/] [{ACCENT_TEAL}]{markup(origin)}{markup(path)}[/]   "
             f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
             f"[{TEXT_SECONDARY}]Target check:[/] [bold {kind_color}]{markup(target_kind)}[/] "

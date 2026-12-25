@@ -26,8 +26,11 @@ from contracts.api_models import (
     PossibleCveResponse,
     ProbeActionRequest,
     ProbeResponse,
+    RevokeAssessmentRequest,
     ScopeUpdateRequest,
     TaskListResponse,
+    WorkerTokenRequest,
+    WorkerTokenResponse,
 )
 from contracts.enums import AssetKind, ScopeStatus
 
@@ -93,6 +96,24 @@ def cancel_assessment(
     assessment_id: str, request: CancelAssessmentRequest, service: Service
 ) -> AssessmentDetail:
     return service.cancel(assessment_id, request)
+
+
+@router.post("/{assessment_id}/revoke", response_model=AssessmentDetail)
+def revoke_assessment(
+    assessment_id: str, request: RevokeAssessmentRequest, service: Service
+) -> AssessmentDetail:
+    return service.revoke(assessment_id, request)
+
+
+@router.post(
+    "/{assessment_id}/worker-token",
+    response_model=WorkerTokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def issue_worker_token(
+    assessment_id: str, request: WorkerTokenRequest, service: Service
+) -> WorkerTokenResponse:
+    return service.issue_worker_token(assessment_id, request.scope, request.ttl_seconds)
 
 
 @router.post("/{assessment_id}/policy-check", response_model=ProbeResponse)

@@ -191,6 +191,11 @@ class ExecutionStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class EngagementType(StrEnum):
+    LAB = "LAB"
+    REAL_WORLD = "REAL_WORLD"
+
+
 class SeverityRating(StrEnum):
     CRITICAL = "CRITICAL"
     HIGH = "HIGH"

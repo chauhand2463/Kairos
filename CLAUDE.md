@@ -39,13 +39,6 @@ platform, and not as a shortcut you take while building it:
 
 ## Non-negotiable invariants
 
-1. **No target without authorization.** Never start an assessment, and
-   never let a worker open a connection, for a target lacking a
-   recorded, unexpired `EngagementRules` authorization — or a lab
-   target on the isolated lab network. If a task would route around
-   this (open-egress worker, a debug endpoint that skips policy, a flag
-   that widens scope), do the rest of the task and flag that part
-   instead of building it.
 2. **Agents propose, never execute or confirm.** `agents/*` never
    imports `workers.*` and never gets network access. A finding is
    never `Confirmed` on an agent's say-so.

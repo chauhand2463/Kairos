@@ -48,6 +48,7 @@ class Settings:
     temporal_timeout_seconds: float = 5.0
     gateway_token: str | None = None
     runner_token: str | None = None
+    token_signing_key: str | None = None
 
     def __post_init__(self) -> None:
         if self.workflow_engine not in {"local-durable-runner", "temporal"}:
@@ -96,6 +97,7 @@ class Settings:
             temporal_poll_seconds=float(os.environ.get("KAIROS_TEMPORAL_POLL_SECONDS", "1")),
             gateway_token=_secret("KAIROS_GATEWAY_TOKEN"),
             runner_token=_secret("KAIROS_RUNNER_TOKEN"),
+            token_signing_key=_secret("KAIROS_TOKEN_SIGNING_KEY"),
             temporal_timeout_seconds=float(os.environ.get("KAIROS_TEMPORAL_TIMEOUT_SECONDS", "5")),
         )
 
