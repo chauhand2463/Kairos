@@ -1511,3 +1511,52 @@ def test_the_workflow_knows_every_final_state() -> None:
     """An unknown one would keep its workflow running forever."""
 
     assert {state.value for state in TERMINAL_ASSESSMENT_STATES} == TERMINAL_STATE_NAMES
+
+
+def test_seed_intent_preserves_normal_and_exact_limit_purpose() -> None:
+    from orchestrator.runner import _seed_intent
+
+    from contracts.action import Target
+
+    short_target = Target(origin="http://juice-shop:3000", path="/api/Challenges", method="GET")
+    short_intent = _seed_intent(ASSESSMENT_ID, short_target)
+    assert short_intent.purpose == (
+        "Authorized passive GET /api/Challenges under anonymous through egress proxy"
+    )
+
+    # Construct path yielding purpose of exact length 300.
+    prefix = "Authorized passive GET "
+    suffix = " under anonymous through egress proxy"
+    exact_path = "/" + "a" * (300 - len(prefix) - len(suffix) - 1)
+    exact_target = Target(origin="http://juice-shop:3000", path=exact_path, method="GET")
+    exact_intent = _seed_intent(ASSESSMENT_ID, exact_target)
+    assert len(exact_intent.purpose) == 300
+    assert not exact_intent.purpose.endswith("...")
+
+
+def test_seed_intent_truncates_overlong_discovered_path_to_300_chars() -> None:
+    from orchestrator.runner import _seed_intent
+
+    from contracts.action import Target
+
+    long_path = "/assets/" + ("segment-" * 60) + "end"
+    target = Target(origin="http://juice-shop:3000", path=long_path, method="GET")
+    intent = _seed_intent(ASSESSMENT_ID, target)
+
+    assert len(intent.purpose) == 300
+    assert intent.purpose.startswith("Authorized passive GET /assets/segment-")
+    assert intent.purpose.endswith("...")
+    # Re-validate through Pydantic model explicitly.
+    validated = ActionIntent.model_validate(intent.model_dump())
+    assert validated.purpose == intent.purpose
+
+
+def test_seed_intent_handles_root_path_without_invalid_purpose() -> None:
+    from orchestrator.runner import _seed_intent
+
+    from contracts.action import Target
+
+    target = Target(origin="http://juice-shop:3000", path="/", method="GET")
+    intent = _seed_intent(ASSESSMENT_ID, target)
+    assert intent.purpose == "Authorized passive GET / under anonymous through egress proxy"
+    assert 1 <= len(intent.purpose) <= 300

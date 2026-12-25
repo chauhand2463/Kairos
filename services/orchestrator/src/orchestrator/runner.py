@@ -144,6 +144,9 @@ def _seed_intent(
         if profile.session_header_template is not None:
             header_templates[profile.session_header] = profile.session_header_template
     owner = "anonymous" if profile is None else profile.profile_id
+    purpose = f"Authorized passive GET {target.path} under {owner} through egress proxy"
+    if len(purpose) > 300:
+        purpose = f"{purpose[:297]}..."
     return ActionIntent(
         action_id=deterministic_id("act", *scope),
         assessment_id=assessment_id,
@@ -152,7 +155,7 @@ def _seed_intent(
         target=target,
         auth_profile=owner,
         risk_level=RiskLevel.PASSIVE,
-        purpose=f"Authorized passive GET {target.path} under {owner} through egress proxy",
+        purpose=purpose,
         expected_evidence=["http_exchange"],
         timeout_seconds=15,
         header_secret_refs=header_secret_refs,
