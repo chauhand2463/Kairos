@@ -22,6 +22,7 @@ CHECK_CORS_CREDENTIALS = "cors_credentials"
 CHECK_REFLECTED_XSS = "reflected_xss"
 CHECK_SQL_ERROR = "sql_error"
 CHECK_OPEN_REDIRECT = "open_redirect"
+CHECK_OBJECT_ACCESS = "object_access"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,7 @@ CLASSIFICATION_TABLE: dict[str, ClassificationEntry] = {
     CHECK_DEBUG_DISCLOSURE: ClassificationEntry("CWE-209", "A05:2021 - Security Misconfiguration"),
     CHECK_DIRECTORY_LISTING: ClassificationEntry("CWE-548", "A05:2021 - Security Misconfiguration"),
     CHECK_CORS_CREDENTIALS: ClassificationEntry("CWE-942", "A05:2021 - Security Misconfiguration"),
+    CHECK_OBJECT_ACCESS: ClassificationEntry("CWE-639", "A01:2021 - Broken Access Control"),
 }
 
 

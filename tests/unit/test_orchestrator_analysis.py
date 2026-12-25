@@ -11,17 +11,20 @@ from orchestrator.analysis import (
     CHECK_CORS_CREDENTIALS,
     CHECK_DEBUG_DISCLOSURE,
     CHECK_DIRECTORY_LISTING,
+    CHECK_OBJECT_ACCESS,
     CHECK_OPEN_REDIRECT,
     CHECK_REFLECTED_XSS,
     CHECK_SECURITY_HEADERS,
     CHECK_SQL_ERROR,
     CHECK_VERSION_DISCLOSURE,
     detect_active_issue,
+    detect_object_access_issues,
     detect_passive_issues,
     issues_to_findings,
 )
 
 from contracts.enums import ConfidenceStatus, SeverityRating
+from contracts.evidence import EvidenceContext
 from tests.fixtures.samples import sample_evidence
 
 
@@ -236,3 +239,71 @@ def test_artifact_accepts_plain_body_bytes_for_direct_parsing() -> None:
     )
     # An empty body is not HTML, so no header finding is fabricated.
     assert issues == ()
+
+
+class _Obj:
+    def __init__(self, object_value: str, owning_profile: str | None) -> None:
+        self.object_value = object_value
+        self.owning_profile = owning_profile
+
+
+def _viewer_evidence(viewer: str, suffix: str):  # type: ignore[no-untyped-def]
+    base = sample_evidence()
+    return base.model_copy(
+        update={
+            "evidence_id": f"ev_{suffix}",
+            "context": EvidenceContext(auth_profile=viewer),
+        }
+    )
+
+
+def test_object_owned_by_another_identity_is_a_probable_access_candidate() -> None:
+    body = _artifact(b'{"order":"ord_0001","owner":"alice"}', content_type="application/json")
+    issues = detect_object_access_issues(
+        [_Obj("ord_0001", "user_a")],
+        [_viewer_evidence("user_b", "b")],
+        read_response=lambda _evidence: body,
+    )
+    assert [issue.check_id for issue in issues] == [CHECK_OBJECT_ACCESS]
+    assert issues[0].confidence is ConfidenceStatus.PROBABLE
+    assert issues[0].cwe == "CWE-639"
+    # The recorded object value is shown; no credential or session value is.
+    assert "ord_0001" in issues[0].title
+
+
+def test_objects_viewed_by_their_owner_or_anonymous_owners_are_not_violations() -> None:
+    body = _artifact(b'{"order":"ord_0001"}', content_type="application/json")
+    own = detect_object_access_issues(
+        [_Obj("ord_0001", "user_a")],
+        [_viewer_evidence("user_a", "a")],
+        read_response=lambda _evidence: body,
+    )
+    anonymous_owned = detect_object_access_issues(
+        [_Obj("ord_0001", None)],
+        [_viewer_evidence("user_b", "b")],
+        read_response=lambda _evidence: body,
+    )
+    assert own == []
+    assert anonymous_owned == []
+
+
+def test_generic_short_values_and_error_pages_never_become_candidates() -> None:
+    short = _artifact(b'{"id":"1"}', content_type="application/json")
+    assert (
+        detect_object_access_issues(
+            [_Obj("1", "user_a")],
+            [_viewer_evidence("user_b", "b")],
+            read_response=lambda _evidence: short,
+        )
+        == []
+    )
+    error_page = _artifact(b"ord_0001 not found", status=404)
+    assert (
+        detect_object_access_issues(
+            [_Obj("ord_0001", "user_a")],
+            [_viewer_evidence("user_b", "b")],
+            read_response=lambda _evidence: error_page,
+        )
+        == []
+    )
+

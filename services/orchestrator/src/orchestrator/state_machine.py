@@ -9,14 +9,24 @@ from contracts.enums import TERMINAL_ASSESSMENT_STATES, AssessmentState
 PHASE1_FORWARD: dict[AssessmentState, frozenset[AssessmentState]] = {
     AssessmentState.CREATED: frozenset({AssessmentState.PREFLIGHT}),
     AssessmentState.PREFLIGHT: frozenset({AssessmentState.AUTHORIZED}),
-    AssessmentState.AUTHORIZED: frozenset({AssessmentState.EXECUTION}),
-    AssessmentState.EXECUTION: frozenset({AssessmentState.COMPLETED}),
+    AssessmentState.AUTHORIZED: frozenset({AssessmentState.AUTHENTICATION}),
+    AssessmentState.AUTHENTICATION: frozenset({AssessmentState.CONTEXT_BUILD}),
+    AssessmentState.CONTEXT_BUILD: frozenset({AssessmentState.PLANNING}),
+    AssessmentState.PLANNING: frozenset({AssessmentState.EXECUTION}),
+    AssessmentState.EXECUTION: frozenset({AssessmentState.VALIDATION}),
+    AssessmentState.VALIDATION: frozenset({AssessmentState.CORRELATION}),
+    AssessmentState.CORRELATION: frozenset({AssessmentState.REPORTING}),
+    AssessmentState.REPORTING: frozenset({AssessmentState.COMPLETED}),
 }
 # Asset mapping is optional, and a gap in it must show in the final state (ADR 019).
+# Mapping rejoins the lifecycle at AUTHENTICATION, not EXECUTION directly: session
+# establishment, context build and planning still have to happen. The mapping-gap
+# terminal is also reachable from REPORTING, where completeness is finally judged.
 _MAPPING: dict[AssessmentState, frozenset[AssessmentState]] = {
     AssessmentState.AUTHORIZED: frozenset({AssessmentState.DISCOVERY}),
-    AssessmentState.DISCOVERY: frozenset({AssessmentState.EXECUTION}),
+    AssessmentState.DISCOVERY: frozenset({AssessmentState.AUTHENTICATION}),
     AssessmentState.EXECUTION: frozenset({AssessmentState.COMPLETED_WITH_LIMITATIONS}),
+    AssessmentState.REPORTING: frozenset({AssessmentState.COMPLETED_WITH_LIMITATIONS}),
 }
 
 _FAILURE_STATES = frozenset({AssessmentState.BLOCKED, AssessmentState.FAILED})

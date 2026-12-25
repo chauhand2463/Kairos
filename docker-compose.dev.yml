@@ -302,6 +302,9 @@ services:
       KAIROS_TEMPORAL_NAMESPACE: default
       KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
       KAIROS_RUNNER_RECONCILE_SECONDS: "2"
+      # The runner mints the short-lived proxy tokens workers present to the
+      # egress proxy; the same key is shared with the API and egress-proxy.
+      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
       # Optional live model provider and Langfuse tracing. Empty values keep
       # the runner fully deterministic: no API key means no provider is built
       # and hypothesis generation stays on the deterministic path.
@@ -356,7 +359,8 @@ services:
     command:
       - kairos-worker
     environment:
-      KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
+      # The worker no longer holds proxy-token signing material: the runner
+      # mints a short-lived token per request for the exact destination.
       KAIROS_PROXY_URL: http://egress-proxy:8118
       KAIROS_WORKER_TOKEN: ${KAIROS_WORKER_TOKEN:-aihacker_dev_only_worker_token}
       KAIROS_OBJECT_ROOT: /app/.kairos/objects

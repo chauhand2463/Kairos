@@ -20,7 +20,7 @@ from orchestrator.mapping import STAGES, mapping_task_id, stop_mapping
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.redaction import redact_bytes
 from policy_engine.secrets import EncryptedLocalSecretStore
-from policy_engine.validators import engagement_violations
+from policy_engine.validators import Violation, engagement_violations
 
 from aihacker_database import InvalidTransition, RecordNotFound, UnitOfWorkFactory
 from api.services.inventory import build_inventory_snapshot
@@ -73,8 +73,10 @@ from contracts.enums import (
     ActionType,
     AssessmentState,
     AssetKind,
+    ErrorCode,
     LoginType,
     MappingStatus,
+    RiskLevel,
     ScanProfile,
     ScopeStatus,
     TaskStatus,
@@ -660,12 +662,12 @@ class AssessmentService:
         with self._uow_factory() as unit:
             row = self._require(unit, assessment_id)
             if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
-                raise InvalidTransition(
-                    f"cannot revoke assessment in {row.assessment.state.value}"
-                )
+                raise InvalidTransition(f"cannot revoke assessment in {row.assessment.state.value}")
             unit.assessments.transition(
                 assessment_id,
-                expected=[state for state in AssessmentState if state not in TERMINAL_ASSESSMENT_STATES],
+                expected=[
+                    state for state in AssessmentState if state not in TERMINAL_ASSESSMENT_STATES
+                ],
                 new_state=AssessmentState.CANCELLED,
                 terminal_reason=request.reason,
                 paused=False,
@@ -786,6 +788,7 @@ class AssessmentService:
                 UsageState(requests_used=row.requests_used),
                 NetFacts(),
                 now,
+                require_approval_for=(RiskLevel.STATE_CHANGING,),
             )
             unit.audit.append(
                 event_type="POLICY_DECISION",
@@ -837,6 +840,52 @@ class AssessmentService:
                 assessment_id,
                 exc_info=True,
             )
+
+    def scope_check(self, assessment_id: str) -> dict[str, Any]:
+        """Re-validate the recorded engagement authorization right now.
+
+        Pure read: reports expiry, revocation, category overlap and origin
+        problems without changing any state. The operator runs it against a
+        program whose policy may have changed mid-engagement.
+        """
+
+        now = self._clock()
+        with self._uow_factory() as unit:
+            row = self._require(unit, assessment_id)
+            rules = self._rules(unit, assessment_id)
+            violations = engagement_violations(rules, now=now)
+            if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
+                violations = (
+                    *violations,
+                    Violation(
+                        code=ErrorCode.ASSESSMENT_INTERRUPTED,
+                        message=(
+                            f"assessment is terminal ({row.assessment.state.value}); "
+                            "no further activity is authorized"
+                        ),
+                    ),
+                )
+            unit.audit.append(
+                event_type="SCOPE_CHECK",
+                actor="operator",
+                action="scope_check",
+                timestamp=now,
+                assessment_id=assessment_id,
+                payload={
+                    "state": row.assessment.state.value,
+                    "expires_at": rules.authorization.expires_at.isoformat(),
+                    "violations": [item.message for item in violations],
+                },
+            )
+        return {
+            "assessment_id": assessment_id,
+            "state": row.assessment.state.value,
+            "expires_at": rules.authorization.expires_at.isoformat(),
+            "valid": not violations,
+            "violations": [
+                {"code": item.code.value, "message": item.message} for item in violations
+            ],
+        }
 
     def _require(self, unit: Any, assessment_id: str) -> Any:
         row = unit.assessments.get_for_update(assessment_id)

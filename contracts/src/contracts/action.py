@@ -57,6 +57,11 @@ class ActionIntent(ContractModel):
     timeout_seconds: int = Field(default=15, ge=1, le=120)
     scope_reference: str | None = None
     body_secret_refs: dict[str, str] = Field(default_factory=dict)
+    # Non-secret literal body values authored by the deterministic planner
+    # (e.g. injection canaries for observed form fields). Never credential
+    # values: those travel only through ``body_secret_refs``.
+    body_values: dict[str, str] = Field(default_factory=dict)
+    body_content_type: str = "application/json"
     header_secret_refs: dict[str, str] = Field(default_factory=dict)
     header_templates: dict[str, str] = Field(default_factory=dict)
 
@@ -87,6 +92,19 @@ class ActionIntent(ContractModel):
             validate_parameter_name(name): validate_secret_ref(ref) for name, ref in values.items()
         }
 
+    @field_validator("body_values")
+    @classmethod
+    def _validate_body_values(cls, values: dict[str, str]) -> dict[str, str]:
+        return {validate_parameter_name(name): value for name, value in values.items()}
+
+    @field_validator("body_content_type")
+    @classmethod
+    def _validate_body_content_type(cls, value: str) -> str:
+        allowed = ("application/json", "application/x-www-form-urlencoded")
+        if value not in allowed:
+            raise ValueError(f"body_content_type must be one of {allowed}")
+        return value
+
     @field_validator("header_secret_refs", "header_templates")
     @classmethod
     def _validate_header_maps(cls, values: dict[str, str]) -> dict[str, str]:
@@ -102,4 +120,8 @@ class ActionIntent(ContractModel):
                 raise ValueError("header templates must contain a '{value}' placeholder")
             if "\r" in template or "\n" in template:
                 raise ValueError("header templates must not contain line breaks")
+        if self.body_values and self.body_secret_refs:
+            raise ValueError(
+                "an intent carries either literal body values or credential references, never both"
+            )
         return self

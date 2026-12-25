@@ -8,11 +8,13 @@ import hmac
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.object_store import LocalContentObjectStore
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
+from policy_engine.redaction import redact_bytes
 from policy_engine.secrets import EncryptedLocalSecretStore
 
 from contracts.action import ActionIntent
@@ -73,13 +75,16 @@ class ProxyClient:
             request.model_dump(mode="json"),
             job_id=request.assessment_id,
             scope=request.origin,
+            proxy_token=request.proxy_token,
         )
         report = payload.get("report")
         if not isinstance(report, dict):
             raise RuntimeError("proxy preflight response is missing the report")
         return report
 
-    def forward(self, payload: dict[str, Any]) -> ForwardResponse:
+    def forward(
+        self, payload: dict[str, Any], *, proxy_token: str | None = None
+    ) -> ForwardResponse:
         intent = payload.get("intent")
         target = intent.get("target", {}) if isinstance(intent, dict) else {}
         return ForwardResponse.model_validate(
@@ -88,6 +93,7 @@ class ProxyClient:
                 payload,
                 job_id=str(payload.get("assessment_id", "")),
                 scope=str(target.get("origin", "")) if isinstance(target, dict) else "",
+                proxy_token=proxy_token,
             )
         )
 
@@ -102,9 +108,17 @@ class ProxyClient:
         )
 
     def _post(
-        self, path: str, payload: dict[str, Any], *, job_id: str, scope: str
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        job_id: str,
+        scope: str,
+        proxy_token: str | None = None,
     ) -> dict[str, Any]:
-        token = self._proxy_token(job_id, scope)
+        # A runner-minted token always wins: the worker then needs no signing
+        # key at all, and the token is bound to exactly one destination.
+        token = proxy_token or self._proxy_token(job_id, scope)
         headers = {PROXY_AUTH_HEADER: f"Bearer {token}" if token else ""}
         try:
             if self._transport is None:
@@ -152,7 +166,9 @@ class Worker:
     def preflight(self, request: PreflightRequest) -> dict[str, Any]:
         return self._proxy.preflight(request)
 
-    def authenticate(self, profile: AuthProfile) -> dict[str, Any]:
+    def authenticate(
+        self, profile: AuthProfile, *, proxy_token: str | None = None
+    ) -> dict[str, Any]:
         fixed_clock = self._clock
         clock: Callable[[], datetime] | None = None
         if fixed_clock is not None:
@@ -163,6 +179,7 @@ class Worker:
             self._objects,
             self._settings,
             clock=clock,
+            proxy_token=proxy_token,
         )
         result, evidence = service.authenticate(profile)
         return {
@@ -170,7 +187,9 @@ class Worker:
             "evidence": [item.model_dump(mode="json") for item in evidence],
         }
 
-    def execute(self, intent: ActionIntent) -> dict[str, Any]:
+    def execute(
+        self, intent: ActionIntent, *, proxy_token: str | None = None
+    ) -> dict[str, Any]:
         now = self._clock or datetime.now(UTC)
         headers = resolve_headers(
             self._secrets,
@@ -184,13 +203,23 @@ class Worker:
                 for name, ref in intent.body_secret_refs.items()
             }
             body_b64 = base64.b64encode(canonical_json_bytes(resolved_body)).decode("ascii")
+        elif intent.body_values:
+            if intent.body_content_type == "application/x-www-form-urlencoded":
+                encoded = urlencode(intent.body_values).encode("utf-8")
+            else:
+                encoded = canonical_json_bytes(intent.body_values)
+            body_b64 = base64.b64encode(encoded).decode("ascii")
+        headers = dict(headers)
+        if body_b64 is not None:
+            headers.setdefault("content-type", intent.body_content_type)
         payload = self._proxy.forward(
             {
                 "assessment_id": intent.assessment_id,
                 "intent": intent.model_dump(mode="json"),
                 "headers": headers,
                 "body_b64": body_b64,
-            }
+            },
+            proxy_token=proxy_token,
         )
         decision = payload.decision
         request_bytes = sanitize_request_bytes(
@@ -239,6 +268,23 @@ class Worker:
                     response_hash=sha256_hex(response_bytes),
                 ),
                 observed_at=now,
+            )
+            # Persist the pre-redacted combined view so evidence previews and
+            # reports read a stored artifact instead of re-redacting raw bytes.
+            redacted = (
+                b"=== REQUEST (REDACTED) ===\n"
+                + redact_bytes(request_bytes)
+                + b"\n\n=== RESPONSE (REDACTED) ===\n"
+                + redact_bytes(response_bytes)
+            )
+            redacted_key = (
+                f"raw/{intent.assessment_id}/{intent.action_id}/redacted.txt"
+            )
+            asyncio.run(
+                self._objects.put(redacted_key, redacted, "text/plain; charset=utf-8")
+            )
+            evidence = evidence.model_copy(
+                update={"redacted_ref": f"object://{redacted_key}"}
             )
 
         status = ExecutionStatus.SUCCEEDED
@@ -342,7 +388,7 @@ def create_worker_app(
     @router.post("/authenticate", dependencies=[Depends(authorized)])
     def authenticate(request: AuthenticateRequest) -> dict[str, Any]:
         try:
-            return worker.authenticate(request.profile)
+            return worker.authenticate(request.profile, proxy_token=request.proxy_token)
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -356,7 +402,7 @@ def create_worker_app(
                 detail="invalid ActionIntent",
             ) from exc
         try:
-            return worker.execute(intent)
+            return worker.execute(intent, proxy_token=request.proxy_token)
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 

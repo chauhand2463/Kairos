@@ -38,11 +38,15 @@ async def capture_http_evidence(
     integrity: EvidenceIntegrity = build_integrity(raw_request, raw_response)
     req_key = f"assessments/{assessment_id}/evidence/{evidence_id}/request.http"
     req_obj = await object_store.put(req_key, raw_request, "application/http")
+    if req_obj.sha256 != integrity.request_hash:
+        raise OSError(f"stored request digest does not match captured bytes: {req_key}")
 
     resp_ref: str | None = None
     if raw_response is not None:
         resp_key = f"assessments/{assessment_id}/evidence/{evidence_id}/response.http"
         resp_obj = await object_store.put(resp_key, raw_response, "application/http")
+        if resp_obj.sha256 != integrity.response_hash:
+            raise OSError(f"stored response digest does not match captured bytes: {resp_key}")
         resp_ref = resp_obj.object_ref
 
     redacted_req = redact_bytes(raw_request)

@@ -41,7 +41,7 @@ from contracts.enums import (
     SeverityRating,
     TaskStatus,
 )
-from contracts.evidence import Evidence, EvidenceArtifacts
+from contracts.evidence import Evidence, EvidenceArtifacts, EvidenceContext
 from contracts.execution import ExecutionResult
 from contracts.policy import PolicyDecision
 from contracts.task import Task
@@ -257,6 +257,10 @@ def test_bounded_discovery_creates_one_passive_task_per_allowed_path() -> None:
         "TASK_STATUS_CHANGED",
         "TASK_STATUS_CHANGED",
         "PASSIVE_TARGETS_DISCOVERED",
+        # The lifecycle chain: AUTHENTICATION -> CONTEXT_BUILD -> PLANNING -> EXECUTION.
+        "ASSESSMENT_STATE_CHANGED",
+        "ASSESSMENT_STATE_CHANGED",
+        "ASSESSMENT_STATE_CHANGED",
         "ASSESSMENT_STATE_CHANGED",
     ]
 
@@ -302,6 +306,10 @@ def test_happy_path_executes_each_target_once_then_finishes() -> None:
         "POLICY_DECISION",
         "EXECUTION_COMPLETED",
         "EVIDENCE_CAPTURED",
+        # Completion walks VALIDATION -> CORRELATION -> REPORTING -> COMPLETED.
+        "ASSESSMENT_STATE_CHANGED",
+        "ASSESSMENT_STATE_CHANGED",
+        "ASSESSMENT_STATE_CHANGED",
         "ASSESSMENT_STATE_CHANGED",
         "ASSESSMENT_COMPLETED",
     ]
@@ -939,6 +947,101 @@ def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
     assert unchanged.proof.verified is False
     assert "FINDING_CONFIRMED" not in store.event_types
     assert store.validations == {}
+
+
+def test_object_access_skill_records_a_probable_cross_identity_finding() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    request = b'{"method":"GET"}'
+    response = _response_artifact(b'{"order":"ord_0001","status":"shipped"}')
+    evidence = _evidence_for_artifacts(intent, request, response, suffix="viewer")
+    evidence = evidence.model_copy(update={"context": EvidenceContext(auth_profile="user_b")})
+    store.evidence[evidence.evidence_id] = evidence
+    artifacts = {"raw/viewer/request.json": request, "raw/viewer/response.json": response}
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    with FakeUnitOfWorkFactory(store)() as unit:
+        unit.objects.upsert(
+            assessment_id=ASSESSMENT_ID,
+            object_type="order",
+            object_value="ord_0001",
+            owning_profile="user_a",
+        )
+        runner._record_object_access(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+
+    findings = list(store.findings_by_id.values())
+    assert len(findings) == 1
+    assert findings[0].classification.cwe == "CWE-639"
+    assert findings[0].confidence.status is ConfidenceStatus.PROBABLE
+    assert findings[0].proof.verified is False
+    assert "FINDING_RECORDED" in store.event_types
+
+
+def test_validator_records_verdict_and_upgrades_a_verified_hypothesis() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    intent = build_intents(ASSESSMENT_ID, rules)[0]
+    request = b'{"method":"GET"}'
+    response = _response_artifact(b"<html></html>")
+    evidence = _evidence_for_artifacts(intent, request, response, suffix="seed")
+    store.evidence[evidence.evidence_id] = evidence
+    artifacts = {"raw/seed/request.json": request, "raw/seed/response.json": response}
+    with FakeUnitOfWorkFactory(store)() as unit:
+        unit.tasks.create(
+            Task(
+                task_id=intent.task_id,
+                assessment_id=ASSESSMENT_ID,
+                status=TaskStatus.PENDING,
+                objective=intent.purpose,
+                auth_profile_id=intent.auth_profile,
+                risk_level=intent.risk_level,
+                expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+                created_at=UNIT_TEST_NOW,
+                updated_at=UNIT_TEST_NOW,
+            )
+        )
+        route_id = unit.routes.upsert(
+            assessment_id=ASSESSMENT_ID,
+            method="GET",
+            path_template="/api/search",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+            observed_url="https://shop.example.test:443/api/search?q=test",
+        )
+        unit.parameters.upsert(
+            assessment_id=ASSESSMENT_ID,
+            route_id=route_id,
+            name="q",
+            location="QUERY",
+            observed_type="STRING",
+            source="response_link",
+            owning_profile="anonymous",
+            evidence_ref=evidence.evidence_id,
+            first_seen_at=UNIT_TEST_NOW,
+        )
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+
+    assert runner.propose_hypotheses(ASSESSMENT_ID) == 1
+    hypothesis = next(iter(store.hypotheses_by_id.values()))
+    # Integrity-verified, scope-consistent evidence upgrades SUSPECTED to PROBABLE.
+    assert hypothesis.status is ConfidenceStatus.PROBABLE
+    assert len(store.validations) == 1
+    record = next(iter(store.validations.values()))
+    assert record.result.verdict is ConfidenceStatus.PROBABLE
+    assert record.result.checks["agent_claim_ignored"] is True
+    # Without an independent differential control nothing can be CONFIRMED here.
+    assert record.result.checks["independent_control_present"] is False
+    assert "HYPOTHESIS_VALIDATED" in store.event_types
 
 
 def test_agent_loop_persists_only_evidence_backed_suspected_hypotheses() -> None:

@@ -18,6 +18,8 @@ from contracts.assessment import EngagementRules
 from contracts.enums import RISK_RANK, ErrorCode, RiskLevel, ScanProfile
 from contracts.validation import host_in_domain, normalize_hostname, origin_matches
 
+READ_ONLY_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
+
 SCAN_PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
     ScanProfile.PASSIVE: RiskLevel.PASSIVE,
     ScanProfile.ACTIVE: RiskLevel.CONTROLLED,
@@ -246,4 +248,9 @@ def intent_violations(
         violations.append(_scope(f"resolved address {resolved_address!r} is not permitted"))
     if intent.risk_level is RiskLevel.STATE_CHANGING and not rules.constraints.state_modification:
         violations.append(_unauthorized("STATE_CHANGING actions require state_modification=true"))
+    method = intent.target.method.upper()
+    if method not in READ_ONLY_METHODS and intent.risk_level is not RiskLevel.STATE_CHANGING:
+        violations.append(
+            _unauthorized(f"method {method} can change state; it requires STATE_CHANGING risk")
+        )
     return tuple(violations)

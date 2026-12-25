@@ -94,7 +94,9 @@ class ScriptedForwarder:
         self.responses = list(responses)
         self.payloads: list[dict[str, Any]] = []
 
-    def forward(self, payload: dict[str, Any]) -> ForwardResponse:
+    def forward(
+        self, payload: dict[str, Any], *, proxy_token: str | None = None
+    ) -> ForwardResponse:
         self.payloads.append(payload)
         if not self.responses:
             raise AssertionError("unexpected proxy forward")

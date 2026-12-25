@@ -621,6 +621,9 @@ class FakeValidationRepository:
         self._store.validations[record.validation_id] = record
         return record
 
+    def get(self, validation_id: str) -> ValidationRecord | None:
+        return self._store.validations.get(validation_id)
+
     def list(self, assessment_id: str) -> list[ValidationRecord]:
         return [
             record

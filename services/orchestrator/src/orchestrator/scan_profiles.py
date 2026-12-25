@@ -198,10 +198,21 @@ def _checks_for(candidate: ProbeCandidate, rules: EngagementRules) -> tuple[str,
             and candidate.name.lower() in _REDIRECT_PARAMETER_NAMES
         ):
             checks.append(CHECK_OPEN_REDIRECT)
+    elif candidate.location in (ParameterLocation.FORM, ParameterLocation.BODY):
+        # Observed form/body fields are probed with planner-authored canaries
+        # (``body_values``): deterministic literals, never credential values.
+        if candidate.observed_type in (ParameterType.STRING, ParameterType.UNKNOWN):
+            checks.append(CHECK_REFLECTED_XSS)
+        if candidate.observed_type in (
+            ParameterType.STRING,
+            ParameterType.INTEGER,
+            ParameterType.NUMBER,
+            ParameterType.UNKNOWN,
+        ):
+            checks.append(CHECK_SQL_ERROR)
     else:
-        # FORM/BODY/HEADER/COOKIE values travel as secret references or
-        # plaintext bodies the contract forbids; the deterministic planner
-        # never invents them.
+        # HEADER/COOKIE values are transport-controlled (auth, session);
+        # injecting planner literals there would corrupt identity context.
         return ()
     allowed = set(rules.constraints.allowed_categories)
     prohibited = set(rules.constraints.prohibited_categories)
@@ -234,16 +245,26 @@ def probe_signal(intent: ActionIntent) -> tuple[str, str, str] | None:
             return CHECK_REFLECTED_XSS, decoded, f"path[{index}]"
         if re.fullmatch(r"kx[0-9a-f]{16}'", decoded):
             return CHECK_SQL_ERROR, decoded, f"path[{index}]"
+    # Body probes: the planner carries its canaries as literal body values.
+    for name, value in intent.body_values.items():
+        if value.startswith("<kx") and value.endswith(">"):
+            return CHECK_REFLECTED_XSS, value, name
+        if re.fullmatch(r"kx[0-9a-f]{16}'", value):
+            return CHECK_SQL_ERROR, value, name
     return None
 
 
-def control_action_id(assessment_id: str, check_id: str, path: str) -> str:
-    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path]))[:20]
+def control_action_id(assessment_id: str, check_id: str, path: str, method: str = "GET") -> str:
+    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path, method]))[
+        :20
+    ]
     return f"act_{digest}"
 
 
-def control_task_id(assessment_id: str, check_id: str, path: str) -> str:
-    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path]))[:20]
+def control_task_id(assessment_id: str, check_id: str, path: str, method: str = "GET") -> str:
+    digest = sha256_hex(canonical_json_bytes([assessment_id, "control", check_id, path, method]))[
+        :20
+    ]
     return f"tsk_{digest}"
 
 
@@ -283,6 +304,46 @@ def plan_control_probes(
             canonical_json_bytes([assessment_id, "control-value", check_id, probe.target.path])
         )[:16]
         control_value = _control_value(check_id, digest)
+        if probe.body_values:
+            # Body probe: the control differs from the test only in the probed
+            # field's value; the URL stays identical.
+            body = dict(probe.body_values)
+            body[parameter] = control_value
+            intent = ActionIntent(
+                action_id=control_action_id(
+                    assessment_id, check_id, probe.target.path, probe.target.method
+                ),
+                task_id=control_task_id(
+                    assessment_id, check_id, probe.target.path, probe.target.method
+                ),
+                assessment_id=assessment_id,
+                action_type=ActionType.HTTP_REQUEST,
+                target=Target(
+                    origin=probe.target.origin,
+                    path=probe.target.path,
+                    method=probe.target.method,
+                ),
+                auth_profile=probe.auth_profile,
+                # A form submission can create or change data: state-changing.
+                risk_level=RiskLevel.STATE_CHANGING,
+                purpose=(
+                    f"Differential control for {check_id} on "
+                    f"{urlsplit(probe.target.path).path} parameter {parameter!r}"
+                )[:300],
+                expected_evidence=["http_exchange"],
+                timeout_seconds=15,
+                scope_reference=None,
+                body_values=body,
+                body_content_type=probe.body_content_type,
+                header_secret_refs=dict(probe.header_secret_refs),
+                header_templates=dict(probe.header_templates),
+            )
+            if intent_violations(rules, intent, now=now):
+                continue
+            if intent.action_id not in seen:
+                seen.add(intent.action_id)
+                controls.append(intent)
+            continue
         parts = urlsplit(probe.target.path)
         slot = _PATH_SLOT_RE.fullmatch(parameter)
         if slot is not None:
@@ -306,20 +367,27 @@ def plan_control_probes(
             path = f"{parts.path or '/'}?{urlencode(pairs)}"
         if len(path) > 2000 or not path_allowed(rules, path):
             continue
-        action_id = control_action_id(assessment_id, check_id, probe.target.path)
+        action_id = control_action_id(
+            assessment_id, check_id, probe.target.path, probe.target.method
+        )
         if action_id in seen:
             continue
         seen.add(action_id)
         intent = ActionIntent(
             action_id=action_id,
-            task_id=control_task_id(assessment_id, check_id, probe.target.path),
+            task_id=control_task_id(
+                assessment_id, check_id, probe.target.path, probe.target.method
+            ),
             assessment_id=assessment_id,
             action_type=ActionType.HTTP_REQUEST,
             target=Target(origin=probe.target.origin, path=path, method=probe.target.method),
             # The control replays under the same identity as its probe, so the
-            # differential compares like with like.
+            # differential compares like with like; POST controls are
+            # state-changing for the same reason their probes are.
             auth_profile=probe.auth_profile,
-            risk_level=_CHECK_RISK[check_id],
+            risk_level=(
+                RiskLevel.STATE_CHANGING if probe.body_values else _CHECK_RISK[check_id]
+            ),
             purpose=(
                 f"Differential control for {check_id} on "
                 f"{urlsplit(probe.target.path).path} parameter {parameter!r}"
@@ -393,32 +461,58 @@ def plan_active_probes(
                 continue
             header_secret_refs, header_templates = session
             auth_profile = candidate.owning_profile
-        if candidate.method.upper() != "GET":
+        method_upper = candidate.method.upper()
+        is_body_probe = candidate.location in (ParameterLocation.FORM, ParameterLocation.BODY)
+        # Query/path probes stay GET (as before). A POST can change state, so
+        # policy requires STATE_CHANGING risk and the state_modification
+        # opt-in; body probes therefore only exist on the deepest profile.
+        if is_body_probe:
+            if method_upper != "POST":
+                continue
+            if not (
+                rules.constraints.state_modification
+                and profile_at_least(profile, ScanProfile.WEAPONIZED)
+            ):
+                continue
+            method = "POST"
+        elif method_upper != "GET":
             continue
+        else:
+            method = "GET"
         for check_id in _checks_for(candidate, rules):
             if len(intents) >= cap:
                 break
             canary = _canary(check_id, assessment_id, candidate.observed_url, candidate.name)
-            if candidate.location is ParameterLocation.PATH:
+            body_values: dict[str, str] = {}
+            body_content_type = "application/json"
+            if is_body_probe:
+                # The form action path carries no canary; the body does.
+                path = urlsplit(candidate.observed_url).path or "/"
+                body_values = {candidate.name: canary}
+                body_content_type = "application/x-www-form-urlencoded"
+            elif candidate.location is ParameterLocation.PATH:
                 path = _path_with_path_parameter(candidate.observed_url, candidate.name, canary)
             else:
                 path = _path_with_parameter(candidate.observed_url, candidate.name, canary)
             if path is None or not path_allowed(rules, path):
                 continue
-            key = (candidate.method.upper(), path, check_id)
+            key = (method, path, check_id)
             if key in seen:
                 continue
             seen.add(key)
             scope = [assessment_id, "active", check_id, path, auth_profile]
+            if is_body_probe:
+                scope.append("body")
             digest = sha256_hex(canonical_json_bytes(scope))[:20]
             intent = ActionIntent(
                 action_id=f"act_{digest}",
                 assessment_id=assessment_id,
                 task_id=f"tsk_{digest}",
                 action_type=ActionType.HTTP_REQUEST,
-                target=Target(origin=candidate.origin, path=path, method="GET"),
+                target=Target(origin=candidate.origin, path=path, method=method),
                 auth_profile=auth_profile,
-                risk_level=_CHECK_RISK[check_id],
+                # A form submission can create or change data: state-changing.
+                risk_level=(RiskLevel.STATE_CHANGING if is_body_probe else _CHECK_RISK[check_id]),
                 purpose=(
                     f"Controlled {check_id} probe of parameter {candidate.name!r} "
                     f"on {urlsplit(candidate.observed_url).path} under {auth_profile}"
@@ -426,6 +520,8 @@ def plan_active_probes(
                 expected_evidence=["http_exchange"],
                 timeout_seconds=15,
                 scope_reference=None,
+                body_values=body_values,
+                body_content_type=body_content_type,
                 header_secret_refs=dict(header_secret_refs),
                 header_templates=dict(header_templates),
             )

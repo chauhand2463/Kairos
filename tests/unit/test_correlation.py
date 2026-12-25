@@ -88,6 +88,19 @@ def test_confirmed_inputs_reach_the_full_score() -> None:
     assert all(check.passed for check in assessment.checks)
 
 
+def test_unreproduced_control_caps_the_status_at_probable() -> None:
+    assessment = assess_confidence(
+        ConfidenceInputs(
+            evidence_refs=2,
+            evidence_verified=True,
+            reproducible=False,
+            differential_proven=True,
+            scope_certainty=1.0,
+        )
+    )
+    assert assessment.status is ConfidenceStatus.PROBABLE
+
+
 def test_missing_evidence_caps_the_status_at_suspected() -> None:
     assessment = assess_confidence(
         ConfidenceInputs(

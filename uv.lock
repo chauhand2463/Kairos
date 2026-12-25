@@ -264,10 +264,16 @@ version = "0.1.0"
 source = { editable = "services/knowledge_ingestion" }
 dependencies = [
     { name = "aihacker-contracts" },
+    { name = "aihacker-cve-intelligence" },
+    { name = "aihacker-database" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "aihacker-contracts", editable = "contracts" }]
+requires-dist = [
+    { name = "aihacker-contracts", editable = "contracts" },
+    { name = "aihacker-cve-intelligence", editable = "services/cve_intelligence" },
+    { name = "aihacker-database", editable = "infrastructure/database" },
+]
 
 [[package]]
 name = "aihacker-model-gateway"

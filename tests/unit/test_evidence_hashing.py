@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from datetime import UTC, datetime
 
+import pytest
+from evidence.capture import capture_http_evidence
 from evidence.hashing import (
     build_integrity,
     canonical_json_bytes,
@@ -13,6 +17,36 @@ from evidence.hashing import (
 )
 from hypothesis import given, settings
 from hypothesis import strategies as st
+
+from contracts.interfaces import StoredObject
+
+
+class _WrongDigestStore:
+    async def put(self, key: str, data: bytes, content_type: str) -> StoredObject:
+        return StoredObject(
+            object_ref=f"object://{key}",
+            sha256="0" * 64,
+            size_bytes=len(data),
+            content_type=content_type,
+        )
+
+
+def test_capture_rejects_store_that_returns_a_different_digest() -> None:
+    with pytest.raises(OSError, match="does not match"):
+        asyncio.run(
+            capture_http_evidence(
+                _WrongDigestStore(),
+                evidence_id="ev_001",
+                assessment_id="asmt_001",
+                task_id="task_001",
+                url="https://shop.example.test/",
+                method="GET",
+                auth_profile="anonymous",
+                raw_request=b"GET / HTTP/1.1\r\n\r\n",
+                raw_response=b"HTTP/1.1 200 OK\r\n\r\n",
+                observed_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
 
 
 def test_sha256_known_vectors() -> None:

@@ -53,10 +53,11 @@ from contracts.finding import (
 from contracts.interfaces import ModelProvider, ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
-from correlation import ConfidenceInputs, assess_confidence, scope_certainty
+from correlation import ConfidenceInputs, assess_confidence, correlate_findings, scope_certainty
 from orchestrator.analysis import (
     active_marker,
     detect_active_issue,
+    detect_object_access_issues,
     detect_passive_issues,
     finding_id_for,
     issues_to_findings,
@@ -83,7 +84,11 @@ from orchestrator.state_machine import (
     require_transition,
 )
 from orchestrator.worker_client import WorkerClient, WorkerUnavailable
-from verification import DifferentialArtifacts, validate_differential
+from verification import (
+    DifferentialArtifacts,
+    DeterministicEvidenceValidator,
+    validate_differential,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +128,30 @@ def _object_key(ref: str) -> str:
     if not ref.startswith(prefix):
         raise ValueError(f"not an object reference: {ref!r}")
     return ref[len(prefix) :]
+
+
+class _ReadOnlyObjectStore:
+    """Adapt the runner's synchronous object reader to the async ObjectStore protocol.
+
+    Only ``get``/``exists`` are implemented because evidence validation is a
+    pure read path; writes always go through the worker's real store.
+    """
+
+    def __init__(self, reader: Callable[[str], bytes]) -> None:
+        self._reader = reader
+
+    async def put(self, key: str, data: bytes, content_type: str) -> Any:  # pragma: no cover
+        raise NotImplementedError("validation never writes evidence objects")
+
+    async def get(self, key: str) -> bytes:
+        return self._reader(key)
+
+    async def exists(self, key: str) -> bool:
+        try:
+            self._reader(key)
+        except (KeyError, OSError, ValueError):
+            return False
+        return True
 
 
 def _seed_intent(
@@ -669,11 +698,15 @@ class Phase1Runner:
                     "paths": [intent.target.path for intent in intents],
                 },
             )
-            self._transition(
+            self._walk_chain(
                 unit,
                 assessment_id,
-                expected=[state],
-                new=AssessmentState.EXECUTION,
+                (
+                    AssessmentState.AUTHENTICATION,
+                    AssessmentState.CONTEXT_BUILD,
+                    AssessmentState.PLANNING,
+                    AssessmentState.EXECUTION,
+                ),
                 now=now,
             )
         return True
@@ -1101,7 +1134,9 @@ class Phase1Runner:
             if signal is None:
                 continue
             check_id, canary, parameter = signal
-            control_id = control_action_id(assessment_id, check_id, intent.target.path)
+            control_id = control_action_id(
+                assessment_id, check_id, intent.target.path, intent.target.method
+            )
             control_execution = by_action.get(control_id)
             if (
                 control_execution is None
@@ -1264,10 +1299,12 @@ class Phase1Runner:
         now: datetime,
     ) -> int:
         persisted = 0
+        new_hypotheses: list[Any] = []
         for hypothesis in result.hypotheses:
             if unit.hypotheses.get(hypothesis.hypothesis_id) is not None:
                 continue
             unit.hypotheses.upsert(hypothesis)
+            new_hypotheses.append(hypothesis)
             persisted += 1
             self._event(
                 unit,
@@ -1281,8 +1318,85 @@ class Phase1Runner:
                     "model_used": result.model_used,
                 },
             )
+        if new_hypotheses:
+            self._validate_new_hypotheses(unit, assessment_id, new_hypotheses, now)
         self._persist_provenance(unit, context, result, now)
         return persisted
+
+    def _validate_new_hypotheses(
+        self,
+        unit: Any,
+        assessment_id: str,
+        hypotheses: list[Any],
+        now: datetime,
+    ) -> None:
+        """Run the deterministic evidence validator over freshly proposed hypotheses.
+
+        An agent's claim is never treated as verification: the validator
+        re-hashes the declared evidence bytes and records the verdict as an
+        append-only ValidationRecord. A PROBABLE verdict upgrades the
+        hypothesis from SUSPECTED; CONFIRMED stays unreachable here because
+        only a differential control (``_confirm_findings``) can confirm.
+        """
+
+        if self._object_reader is None and self._objects is None:
+            return
+        reader = (
+            self._object_reader
+            if self._object_reader is not None
+            else (lambda key: asyncio.run(self._objects.get(key)))
+        )
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            # An async caller would need a thread offload; hypotheses stay
+            # SUSPECTED and a later run validates them.
+            logger.debug("skipping hypothesis validation inside a running event loop")
+            return
+        validator = DeterministicEvidenceValidator(_ReadOnlyObjectStore(reader))
+        evidence_items = unit.evidence.list(assessment_id)
+        for hypothesis in hypotheses:
+            declared = [
+                item for item in evidence_items if item.evidence_id in hypothesis.evidence_refs
+            ]
+            try:
+                result = asyncio.run(validator.validate(hypothesis, tuple(declared)))
+            except Exception:
+                logger.warning(
+                    "hypothesis validation failed for %s",
+                    hypothesis.hypothesis_id,
+                    exc_info=True,
+                )
+                continue
+            validation_id = deterministic_id("val", hypothesis.hypothesis_id, result.validator)
+            if unit.validations.get(validation_id) is None:
+                unit.validations.create(
+                    ValidationRecord(
+                        validation_id=validation_id,
+                        assessment_id=assessment_id,
+                        result=result,
+                        created_at=now,
+                    )
+                )
+            if result.verdict is ConfidenceStatus.PROBABLE and (
+                hypothesis.status is ConfidenceStatus.SUSPECTED
+            ):
+                upgraded = hypothesis.model_copy(update={"status": ConfidenceStatus.PROBABLE})
+                unit.hypotheses.upsert(upgraded)
+                self._event(
+                    unit,
+                    assessment_id,
+                    now,
+                    "HYPOTHESIS_VALIDATED",
+                    {
+                        "hypothesis_id": hypothesis.hypothesis_id,
+                        "verdict": result.verdict.value,
+                        "validator": result.validator,
+                        "evidence_refs": list(result.evidence_refs),
+                    },
+                )
 
     def _persist_provenance(
         self,
@@ -1387,6 +1501,115 @@ class Phase1Runner:
                 return 0
             return self._persist_hypotheses(unit, assessment_id, context, result, now)
 
+    def _record_object_access(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> None:
+        """Execute the object-access skill over stored evidence and record findings.
+
+        Uses the inventory's objects (value + owning profile) and every
+        integrity-verified response: a response captured under a different
+        identity that still contains the object value becomes a PROBABLE
+        object-level authorization finding. No target I/O; only stored,
+        hash-verified exchanges are compared.
+        """
+
+        if self._object_reader is None and self._objects is None:
+            return
+        objects = unit.objects.list(assessment_id)
+        if not objects:
+            return
+        evidence_items = unit.evidence.list(assessment_id)
+        if not evidence_items:
+            return
+
+        def _read_response(evidence: Evidence) -> bytes | None:
+            ref = evidence.artifacts.response_ref
+            if ref is None:
+                return None
+            try:
+                request_bytes = self._read_object(evidence.artifacts.request_ref)
+                response_bytes = self._read_object(ref)
+            except (KeyError, OSError, ValueError):
+                return None
+            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+                return None
+            return response_bytes
+
+        issues = detect_object_access_issues(
+            objects, evidence_items, read_response=_read_response
+        )
+        if not issues:
+            return
+        recorded = 0
+        for finding in issues_to_findings(
+            issues,
+            assessment_id=assessment_id,
+            scope_certainty=scope_certainty(rules, issues[0].affected_url),
+        ):
+            if unit.findings.get(finding.finding_id) is not None:
+                continue
+            unit.findings.upsert(finding)
+            recorded += 1
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "FINDING_RECORDED",
+                {
+                    "finding_id": finding.finding_id,
+                    "title": finding.title,
+                    "severity": finding.severity.rating.value,
+                    "confidence": finding.confidence.status.value,
+                    "skill": "web.authz.object-access",
+                    "evidence_refs": list(finding.proof.evidence_refs),
+                },
+            )
+        if recorded:
+            logger.info(
+                "recorded %d object-access finding(s) for %s", recorded, assessment_id
+            )
+
+    def _correlate(self, unit: Any, assessment_id: str, now: datetime) -> None:
+        """Root-cause grouping over every stored finding (dedup visibility).
+
+        Finding ids are already deterministic per (check, endpoint, parameter),
+        so exact duplicates cannot be stored twice; this pass surfaces
+        higher-level duplicate clusters and links them in the audit chain so
+        reports can cite one root cause instead of N rows.
+        """
+
+        findings = unit.findings.list(assessment_id)
+        if len(findings) < 2:
+            return
+        groups = correlate_findings(
+            findings, vulnerability_class_for=lambda finding: finding.classification.cwe
+        )
+        clusters = [group for group in groups if group.is_duplicate_cluster]
+        if not clusters:
+            return
+        self._event(
+            unit,
+            assessment_id,
+            now,
+            "FINDINGS_CORRELATED",
+            {
+                "finding_count": len(findings),
+                "duplicate_clusters": len(clusters),
+                "clusters": [
+                    {
+                        "signature": group.signature,
+                        "finding_ids": [item.finding_id for item in group.findings],
+                        "cwe": group.findings[0].classification.cwe,
+                    }
+                    for group in clusters
+                ],
+            },
+        )
+
     def _complete(
         self,
         unit: Any,
@@ -1399,7 +1622,9 @@ class Phase1Runner:
         if any(execution is None for execution in executions) or len(executions) != len(intents):
             return False
         self._confirm_findings(unit, assessment_id, intents, executions, rules, now)
+        self._record_object_access(unit, assessment_id, rules, now)
         self._record_hypotheses(unit, assessment_id, now)
+        self._correlate(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]
         failed = next(
             (
@@ -1421,14 +1646,18 @@ class Phase1Runner:
                 if failed.error_code is not None
                 else "passive discovery execution did not succeed"
             )
-        self._transition(
+        self._walk_chain(
             unit,
             assessment_id,
-            expected=[AssessmentState.EXECUTION],
-            new=new_state,
+            (
+                AssessmentState.VALIDATION,
+                AssessmentState.CORRELATION,
+                AssessmentState.REPORTING,
+                new_state,
+            ),
             reason=reason,
-            now=now,
             finished=True,
+            now=now,
         )
         self._event(
             unit,
@@ -1464,6 +1693,39 @@ class Phase1Runner:
             )
             self._event(unit, assessment_id, now, event_type, {"reason": reason})
         return True
+
+    def _walk_chain(
+        self,
+        unit: Any,
+        assessment_id: str,
+        stops: Sequence[AssessmentState],
+        *,
+        reason: str | None = None,
+        finished: bool = False,
+        now: datetime,
+    ) -> None:
+        """Walk every intermediate lifecycle state before committing the last stop.
+
+        Each hop is validated by the state machine and recorded in the audit
+        chain, so AUTHENTICATION/CONTEXT_BUILD/PLANNING/VALIDATION/CORRELATION/
+        REPORTING are explicit, auditable phases of one activity instead of
+        dead enum members. The work for each phase stays where it was; only
+        the state bookkeeping becomes visible.
+        """
+
+        for stop in stops:
+            current = unit.assessments.get(assessment_id)
+            if current is None:
+                raise RunnerError(f"assessment {assessment_id!r} does not exist")
+            self._transition(
+                unit,
+                assessment_id,
+                expected=[current.assessment.state],
+                new=stop,
+                reason=reason if stop in TERMINAL_ASSESSMENT_STATES else None,
+                now=now,
+                finished=finished and stop in TERMINAL_ASSESSMENT_STATES,
+            )
 
     def _transition(
         self,

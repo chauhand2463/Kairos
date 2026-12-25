@@ -20,6 +20,19 @@ def _worker_token_from_env() -> str | None:
     return None
 
 
+def _signing_key_from_env() -> str | None:
+    """Read the proxy-token signing key (runner mints per-request worker tokens)."""
+
+    direct = os.environ.get("KAIROS_TOKEN_SIGNING_KEY")
+    if direct:
+        return direct
+    path = os.environ.get("KAIROS_TOKEN_SIGNING_KEY_FILE")
+    if path:
+        value = Path(path).read_text(encoding="utf-8").strip()
+        return value or None
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class RunnerSettings:
     database_url: str
@@ -32,6 +45,10 @@ class RunnerSettings:
     temporal_namespace: str = "default"
     temporal_task_queue: str = "kairos-assessments"
     reconcile_seconds: float = 2.0
+    # The runner mints short-lived proxy tokens per request so the worker never
+    # holds signing material; a None key keeps the legacy worker-side path.
+    token_signing_key: str | None = None
+    proxy_token_ttl_seconds: float = 120.0
 
     @classmethod
     def from_env(cls) -> RunnerSettings:
@@ -49,6 +66,10 @@ class RunnerSettings:
             temporal_namespace=os.environ.get("KAIROS_TEMPORAL_NAMESPACE", "default"),
             temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),
             reconcile_seconds=float(os.environ.get("KAIROS_RUNNER_RECONCILE_SECONDS", "2")),
+            token_signing_key=_signing_key_from_env(),
+            proxy_token_ttl_seconds=float(
+                os.environ.get("KAIROS_PROXY_TOKEN_TTL_SECONDS", "120")
+            ),
         )
 
     def __repr__(self) -> str:

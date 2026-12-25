@@ -67,7 +67,9 @@ class NullSecretStore:
 class Forwarder(Protocol):
     """Structural type for the proxy client used by the authentication service."""
 
-    def forward(self, payload: dict[str, Any]) -> ForwardResponse: ...
+    def forward(
+        self, payload: dict[str, Any], *, proxy_token: str | None = None
+    ) -> ForwardResponse: ...
 
 
 def _run(coro: Any) -> Any:
@@ -249,12 +251,16 @@ class AuthenticationService:
         settings: Any,
         *,
         clock: Callable[[], datetime] | None = None,
+        proxy_token: str | None = None,
     ) -> None:
         self._proxy = proxy
         self._secrets = secrets
         self._objects = objects
         self._settings = settings
         self._clock = clock or (lambda: datetime.now(UTC))
+        # Runner-minted token for the login URL's origin; used for both the
+        # login POST and the session probe against the same origin.
+        self._proxy_token = proxy_token
 
     def authenticate(self, profile: AuthProfile) -> tuple[AuthenticationResult, list[Evidence]]:
         """Run the declarative login recipe and return only references/evidence."""
@@ -306,7 +312,8 @@ class AuthenticationService:
                     "user-agent": "kairos-worker/0.1",
                 },
                 "body_b64": base64.b64encode(body).decode("ascii"),
-            }
+            },
+            proxy_token=self._proxy_token,
         )
         login_evidence = self._capture(
             profile,
@@ -364,7 +371,8 @@ class AuthenticationService:
                 "intent": probe_intent.model_dump(mode="json"),
                 "headers": probe_headers,
                 "body_b64": None,
-            }
+            },
+            proxy_token=self._proxy_token,
         )
         probe_evidence = self._capture(
             profile,

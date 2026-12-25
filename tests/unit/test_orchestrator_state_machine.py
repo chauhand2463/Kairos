@@ -23,7 +23,13 @@ FORWARD_CHAIN = [
     AssessmentState.CREATED,
     AssessmentState.PREFLIGHT,
     AssessmentState.AUTHORIZED,
+    AssessmentState.AUTHENTICATION,
+    AssessmentState.CONTEXT_BUILD,
+    AssessmentState.PLANNING,
     AssessmentState.EXECUTION,
+    AssessmentState.VALIDATION,
+    AssessmentState.CORRELATION,
+    AssessmentState.REPORTING,
     AssessmentState.COMPLETED,
 ]
 
@@ -33,16 +39,28 @@ def test_forward_chain_is_single_deterministic_path() -> None:
     while (following := next_phase1_state(chain[-1])) is not None:
         chain.append(following)
     assert chain == FORWARD_CHAIN
-    assert {
-        current: frozenset({following}) for current, following in pairwise(FORWARD_CHAIN)
-    } == PHASE1_FORWARD
+    for current, following in pairwise(FORWARD_CHAIN):
+        assert frozenset({following}) <= PHASE1_FORWARD[current]
+    # The mapping-gap terminal is an allowed extra exit from REPORTING.
+    assert (
+        AssessmentState.COMPLETED_WITH_LIMITATIONS in allowed_transitions(AssessmentState.REPORTING)
+    )
     assert missing_phase1_states(chain) == []
 
 
 def test_missing_states_reports_skipped_forward_states_in_order() -> None:
     assert missing_phase1_states(
         [AssessmentState.CREATED, AssessmentState.EXECUTION, AssessmentState.COMPLETED]
-    ) == [AssessmentState.PREFLIGHT, AssessmentState.AUTHORIZED]
+    ) == [
+        AssessmentState.PREFLIGHT,
+        AssessmentState.AUTHORIZED,
+        AssessmentState.AUTHENTICATION,
+        AssessmentState.CONTEXT_BUILD,
+        AssessmentState.PLANNING,
+        AssessmentState.VALIDATION,
+        AssessmentState.CORRELATION,
+        AssessmentState.REPORTING,
+    ]
     assert missing_phase1_states([]) == FORWARD_CHAIN
 
 
@@ -52,14 +70,23 @@ def test_missing_states_reports_skipped_forward_states_in_order() -> None:
         (AssessmentState.CREATED, AssessmentState.PREFLIGHT, True),
         (AssessmentState.CREATED, AssessmentState.AUTHORIZED, False),
         (AssessmentState.PREFLIGHT, AssessmentState.AUTHORIZED, True),
-        (AssessmentState.AUTHORIZED, AssessmentState.EXECUTION, True),
-        (AssessmentState.EXECUTION, AssessmentState.COMPLETED, True),
+        (AssessmentState.AUTHORIZED, AssessmentState.EXECUTION, False),
+        (AssessmentState.AUTHORIZED, AssessmentState.AUTHENTICATION, True),
+        (AssessmentState.AUTHENTICATION, AssessmentState.CONTEXT_BUILD, True),
+        (AssessmentState.CONTEXT_BUILD, AssessmentState.PLANNING, True),
+        (AssessmentState.PLANNING, AssessmentState.EXECUTION, True),
+        (AssessmentState.EXECUTION, AssessmentState.VALIDATION, True),
+        (AssessmentState.VALIDATION, AssessmentState.CORRELATION, True),
+        (AssessmentState.CORRELATION, AssessmentState.REPORTING, True),
+        (AssessmentState.REPORTING, AssessmentState.COMPLETED, True),
+        (AssessmentState.EXECUTION, AssessmentState.COMPLETED, False),
         (AssessmentState.EXECUTION, AssessmentState.AUTHORIZED, False),
+        (AssessmentState.DISCOVERY, AssessmentState.AUTHENTICATION, True),
+        (AssessmentState.DISCOVERY, AssessmentState.PLANNING, False),
         (AssessmentState.PREFLIGHT, AssessmentState.BLOCKED, True),
         (AssessmentState.EXECUTION, AssessmentState.FAILED, True),
         (AssessmentState.CREATED, AssessmentState.CANCELLED, True),
         (AssessmentState.DISCOVERY, AssessmentState.CANCELLED, True),
-        (AssessmentState.DISCOVERY, AssessmentState.PLANNING, False),
         (AssessmentState.COMPLETED, AssessmentState.CANCELLED, False),
         (AssessmentState.BLOCKED, AssessmentState.CREATED, False),
     ],

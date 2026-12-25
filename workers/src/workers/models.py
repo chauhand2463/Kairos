@@ -15,6 +15,9 @@ from contracts.validation import validate_explicit_origin, validate_id
 class PreflightRequest(ContractModel):
     assessment_id: str
     origin: str
+    # Short-lived proxy token minted by the runner for this exact destination.
+    # None keeps the legacy worker-side signing path.
+    proxy_token: str | None = None
 
     @field_validator("assessment_id")
     @classmethod
@@ -53,11 +56,15 @@ class ForwardRequest(ContractModel):
 
 class ExecuteRequest(ContractModel):
     intent: dict[str, Any]
+    # Runner-minted proxy token for the intent's destination (see PreflightRequest).
+    proxy_token: str | None = None
 
 
 class AuthenticateRequest(ContractModel):
     assessment_id: str
     profile: AuthProfile
+    # Runner-minted proxy token for the login URL's origin.
+    proxy_token: str | None = None
 
     @field_validator("assessment_id")
     @classmethod

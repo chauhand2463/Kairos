@@ -71,11 +71,23 @@
       "title": "Auth Profile",
       "type": "string"
     },
+    "body_content_type": {
+      "default": "application/json",
+      "title": "Body Content Type",
+      "type": "string"
+    },
     "body_secret_refs": {
       "additionalProperties": {
         "type": "string"
       },
       "title": "Body Secret Refs",
+      "type": "object"
+    },
+    "body_values": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Body Values",
       "type": "object"
     },
     "expected_evidence": {

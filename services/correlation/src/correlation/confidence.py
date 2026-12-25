@@ -135,7 +135,7 @@ def assess_confidence(inputs: ConfidenceInputs) -> ConfidenceAssessment:
     # Hard gates: a cap regardless of the arithmetic score.
     if inputs.evidence_refs == 0 or not inputs.evidence_verified:
         status = ConfidenceStatus.SUSPECTED
-    elif not inputs.differential_proven:
+    elif not inputs.differential_proven or not inputs.reproducible:
         status = ConfidenceStatus.PROBABLE
     else:
         status = ConfidenceStatus.CONFIRMED

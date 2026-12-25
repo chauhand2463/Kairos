@@ -33,6 +33,7 @@ def _rules(
     allowed_paths: list[str] | None = None,
     excluded_paths: list[str] | None = None,
     categories: list[str] | None = None,
+    state_modification: bool = False,
 ) -> EngagementRules:
     base = sample_engagement_rules()
     constraints = EngagementConstraints(
@@ -40,7 +41,7 @@ def _rules(
         max_concurrent_requests=5,
         max_total_requests=10_000,
         destructive_testing=False,
-        state_modification=False,
+        state_modification=state_modification,
         allowed_categories=categories
         or ["reconnaissance", "authorization", "injection", "access_control"],
         prohibited_categories=[],
@@ -85,6 +86,59 @@ def test_passive_profile_plans_no_active_probes() -> None:
     assert (
         plan_active_probes("asmt_001", _rules(ScanProfile.PASSIVE), [_candidate()], now=NOW) == []
     )
+
+
+def _form_candidate() -> ProbeCandidate:
+    return _candidate(
+        name="display_name",
+        location=ParameterLocation.FORM,
+        method="POST",
+        observed_url=f"{ORIGIN}/api/search",
+    )
+
+
+def test_form_probes_need_a_state_modifying_weaponized_engagement() -> None:
+    assert (
+        plan_active_probes("asmt_001", _rules(ScanProfile.ACTIVE), [_form_candidate()], now=NOW)
+        == []
+    )
+    no_state = _rules(ScanProfile.WEAPONIZED, allow_weaponized=True)
+    assert plan_active_probes("asmt_001", no_state, [_form_candidate()], now=NOW) == []
+
+
+def test_post_form_candidates_plan_body_probes_with_controls() -> None:
+    rules = _rules(ScanProfile.WEAPONIZED, allow_weaponized=True, state_modification=True)
+    probes = plan_active_probes("asmt_001", rules, [_form_candidate()], now=NOW)
+    assert probes
+    for intent in probes:
+        assert intent.target.method == "POST"
+        assert intent.target.path == "/api/search"
+        assert intent.risk_level is RiskLevel.STATE_CHANGING
+        assert intent.body_content_type == "application/x-www-form-urlencoded"
+        assert set(intent.body_values) == {"display_name"}
+    controls = plan_control_probes("asmt_001", rules, probes, now=NOW)
+    assert len(controls) == len(probes)
+    for probe, control in zip(probes, controls, strict=True):
+        signal = probe_signal(probe)
+        assert signal is not None
+        _check, canary, parameter = signal
+        assert control.target.method == "POST"
+        assert control.body_values[parameter] != canary
+        assert control.body_values[parameter].startswith("<ctl") or control.body_values[
+            parameter
+        ].startswith("kxctl")
+        # The control's own values must never look like a probe.
+        assert probe_signal(control) is None
+
+
+def test_query_candidates_stay_get_and_non_get_query_routes_are_not_probed() -> None:
+    intents = plan_active_probes(
+        "asmt_001",
+        _rules(ScanProfile.ACTIVE),
+        [_candidate(method="POST")],
+        now=NOW,
+    )
+    assert intents == []
 
 
 def test_active_profile_plans_only_bounded_controlled_observed_probes() -> None:
@@ -157,11 +211,11 @@ def test_templated_routes_are_not_probed() -> None:
     assert intents == []
 
 
-def test_non_get_routes_are_not_probed() -> None:
+def test_body_candidates_with_non_post_method_are_not_probed() -> None:
     intents = plan_active_probes(
         "asmt_001",
         _rules(ScanProfile.ACTIVE),
-        [_candidate(method="POST")],
+        [_candidate(name="f", location=ParameterLocation.FORM, method="PUT")],
         now=NOW,
     )
     assert intents == []

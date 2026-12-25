@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from rich.markup import escape
@@ -101,6 +101,7 @@ LOGO_COMPACT: tuple[str, ...] = (
 
 PULSE_FRAMES: tuple[str, ...] = ("●", "◉", "◎", "◉")
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+ORBITAL_GLYPHS: tuple[str, ...] = ("◐", "◓", "◑", "◒")
 
 SPLASH_STAGES: tuple[tuple[int, str], ...] = (
     (18, "Initializing assessment shell"),
@@ -132,6 +133,123 @@ def render_gradient_logo(lines: tuple[str, ...], phase: float) -> Text:
             stop = int((col_idx * 0.28 + row_idx * 0.55 + phase) % palette_len)
             rendered.append(char, style=f"bold {SPLASH_GRADIENT[stop]}")
     return rendered
+
+
+def render_codex_wordmark(
+    lines: tuple[str, ...], phase: float, *, reveal: float = 1.0
+) -> Text:
+    """Render the Kairos wordmark with a Codex-style scanline reveal and gradient shimmer."""
+
+    clamped = max(0.0, min(1.0, reveal))
+    if clamped >= 0.999:
+        return render_gradient_logo(lines, phase)
+
+    total_rows = max(1, len(lines))
+    scan_pos = clamped * total_rows
+    active_row = min(total_rows - 1, int(scan_pos))
+    palette_len = len(SPLASH_GRADIENT)
+    rendered = Text(no_wrap=True)
+    for row_idx, line in enumerate(lines):
+        if row_idx > 0:
+            rendered.append("\n")
+        if row_idx < active_row:
+            for col_idx, char in enumerate(line):
+                if char == " ":
+                    rendered.append(char)
+                    continue
+                stop = int((col_idx * 0.28 + row_idx * 0.55 + phase) % palette_len)
+                rendered.append(char, style=f"bold {SPLASH_GRADIENT[stop]}")
+        elif row_idx == active_row:
+            # Bright leading raster scan beam
+            col_limit = max(1, int((scan_pos - active_row + 0.35) * len(line)))
+            for col_idx, char in enumerate(line):
+                if char == " ":
+                    rendered.append(char)
+                elif col_idx <= col_limit:
+                    rendered.append(char, style=f"bold {TEXT_PRIMARY}")
+                else:
+                    rendered.append(char, style="#1e293b")
+        else:
+            rendered.append(line, style="#151d2b")
+    return rendered
+
+
+def render_codex_sigil(frame: int, progress: float, *, compact: bool = False) -> Text:
+    """Render an animated orbital lattice emblem that locks in at 100%."""
+
+    clamped = max(0.0, min(1.0, progress))
+    ready = clamped >= 0.999
+    orbit = ORBITAL_GLYPHS[frame % len(ORBITAL_GLYPHS)]
+    spin = SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]
+    pulse = PULSE_FRAMES[(frame // 3) % len(PULSE_FRAMES)]
+    core_color = COLOR_SUCCESS if ready else ACCENT_CYAN
+    ring_color = ACCENT_TEAL if ready else ACCENT_INDIGO
+
+    text = Text(no_wrap=True)
+    if compact:
+        text.append("┌─ ", style=BORDER_SUBTLE)
+        text.append(f"{'✓' if ready else spin} ", style=f"bold {core_color}")
+        text.append("◆", style=f"bold {ring_color}")
+        text.append(" ─┐", style=BORDER_SUBTLE)
+        return text
+
+    top_glow = COLOR_SUCCESS if clamped >= 0.25 else BORDER_SUBTLE
+    mid_glow = ACCENT_TEAL if clamped >= 0.5 else BORDER_SUBTLE
+    bot_glow = COLOR_SUCCESS if clamped >= 0.75 else BORDER_SUBTLE
+    center_glyph = "◆" if ready else pulse
+
+    text.append("╭─── ", style=top_glow)
+    text.append(orbit, style=f"bold {ring_color}")
+    text.append(" ───╮\n", style=top_glow)
+    text.append("│ ", style=mid_glow)
+    text.append(spin if not ready else "●", style=f"bold {core_color}")
+    text.append("  ", style=TEXT_MUTED)
+    text.append(center_glyph, style=f"bold {core_color}")
+    text.append("  ", style=TEXT_MUTED)
+    text.append(spin if not ready else "●", style=f"bold {core_color}")
+    text.append(" │\n", style=mid_glow)
+    text.append("╰─── ", style=bot_glow)
+    text.append("✓" if ready else orbit, style=f"bold {core_color}")
+    text.append(" ───╯", style=bot_glow)
+    return text
+
+
+def render_codex_boot_steps(
+    steps: Sequence[str],
+    active_idx: int,
+    completed_count: int,
+    frame: int,
+    *,
+    compact: bool = False,
+) -> str:
+    """Render aligned boot checklist lines with animated Braille spinners."""
+
+    label_width = 30 if compact else 38
+    spinner = SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]
+    lines: list[str] = []
+    for idx, raw_label in enumerate(steps):
+        label = (
+            raw_label
+            if len(raw_label) <= label_width
+            else f"{raw_label[: label_width - 1]}…"
+        )
+        padded = f"{label:<{label_width}}"
+        if idx < completed_count:
+            lines.append(
+                f"  [{COLOR_SUCCESS}]✓[/]  [{TEXT_PRIMARY}]{escape(padded)}[/]  "
+                f"[bold {COLOR_SUCCESS}]DONE[/]"
+            )
+        elif idx == active_idx:
+            lines.append(
+                f"  [bold {ACCENT_CYAN}]{spinner}[/]  [bold {TEXT_PRIMARY}]{escape(padded)}[/]  "
+                f"[{ACCENT_TEAL}]INIT[/]"
+            )
+        else:
+            lines.append(
+                f"  [{TEXT_MUTED}]·[/]  [{TEXT_MUTED}]{escape(padded)}[/]  "
+                f"[{TEXT_MUTED}]WAIT[/]"
+            )
+    return "\n".join(lines)
 
 
 def render_progress_bar(ratio: float, width: int = 38, *, show_percent: bool = False) -> Text:

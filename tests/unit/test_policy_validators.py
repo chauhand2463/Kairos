@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
+from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.validators import (
     Violation,
     address_allowed,
@@ -18,7 +19,7 @@ from policy_engine.validators import (
 )
 
 from contracts.assessment import EngagementConstraints, EngagementRules, EngagementTarget
-from contracts.enums import ActionType, ErrorCode, RiskLevel, ScanProfile
+from contracts.enums import ActionType, Decision, ErrorCode, RiskLevel, ScanProfile
 from contracts.validation import (
     origin_matches,
     validate_explicit_origin,
@@ -201,6 +202,39 @@ def test_non_public_address_property(address: ipaddress.IPv4Address) -> None:
     )
     permissive = rules_with(allow_private_ranges=True, allowed_private_cidrs=["0.0.0.0/0"])
     assert address_allowed(permissive, str(address)) is (not always_blocked)
+
+
+def test_state_changing_method_requires_state_changing_risk() -> None:
+    intent = sample_action_intent()
+    post = intent.model_copy(update={"target": intent.target.model_copy(update={"method": "POST"})})
+    assert "can change state" in messages(
+        intent_violations(sample_engagement_rules(), post, now=NOW)
+    )
+    assert "can change state" not in messages(
+        intent_violations(sample_engagement_rules(), intent, now=NOW)
+    )
+
+
+def test_state_changing_action_needs_approval_when_permitted() -> None:
+    constraints = sample_engagement_rules().constraints.model_copy(
+        update={"state_modification": True}
+    )
+    rules = rules_with(scan_profile=ScanProfile.WEAPONIZED, constraints=constraints)
+    intent = sample_action_intent().model_copy(
+        update={
+            "risk_level": RiskLevel.STATE_CHANGING,
+            "target": sample_action_intent().target.model_copy(update={"method": "POST"}),
+        }
+    )
+    decision = evaluate(
+        intent,
+        rules,
+        UsageState(),
+        NetFacts(),
+        NOW,
+        require_approval_for=(RiskLevel.STATE_CHANGING,),
+    )
+    assert decision.decision is Decision.NEEDS_APPROVAL
 
 
 def test_intent_rejects_resolved_private_address() -> None:

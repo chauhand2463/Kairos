@@ -10,7 +10,9 @@ trusts a model. A finding is therefore never AI-only, and it is capped at
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.http_artifact import decode_http_artifact
@@ -39,6 +41,13 @@ CHECK_CORS_CREDENTIALS = "cors_credentials"
 CHECK_REFLECTED_XSS = "reflected_xss"
 CHECK_SQL_ERROR = "sql_error"
 CHECK_OPEN_REDIRECT = "open_redirect"
+# Deterministic executor for the web.authz.object-access skill (REPLAY_AS +
+# COMPARE): an object owned by one identity appearing in another identity's
+# stored, integrity-verified response.
+CHECK_OBJECT_ACCESS = "object_access"
+
+# Object ids shorter than this are too generic to attribute reliably (e.g. "1").
+MIN_OBJECT_VALUE_LENGTH = 4
 
 PASSIVE_CHECKS = (
     CHECK_SECURITY_HEADERS,
@@ -333,6 +342,90 @@ def _passive_body_checks(
                 fingerprint=_fingerprint(CHECK_CORS_CREDENTIALS, evidence.target.url),
             )
         )
+    return issues
+
+
+def detect_object_access_issues(
+    objects: Sequence[Any],
+    evidence_items: Sequence[Evidence],
+    *,
+    read_response: Callable[[Evidence], bytes | None],
+) -> list[SecurityIssue]:
+    """Execute the object-access skill deterministically over stored evidence.
+
+    For every inventory object with a non-anonymous owning profile, a response
+    captured under a *different* identity that still contains the object value
+    is a cross-identity access candidate (REPLAY_AS + COMPARE semantics). The
+    verdict is capped at PROBABLE: confirmation requires the operator's
+    explicitly controlled test object, never this heuristic alone.
+    """
+
+    issues: list[SecurityIssue] = []
+    seen: set[tuple[str, str]] = set()
+    for evidence in evidence_items:
+        if evidence.artifacts.response_ref is None:
+            continue
+        viewer = evidence.context.auth_profile
+        if not viewer:
+            continue
+        response = read_response(evidence)
+        if response is None:
+            continue
+        status, _headers, body = decode_http_artifact(response)
+        if status is None or not 200 <= status < 300:
+            continue
+        for obj in objects:
+            # Repos return records or dicts depending on the implementation.
+            owner = (
+                obj.owning_profile if hasattr(obj, "owning_profile") else obj.get("owning_profile")
+            )
+            value = (
+                obj.object_value if hasattr(obj, "object_value") else obj.get("object_value")
+            )
+            if owner is None or owner == viewer:
+                # Anonymous-owned or own-object content is not a violation.
+                continue
+            value = value or ""
+            if len(value) < MIN_OBJECT_VALUE_LENGTH:
+                # Too generic to attribute (e.g. "1", "true").
+                continue
+            if value.encode("utf-8") not in body:
+                continue
+            key = (evidence.evidence_id, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            issues.append(
+                SecurityIssue(
+                    check_id=CHECK_OBJECT_ACCESS,
+                    title=(
+                        f"Object {value!r} owned by {owner!r} is readable under "
+                        f"identity {viewer!r}"
+                    ),
+                    cwe="CWE-639",
+                    owasp_category="A01:2021 - Broken Access Control",
+                    severity=SeverityRating.HIGH,
+                    confidence=ConfidenceStatus.PROBABLE,
+                    rationale=(
+                        f"Response captured under {viewer!r} contains the object value "
+                        f"{value!r} recorded as owned by {owner!r}."
+                    ),
+                    remediation=(
+                        "Enforce object-level authorization: reject requests for objects "
+                        "the authenticated identity does not own."
+                    ),
+                    affected_url=evidence.target.url,
+                    affected_method=evidence.target.method,
+                    evidence_ref=evidence.evidence_id,
+                    parameter=None,
+                    category="access_control",
+                    fingerprint=_fingerprint(
+                        CHECK_OBJECT_ACCESS,
+                        evidence.target.url,
+                        value,
+                    ),
+                )
+            )
     return issues
 
 

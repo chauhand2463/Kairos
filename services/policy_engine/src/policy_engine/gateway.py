@@ -19,6 +19,7 @@ from contracts.gateway import GatewayDnsQuery, GatewayWebRequest
 from contracts.public_suffixes import shared_root_domains
 from contracts.validation import normalize_hostname
 from policy_engine.validators import (
+    READ_ONLY_METHODS,
     Violation,
     _literal_ip,
     _origin_host,
@@ -79,7 +80,6 @@ PASSIVE_SOURCE_HOSTS: Final[frozenset[str]] = frozenset(
 DNS_RECORD_TYPES: Final[frozenset[str]] = frozenset(
     {"A", "AAAA", "CAA", "CNAME", "MX", "NS", "SOA", "TXT"}
 )
-READ_ONLY_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 _MAX_DECODE_ROUNDS = 4
 
 

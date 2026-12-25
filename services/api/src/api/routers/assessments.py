@@ -123,6 +123,11 @@ def policy_check(
     return service.policy_check(assessment_id, request)
 
 
+@router.post("/{assessment_id}/scope-check")
+def scope_check(assessment_id: str, service: Service) -> dict[str, object]:
+    return service.scope_check(assessment_id)
+
+
 @router.get("/{assessment_id}/tasks", response_model=TaskListResponse)
 def list_tasks(assessment_id: str, service: Service) -> TaskListResponse:
     return service.list_tasks(assessment_id)

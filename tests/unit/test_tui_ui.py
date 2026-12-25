@@ -1084,3 +1084,139 @@ async def test_create_form_profile_selection_classification_and_loopback_rejecti
         assert app._create_scan_profile is ScanProfile.PASSIVE
         assert app.query_one("#create-prof-passive", Button).has_class("-active")
         assert not app.query_one("#create-prof-active", Button).has_class("-active")
+
+
+@pytest.mark.asyncio
+async def test_codex_splash_animation_stages_and_compact_responsiveness() -> None:
+    from tui.theme import (
+        render_codex_boot_steps,
+        render_codex_sigil,
+        render_codex_wordmark,
+    )
+
+    # Theme primitives handle reveal sweep, orbital sigil, and compact steps cleanly.
+    wordmark_early = render_codex_wordmark(("LINE1", "LINE2", "LINE3"), phase=0.5, reveal=0.4)
+    wordmark_full = render_codex_wordmark(("LINE1", "LINE2", "LINE3"), phase=0.5, reveal=1.0)
+    assert "LINE1" in wordmark_early.plain
+    assert "LINE3" in wordmark_full.plain
+
+    sigil_mid = render_codex_sigil(3, 0.5, compact=False)
+    sigil_done = render_codex_sigil(10, 1.0, compact=True)
+    assert any(ch in sigil_mid.plain for ch in ("●", "◉", "◎", "◆"))
+    assert "✓" in sigil_done.plain
+
+    steps_text = render_codex_boot_steps(["Step A", "Step B"], 1, 1, 2, compact=True)
+    assert "✓" in steps_text
+    assert "DONE" in steps_text
+    assert "INIT" in steps_text
+
+    # Splash adapts to compact 80x24 and completes naturally without double-dismiss errors.
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=False)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause(0.25)
+        assert isinstance(app.screen, KairosSplash)
+        assert app.screen.has_class("-compact")
+        assert app.screen.has_class("-short")
+        bar_text = str(app.screen.query_one("#splash-bar", Static).content)
+        assert "%" in bar_text
+        await pilot.pause(2.0)
+        assert not isinstance(app.screen, KairosSplash)
+        assert app.query_one("#tabs", TabbedContent).active == "assessments"
+
+
+@pytest.mark.asyncio
+async def test_tui_efficiency_single_audit_call_and_tab_cycling() -> None:
+    class CountingClient(FakeKairosClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.audit_calls = 0
+            self.proxy_calls = 0
+
+        def list_audit(self) -> AuditEventListResponse:
+            self.audit_calls += 1
+            return super().list_audit()
+
+        def list_proxy_traffic(self, **kwargs: object) -> ProxyTrafficList:
+            self.proxy_calls += 1
+            return super().list_proxy_traffic(**kwargs)  # type: ignore[arg-type]
+
+    client = CountingClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(120, 34)) as pilot:
+        await pilot.pause()
+        # Initial refresh calls list_audit once (shared between Audit and Gateway) and proxy once.
+        assert client.audit_calls == 1
+        assert client.proxy_calls == 1
+
+        # Switching to Gateway (8) and Proxy (7) reuses loaded data with zero extra API calls.
+        await pilot.press("8")
+        await pilot.pause()
+        await pilot.press("7")
+        await pilot.pause()
+        assert client.audit_calls == 1
+        assert client.proxy_calls == 1
+
+        # '[' and ']' cycle tabs smoothly.
+        await pilot.press("bracketright")
+        await pilot.pause()
+        assert app.query_one("#tabs", TabbedContent).active == "gateway"
+        await pilot.press("bracketleft")
+        await pilot.pause()
+        assert app.query_one("#tabs", TabbedContent).active == "proxy"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(80, 24), (100, 30), (140, 42)])
+async def test_responsive_toolbars_and_report_buttons_never_clip(size: tuple[int, int]) -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+
+        for chip_bar in ("#assessments-filter-chips",):
+            bar = app.query_one(chip_bar)
+            for btn in bar.query(Button):
+                assert btn.region.right <= bar.region.right, (
+                    f"{btn.id} clipped at {size}: {btn.region} > {bar.region}"
+                )
+
+        await pilot.press("3")
+        await pilot.pause()
+        cat_bar = app.query_one("#events-categories")
+        for btn in cat_bar.query(Button):
+            assert btn.region.right <= cat_bar.region.right, (
+                f"{btn.id} clipped at {size}: {btn.region} > {cat_bar.region}"
+            )
+
+        await pilot.press("6")
+        await pilot.pause()
+        rep_bar = app.query_one("#reports-actions")
+        for btn in rep_bar.query(Button):
+            assert btn.region.right <= rep_bar.region.right, (
+                f"{btn.id} clipped at {size}: {btn.region} > {rep_bar.region}"
+            )
+            assert btn.region.bottom <= rep_bar.region.bottom, (
+                f"{btn.id} vertically clipped at {size}: {btn.region} > {rep_bar.region}"
+            )
+
+
+@pytest.mark.asyncio
+async def test_create_real_world_fields_update_preview_and_reset() -> None:
+    app = KairosApp(client=FakeKairosClient.demo(), skip_splash=True)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.press("9")
+        await pilot.pause()
+        await pilot.click("#create-mode-real_world")
+        await pilot.pause(0.05)
+
+        assert "auth complete" not in str(app.query_one("#create-preview", Static).content)
+        app.query_one("#create-program-name", Input).value = "Bug Bounty"
+        app.query_one("#create-auth-source", Input).value = "HackerOne"
+        app.query_one("#create-auth-evidence", Input).value = "ticket-123"
+        await pilot.pause(0.05)
+        assert "auth complete" in str(app.query_one("#create-preview", Static).content)
+
+        app._reset_create_form()
+        await pilot.pause(0.05)
+        assert app.query_one("#create-program-name", Input).value == ""
+        assert app.query_one("#create-auth-source", Input).value == ""
+        assert app.query_one("#create-auth-evidence", Input).value == ""

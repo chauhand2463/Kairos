@@ -41,9 +41,32 @@ def test_preflight_and_execute_post_expected_json_bodies() -> None:
         "http://worker.invalid:8120/execute",
     ]
     assert [json.loads(request.content) for request in transport.requests] == [
-        {"assessment_id": "asmt_001", "origin": "http://shop.test:8000"},
-        {"intent": {"action_id": "action_001"}},
+        {"assessment_id": "asmt_001", "origin": "http://shop.test:8000", "proxy_token": None},
+        {"intent": {"action_id": "action_001"}, "proxy_token": None},
     ]
+
+
+def test_signing_key_mints_verifiable_per_request_proxy_tokens() -> None:
+    from workers.token import verify_token
+
+    transport = RecordingTransport(content=b'{"report":{"passed":true}}')
+    client = WorkerClient(
+        "http://worker.invalid:8120/",
+        token=None,
+        transport=transport,
+        signing_key="unit-signing-key",
+    )
+    client.execute(intent={"assessment_id": "asmt_001", "target": {"origin": "https://t.example:443"}})
+
+    payload = json.loads(transport.requests[0].content)
+    claims = verify_token(signing_key="unit-signing-key", token=payload["proxy_token"])
+    assert claims["job_id"] == "asmt_001"
+    assert claims["scope"] == "https://t.example:443"
+
+    client.preflight(assessment_id="asmt_002", origin="http://shop.test:8000")
+    preflight_payload = json.loads(transport.requests[1].content)
+    claims = verify_token(signing_key="unit-signing-key", token=preflight_payload["proxy_token"])
+    assert claims["scope"] == "http://shop.test:8000"
     assert all(request.headers[WORKER_AUTH_HEADER] == "" for request in transport.requests)
 
 

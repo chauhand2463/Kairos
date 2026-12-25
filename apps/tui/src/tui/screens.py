@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 from collections.abc import Sequence
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
+import httpx
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -22,6 +24,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Label, Static
 from contracts.api_models import ProbeActionRequest
 from contracts.enums import Decision
 from contracts.proxy import ProxyExchange
+from tui.client import HttpKairosClient
 from tui.theme import (
     ACCENT_CYAN,
     ACCENT_TEAL,
@@ -238,7 +241,9 @@ class KairosSplash(ModalScreen[None]):
         self._phase = 0.0
         self._frame = 0
         self._dismissing = False
+        self._dismissed = False
         self._anim_timer: Timer | None = None
+        self._settle_timer: Timer | None = None
         self._compact_logo = False
 
     def compose(self) -> ComposeResult:
@@ -270,7 +275,7 @@ class KairosSplash(ModalScreen[None]):
             if container.is_mounted:
                 container.styles.offset = ScalarOffset.from_offset((0, 0))
 
-        self.set_timer(0.08, _settle)
+        self._settle_timer = self.set_timer(0.08, _settle)
         self._render_frame()
         self._anim_timer = self.set_interval(self._TICK, self._tick)
 
@@ -278,6 +283,9 @@ class KairosSplash(ModalScreen[None]):
         if self._anim_timer is not None:
             self._anim_timer.stop()
             self._anim_timer = None
+        if self._settle_timer is not None:
+            self._settle_timer.stop()
+            self._settle_timer = None
 
     def on_resize(self, event: Resize) -> None:
         self._compact_logo = event.size.width < 58
@@ -325,8 +333,15 @@ class KairosSplash(ModalScreen[None]):
             f"{spinner} [{TEXT_SECONDARY}]{stage_label}[/]"
         )
 
+    def _safe_dismiss(self) -> None:
+        if self._dismissed:
+            return
+        self._dismissed = True
+        if self.is_mounted:
+            self.dismiss(None)
+
     def _begin_dismiss(self) -> None:
-        if self._dismissing:
+        if self._dismissing or self._dismissed:
             return
         self._dismissing = True
         if self._anim_timer is not None:
@@ -340,7 +355,7 @@ class KairosSplash(ModalScreen[None]):
             value=0.0,
             duration=0.18,
             easing="in_quad",
-            on_complete=lambda: self.dismiss(None),
+            on_complete=self._safe_dismiss,
         )
 
     def on_click(self, _event: Click) -> None:
@@ -351,7 +366,7 @@ class KairosSplash(ModalScreen[None]):
             self._anim_timer.stop()
             self._anim_timer = None
         self._dismissing = True
-        self.dismiss(None)
+        self._safe_dismiss()
 
 
 class ConfirmStartScreen(ModalScreen[bool]):
@@ -447,6 +462,57 @@ class ConfirmStartScreen(ModalScreen[bool]):
     @on(Input.Submitted, "#confirm-hostname")
     def _submitted(self) -> None:
         self._confirm()
+
+
+class RevokeReasonScreen(ModalScreen[str | None]):
+    """Ask for a revocation reason; empty input aborts the revoke."""
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("escape", "cancel", "Cancel", show=True),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Middle(), Center(), Vertical(id="revoke-dialog", classes="modal-dialog"):
+            yield Static(
+                f"[bold {COLOR_DANGER}]▲ REVOKE ENGAGEMENT[/]",
+                classes="modal-title",
+            )
+            yield Static(
+                "Revocation is terminal: workers lose authorization immediately and the "
+                "assessment cannot be resumed.",
+                classes="modal-copy",
+            )
+            yield Label("Reason", classes="field-label")
+            yield Input(id="revoke-reason", placeholder="e.g. authorization withdrawn by program")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Cancel", id="revoke-cancel")
+                yield Button("Revoke", id="revoke-submit", variant="error")
+
+    def on_mount(self) -> None:
+        sync_screen_classes(self, self.app.size.width, self.app.size.height)
+        _animate_modal_in(self.query_one("#revoke-dialog", Vertical))
+        self.query_one("#revoke-reason", Input).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#revoke-cancel")
+    def _cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#revoke-submit")
+    def _submit(self) -> None:
+        reason = self.query_one("#revoke-reason", Input).value.strip()
+        if not reason:
+            self.notify("A reason is required to revoke.", severity="warning", markup=False)
+            return
+        self.dismiss(reason)
+
+    @on(Input.Submitted, "#revoke-reason")
+    def _submitted(self) -> None:
+        reason = self.query_one("#revoke-reason", Input).value.strip()
+        if reason:
+            self.dismiss(reason)
 
 
 class PolicyCheckScreen(ModalScreen[ProbeActionRequest | None]):
@@ -581,7 +647,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Middle(), Center(), Vertical(id="proxy-traffic-dialog", classes="modal-dialog"):
             yield Static(
-                "[bold #00ff88]◈ PROXY TRAFFIC · HTTP HISTORY[/]",
+                f"[bold {ACCENT_TEAL}]◈ PROXY TRAFFIC · HTTP HISTORY[/]",
                 classes="modal-title",
             )
             yield Static(
@@ -606,7 +672,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
         self.query_one("#proxy-traffic-close", Button).focus()
 
     def on_resize(self, event: Resize) -> None:
-        sync_screen_classes(self, event.size.width, self.app.size.height)
+        sync_screen_classes(self, event.size.width, event.size.height)
 
     def action_refresh(self) -> None:
         self._load_traffic()
@@ -660,7 +726,7 @@ class ProxyTrafficScreen(ModalScreen[None]):
             )
         self.query_one("#proxy-traffic-note", Static).update(
             f"[{TEXT_MUTED}]{len(self._traffic)} exchange(s) captured · "
-            f"[bold #00ff88]enter[/] inspect · [bold #00ff88]r[/] refresh[/]"
+            f"[bold {ACCENT_TEAL}]enter[/] inspect · [bold {ACCENT_TEAL}]r[/] refresh[/]"
         )
 
     def _open_exchange_detail(self, exchange: ProxyExchange) -> None:
@@ -779,6 +845,17 @@ class ModelManagerScreen(ModalScreen[None]):
         self._pending_delete_id: str | None = None
         self._providers: list[dict[str, Any]] = []
         self._routing: dict[str, Any] = {}
+        self._busy = False
+        self._bg_task: asyncio.Task[None] | None = None
+
+    def _is_live_http(self) -> bool:
+        return isinstance(self._client, HttpKairosClient) and not isinstance(
+            getattr(self._client._client, "_transport", None), httpx.MockTransport
+        )
+
+    def on_unmount(self) -> None:
+        if self._bg_task is not None and not self._bg_task.done():
+            self._bg_task.cancel()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-manager-dialog"):
@@ -1022,6 +1099,8 @@ class ModelManagerScreen(ModalScreen[None]):
 
     @on(Button.Pressed, "#mm-test")
     def _on_test(self) -> None:
+        if self._busy:
+            return
         pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
         if not pid:
             self._set_status("Select or enter a provider ID first.", color=COLOR_DANGER)
@@ -1033,38 +1112,80 @@ class ModelManagerScreen(ModalScreen[None]):
             )
             return
         self._disarm_delete()
-        self._set_status(f"Testing connection to '{pid}'…")
+        self._set_status(f"Testing connection to '{pid}'…", color=ACCENT_CYAN)
+        if self._is_live_http():
+            self._busy = True
+            self._bg_task = asyncio.create_task(self._run_test_async(pid))
+            return
         try:
             res = self._client.test_provider(pid)
-            color = COLOR_SUCCESS if res.get("ok") else COLOR_DANGER
-            tested_model = res.get("model_id") or self.query_one("#mm-model", Input).value.strip()
-            target = f"{pid} / {tested_model}" if tested_model else pid
-            self._set_status(
-                f"[{res.get('category', 'result')}] {target} — {res.get('message', '')} "
-                f"({res.get('latency_ms', 0)} ms)",
-                color=color,
-            )
-            self._reload()
+            self._apply_test_result(pid, res)
         except Exception as exc:
             self._set_status(str(exc), color=COLOR_DANGER)
 
+    def _apply_test_result(self, pid: str, res: dict[str, Any]) -> None:
+        color = COLOR_SUCCESS if res.get("ok") else COLOR_DANGER
+        tested_model = res.get("model_id") or self.query_one("#mm-model", Input).value.strip()
+        target = f"{pid} / {tested_model}" if tested_model else pid
+        self._set_status(
+            f"[{res.get('category', 'result')}] {target} — {res.get('message', '')} "
+            f"({res.get('latency_ms', 0)} ms)",
+            color=color,
+        )
+        self._reload()
+
+    async def _run_test_async(self, pid: str) -> None:
+        try:
+            res = await asyncio.to_thread(self._client.test_provider, pid)
+            if self.is_mounted:
+                self._apply_test_result(pid, res)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self.is_mounted:
+                self._set_status(str(exc), color=COLOR_DANGER)
+        finally:
+            self._busy = False
+
     @on(Button.Pressed, "#mm-discover")
     def _on_discover(self) -> None:
+        if self._busy:
+            return
         pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
         if not pid:
             self._set_status("Select or enter a provider ID first.", color=COLOR_DANGER)
             return
         self._disarm_delete()
-        self._set_status(f"Discovering models from '{pid}'…")
+        self._set_status(f"Discovering models from '{pid}'…", color=ACCENT_CYAN)
+        if self._is_live_http():
+            self._busy = True
+            self._bg_task = asyncio.create_task(self._run_discover_async(pid))
+            return
         try:
             res = self._client.discover_provider_models(pid)
-            models = res.get("models") or []
-            self._set_status(
-                f"Discovered {len(models)} model(s) from '{pid}'.", color=COLOR_SUCCESS
-            )
-            self._reload()
+            self._apply_discover_result(pid, res)
         except Exception as exc:
             self._set_status(str(exc), color=COLOR_DANGER)
+
+    def _apply_discover_result(self, pid: str, res: dict[str, Any]) -> None:
+        models = res.get("models") or []
+        self._set_status(
+            f"Discovered {len(models)} model(s) from '{pid}'.", color=COLOR_SUCCESS
+        )
+        self._reload()
+
+    async def _run_discover_async(self, pid: str) -> None:
+        try:
+            res = await asyncio.to_thread(self._client.discover_provider_models, pid)
+            if self.is_mounted:
+                self._apply_discover_result(pid, res)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self.is_mounted:
+                self._set_status(str(exc), color=COLOR_DANGER)
+        finally:
+            self._busy = False
 
     @on(Button.Pressed, "#mm-set-default")
     def _on_set_default(self) -> None:

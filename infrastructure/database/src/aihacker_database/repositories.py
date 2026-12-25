@@ -1648,6 +1648,25 @@ class ValidationRepository:
         self._session.flush()
         return record
 
+    def get(self, validation_id: str) -> ValidationRecord | None:
+        row = self._session.get(models.ValidationResultRecord, validation_id)
+        if row is None:
+            return None
+        return ValidationRecord(
+            validation_id=row.validation_id,
+            assessment_id=row.assessment_id,
+            result=ValidationResult(
+                candidate_id=row.candidate_id,
+                validator=row.validator,
+                checks=dict(row.checks),
+                markers_matched=list(row.markers_matched),
+                evidence_refs=list(row.evidence_refs),
+                verdict=ConfidenceStatus(row.verdict),
+                reasons=list(row.reasons),
+            ),
+            created_at=row.created_at,
+        )
+
     def list(self, assessment_id: str) -> builtins.list[ValidationRecord]:
         rows = (
             self._session.execute(

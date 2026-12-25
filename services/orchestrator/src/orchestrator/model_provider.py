@@ -31,6 +31,12 @@ from model_gateway import (
 
 logger = logging.getLogger(__name__)
 _API_KEY_SUFFIX = "_API_KEY"
+# The task kind used to look up ``task_models`` routing in providers.json. The
+# hypothesis/probe agent is the platform's pentester role; a task override for
+# this kind (e.g. pentester -> gemini) now actually reaches model calls. When
+# no such override exists, ``build_gateway_from_store`` falls back to the saved
+# default provider, so this constant never forces a missing configuration.
+DEFAULT_MODEL_TASK_KIND = "pentester"
 
 
 def model_provider_from_store(

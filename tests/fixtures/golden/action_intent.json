@@ -6,6 +6,8 @@
   "body_secret_refs": {
     "username": "secret://assessments/asmt_001/user_a/username"
   },
+  "body_values": {},
+  "body_content_type": "application/json",
   "expected_evidence": [
     "request_response_pair",
     "ownership_context"

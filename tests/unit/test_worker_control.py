@@ -152,6 +152,7 @@ def test_proxy_client_sends_auth_and_typed_payloads() -> None:
         "schema_version": "1.0",
         "assessment_id": ASSESSMENT_ID,
         "origin": ORIGIN,
+        "proxy_token": None,
     }
 
 
@@ -193,12 +194,15 @@ def test_evidence_is_hashed_and_stored_for_allowed_exchange() -> None:
     assert execution.request_ref == f"object://{request_key}"
     assert execution.response_ref == f"object://{response_key}"
     assert execution.evidence_refs == [evidence.evidence_id]
-    assert set(store.objects) == {request_key, response_key}
+    redacted_key = f"raw/{ASSESSMENT_ID}/action_001/redacted.txt"
+    assert set(store.objects) == {request_key, response_key, redacted_key}
     assert store.objects[request_key] == request_bytes
     assert store.objects[response_key] == response_bytes
+    assert evidence.redacted_ref == f"object://{redacted_key}"
     assert [(key, content_type) for key, _, content_type in store.puts] == [
         (request_key, "application/json"),
         (response_key, "application/json"),
+        (redacted_key, "text/plain; charset=utf-8"),
     ]
 
     assert evidence.evidence_id == (
@@ -279,7 +283,7 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
         assert accepted.status_code == 200
         assert accepted.json()["execution"]["status"] == "SUCCEEDED"
     assert len(transport.requests) == 1
-    assert len(store.puts) == 2
+    assert len(store.puts) == 3
 
 
 def test_proxy_host_uses_its_own_environment_variable(monkeypatch: pytest.MonkeyPatch) -> None:
