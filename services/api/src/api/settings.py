@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,28 @@ def _secret(name: str) -> str | None:
     if not value and path:
         value = Path(path).read_text(encoding="utf-8").strip()
     return value or None
+
+
+# ``lab-net`` in docker-compose.dev.yml. It has no route out.
+DEFAULT_LAB_NETWORKS = ("172.23.0.0/16",)
+
+
+def _lab_networks() -> tuple[str, ...]:
+    """Networks a LAB assessment may use. Set but empty: no LAB assessments at all."""
+
+    raw = os.environ.get("KAIROS_LAB_NETWORKS")
+    if raw is None:
+        return DEFAULT_LAB_NETWORKS
+    networks = tuple(item.strip() for item in raw.split(",") if item.strip())
+    for item in networks:
+        try:
+            is_private = ipaddress.ip_network(item).is_private
+        except ValueError as exc:
+            raise ValueError(f"invalid KAIROS_LAB_NETWORKS entry: {item!r}") from exc
+        if not is_private:
+            # A public range here would turn LAB mode into "no permission needed".
+            raise ValueError(f"KAIROS_LAB_NETWORKS entry {item!r} is not a private network")
+    return networks
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +72,7 @@ class Settings:
     gateway_token: str | None = None
     runner_token: str | None = None
     token_signing_key: str | None = None
+    lab_networks: tuple[str, ...] = DEFAULT_LAB_NETWORKS
 
     def __post_init__(self) -> None:
         if self.workflow_engine not in {"local-durable-runner", "temporal"}:
@@ -98,6 +122,7 @@ class Settings:
             gateway_token=_secret("KAIROS_GATEWAY_TOKEN"),
             runner_token=_secret("KAIROS_RUNNER_TOKEN"),
             token_signing_key=_secret("KAIROS_TOKEN_SIGNING_KEY"),
+            lab_networks=_lab_networks(),
             temporal_timeout_seconds=float(os.environ.get("KAIROS_TEMPORAL_TIMEOUT_SECONDS", "5")),
         )
 

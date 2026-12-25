@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from typing import Any
 
 from contracts.action import ActionIntent, Target
 from contracts.asm import (
@@ -148,6 +149,15 @@ def sample_assessment() -> Assessment:
         created_at=NOW,
         updated_at=NOW,
     )
+
+
+# Tests that use a public address need an engagement that may reach one.
+REAL_WORLD_PROOF: dict[str, Any] = {
+    "engagement_type": "REAL_WORLD",
+    "program_name": "Northwind bug bounty",
+    "authorization_source": "HackerOne",
+    "evidence_of_authorization": "https://hackerone.com/northwind",
+}
 
 
 def sample_engagement_rules() -> EngagementRules:

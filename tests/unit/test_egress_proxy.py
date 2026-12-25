@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import os
+import socket
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -24,13 +25,19 @@ from contracts.assessment import (
     EngagementTarget,
 )
 from contracts.enums import ActionType, AssessmentState, Decision, ErrorCode, RiskLevel
-from tests.fixtures.samples import LATER
+from tests.fixtures.samples import LATER, REAL_WORLD_PROOF
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
     InMemoryWorkflowStore,
     RecordingTransport,
 )
-from workers.egress_proxy import EgressProxy, _header_map, _PinnedNetworkBackend, create_proxy_app
+from workers.egress_proxy import (
+    EgressProxy,
+    _header_map,
+    _PinnedNetworkBackend,
+    create_proxy_app,
+    default_resolver,
+)
 from workers.models import ForwardRequest, PreflightRequest
 from workers.proxy_limits import (
     InMemoryProxyLimiter,
@@ -64,6 +71,7 @@ def _rules(*, origin: str = ORIGIN, max_requests: int = 10) -> EngagementRules:
             max_total_requests=max_requests,
         ),
         permitted_profiles=["anonymous"],
+        **REAL_WORLD_PROOF,
     )
 
 
@@ -1037,3 +1045,38 @@ def test_compose_runner_mounts_shared_vault_and_paths() -> None:
     assert "KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin" in runner_block
     assert "KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key" in runner_block
     assert "kairos_vault:/app/.kairos/vault:rw" in runner_block
+
+
+def test_an_unknown_name_has_no_address_but_a_dns_outage_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(code: int) -> None:
+        def getaddrinfo(*_args: Any, **_kwargs: Any) -> None:
+            raise socket.gaierror(code, "lookup failed")
+
+        monkeypatch.setattr("workers.egress_proxy.socket.getaddrinfo", getaddrinfo)
+
+    fail(socket.EAI_NONAME)
+    assert default_resolver("shop.example.test", 80) == []
+    fail(socket.EAI_AGAIN)
+    with pytest.raises(socket.gaierror):
+        default_resolver("shop.example.test", 80)
+
+
+@pytest.mark.parametrize(
+    ("addresses", "detail"),
+    [([], "no address was found for shop.example.test"), (["172.29.0.5"], "172.29.0.5")],
+)
+def test_an_unusable_address_is_a_clear_refusal(addresses: list[str], detail: str) -> None:
+    store = InMemoryWorkflowStore(rules=_rules())
+    transport = RecordingTransport()
+    proxy = _proxy(store, transport, resolver=lambda host, port: addresses)
+
+    report = proxy.preflight(PreflightRequest(assessment_id=ASSESSMENT_ID, origin=ORIGIN))
+    assert not report.passed
+    assert detail in report.checks[2].detail
+
+    answer = proxy.forward(_forward(transport))
+    assert answer.decision.decision is Decision.DENY
+    assert answer.error_code == ErrorCode.SCOPE_VIOLATION.value
+    assert transport.requests == []

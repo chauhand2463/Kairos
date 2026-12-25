@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from evidence.hashing import canonical_json_bytes, sha256_hex
+from evidence.object_store import LocalContentObjectStore
 from fastapi.testclient import TestClient
 
 from contracts.action import ActionIntent, Target
@@ -80,6 +82,7 @@ def _response_payload(
     status: int | None = 200,
     error_code: str | None = None,
     with_response: bool = True,
+    body: bytes = b'{"ok":true}',
 ) -> tuple[ForwardResponse, bytes, bytes | None]:
     request_bytes = canonical_json_bytes(
         {
@@ -88,7 +91,9 @@ def _response_payload(
             "headers": {"host": "shop.example.test:8000"},
         }
     )
-    response_bytes = canonical_json_bytes({"status": 200, "body_b64": "eyJvayI6dHJ1ZX0="})
+    response_bytes = canonical_json_bytes(
+        {"status": 200, "body_b64": base64.b64encode(body).decode("ascii")}
+    )
     response = ForwardResponse(
         decision=_decision(decision),
         status=status,
@@ -106,7 +111,7 @@ def _proxy_client(response: ForwardResponse) -> tuple[ProxyClient, RecordingTran
     return ProxyClient(PROXY_URL, "unit-token", transport=transport), transport
 
 
-def _worker(proxy: ProxyClient, store: InMemoryObjectStore) -> Worker:
+def _worker(proxy: ProxyClient, store: InMemoryObjectStore | LocalContentObjectStore) -> Worker:
     return Worker(proxy, store, _settings(), clock=UNIT_TEST_NOW)
 
 
@@ -194,7 +199,9 @@ def test_evidence_is_hashed_and_stored_for_allowed_exchange() -> None:
     assert execution.request_ref == f"object://{request_key}"
     assert execution.response_ref == f"object://{response_key}"
     assert execution.evidence_refs == [evidence.evidence_id]
-    redacted_key = f"raw/{ASSESSMENT_ID}/action_001/redacted.txt"
+    redacted_key = store.puts[-1][0]
+    redacted_hash = sha256_hex(store.objects[redacted_key])
+    assert redacted_key == f"raw/{ASSESSMENT_ID}/action_001/{redacted_hash[:16]}/redacted.txt"
     assert set(store.objects) == {request_key, response_key, redacted_key}
     assert store.objects[request_key] == request_bytes
     assert store.objects[response_key] == response_bytes
@@ -217,6 +224,20 @@ def test_evidence_is_hashed_and_stored_for_allowed_exchange() -> None:
     assert evidence.artifacts.response_ref == f"object://{response_key}"
     assert result["decision"]["decision"] == "ALLOW"
     assert len(transport.requests) == 1
+
+
+def test_a_repeated_action_with_another_answer_keeps_both_previews(tmp_path: Path) -> None:
+    store = LocalContentObjectStore(tmp_path / "objects")
+    previews = []
+    for body in (b"first answer", b"second answer"):
+        response, _, _ = _response_payload(body=body)
+        proxy, _ = _proxy_client(response)
+        evidence = Evidence.model_validate(_worker(proxy, store).execute(_intent())["evidence"])
+        assert evidence.redacted_ref is not None
+        previews.append(asyncio.run(store.get(evidence.redacted_ref.removeprefix("object://"))))
+    assert previews[0] != previews[1]
+    assert base64.b64encode(b"first answer") in previews[0]
+    assert base64.b64encode(b"second answer") in previews[1]
 
 
 def test_denied_forward_stores_request_only_and_blocks_execution() -> None:

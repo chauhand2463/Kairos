@@ -9,7 +9,7 @@ import hmac
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -20,10 +20,16 @@ from orchestrator.mapping import STAGES, mapping_task_id, stop_mapping
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.redaction import redact_bytes
 from policy_engine.secrets import EncryptedLocalSecretStore
-from policy_engine.validators import Violation, engagement_violations
+from policy_engine.validators import (
+    Violation,
+    engagement_violations,
+    lab_network_violations,
+    mode_violations,
+)
 
 from aihacker_database import InvalidTransition, RecordNotFound, UnitOfWorkFactory
 from api.services.inventory import build_inventory_snapshot
+from api.settings import DEFAULT_LAB_NETWORKS
 from contracts.action import ActionIntent, Target
 from contracts.api_models import (
     AssessmentDetail,
@@ -149,6 +155,19 @@ def _discovery_payload(rules: EngagementRules) -> dict[str, Any] | None:
     return rules.discovery.model_dump(mode="json", exclude={"schema_version"})
 
 
+def _authorization_payload(rules: EngagementRules) -> dict[str, Any]:
+    """What the audit keeps about who allowed this engagement, and on what proof."""
+
+    return {
+        "engagement_type": rules.engagement_type.value,
+        "approved_by": rules.authorization.approved_by,
+        "program_name": rules.program_name,
+        "authorization_source": rules.authorization_source,
+        "evidence_of_authorization": rules.evidence_of_authorization,
+        "program_policy_reference": rules.program_policy_reference,
+    }
+
+
 class AssessmentService:
     """Deterministic lifecycle transitions with audit and outbox in one transaction."""
 
@@ -161,6 +180,7 @@ class AssessmentService:
         clock: Clock | None = None,
         workflow_engine: WorkflowEngine | None = None,
         settings: Any = None,
+        lab_networks: Sequence[str] = DEFAULT_LAB_NETWORKS,
     ) -> None:
         self._uow_factory = uow_factory
         self._secrets = secret_store
@@ -168,6 +188,7 @@ class AssessmentService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._workflow_engine = workflow_engine
         self._settings = settings
+        self._lab_networks = tuple(lab_networks)
 
     # ------------------------------------------------------------------ reads
     def list_assessments(self, *, limit: int = 50, offset: int = 0) -> AssessmentListResponse:
@@ -400,6 +421,7 @@ class AssessmentService:
             evidence_of_authorization=request.evidence_of_authorization,
             engagement_type=request.engagement_type,
         )
+        self._require_valid_mode(rules)
         assessment = Assessment(
             assessment_id=assessment_id,
             name=request.name,
@@ -425,6 +447,7 @@ class AssessmentService:
                     "origins": list(request.target_origins),
                     "expires_at": request.expires_at.isoformat(),
                     "discovery": _discovery_payload(rules),
+                    "authorization": _authorization_payload(rules),
                 },
             )
             unit.outbox.append(
@@ -439,6 +462,11 @@ class AssessmentService:
             )
             return self._detail(unit, assessment_id)
 
+    def _require_valid_mode(self, rules: EngagementRules) -> None:
+        violations = (*mode_violations(rules), *lab_network_violations(rules, self._lab_networks))
+        if violations:
+            raise ValueError("; ".join(item.message for item in violations))
+
     def update_scope(self, assessment_id: str, request: ScopeUpdateRequest) -> AssessmentDetail:
         now = self._clock()
         with self._uow_factory() as unit:
@@ -446,9 +474,6 @@ class AssessmentService:
             if row.assessment.state is not AssessmentState.CREATED:
                 raise InvalidTransition("scope can only be changed while CREATED")
             rules = self._rules(unit, assessment_id)
-            violations = engagement_violations(rules, now=now)
-            if violations:
-                raise ValueError("; ".join(item.message for item in violations))
             updated = EngagementRules.model_validate(
                 rules.model_copy(
                     update={
@@ -464,6 +489,13 @@ class AssessmentService:
                     }
                 ).model_dump()
             )
+            # The new scope is what will be used; the grant itself cannot change here.
+            violations = (
+                *engagement_violations(updated, now=now),
+                *lab_network_violations(updated, self._lab_networks),
+            )
+            if violations:
+                raise ValueError("; ".join(item.message for item in violations))
             unit.assessments.set_rules(assessment_id, updated)
             self._replace_scope(unit, assessment_id, request.target, now)
             unit.audit.append(
@@ -523,7 +555,10 @@ class AssessmentService:
             if row.assessment.state is not AssessmentState.CREATED:
                 raise InvalidTransition(f"cannot start assessment in {row.assessment.state.value}")
             rules = self._rules(unit, assessment_id)
-            violations = engagement_violations(rules, now=now)
+            violations = (
+                *engagement_violations(rules, now=now),
+                *lab_network_violations(rules, self._lab_networks),
+            )
             concrete = [origin for origin in rules.target.origins if "*" not in origin]
             if not concrete:
                 violations_text = ["at least one explicit scheme://host:port origin is required"]
@@ -571,7 +606,11 @@ class AssessmentService:
                     now,
                     "ASSESSMENT_STATE_CHANGED",
                     "start_assessment",
-                    {"from": "CREATED", "to": "PREFLIGHT"},
+                    {
+                        "from": "CREATED",
+                        "to": "PREFLIGHT",
+                        "authorization": _authorization_payload(rules),
+                    },
                 )
                 detail = self._detail(unit, assessment_id)
                 started = True
@@ -853,7 +892,10 @@ class AssessmentService:
         with self._uow_factory() as unit:
             row = self._require(unit, assessment_id)
             rules = self._rules(unit, assessment_id)
-            violations = engagement_violations(rules, now=now)
+            violations = (
+                *engagement_violations(rules, now=now),
+                *lab_network_violations(rules, self._lab_networks),
+            )
             if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
                 violations = (
                     *violations,

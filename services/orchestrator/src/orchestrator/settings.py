@@ -40,7 +40,9 @@ class RunnerSettings:
     worker_token: str | None
     object_root: Path
     poll_seconds: float = 1.0
-    worker_timeout_seconds: float = 10.0
+    # Longer than the worker waits for the proxy (30 s), and shorter than the
+    # claim on a task lasts (45 s).
+    worker_timeout_seconds: float = 40.0
     temporal_address: str | None = None
     temporal_namespace: str = "default"
     temporal_task_queue: str = "kairos-assessments"
@@ -61,7 +63,7 @@ class RunnerSettings:
             worker_token=_worker_token_from_env(),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
             poll_seconds=float(os.environ.get("KAIROS_RUNNER_POLL_SECONDS", "1")),
-            worker_timeout_seconds=float(os.environ.get("KAIROS_RUNNER_WORKER_TIMEOUT", "10")),
+            worker_timeout_seconds=float(os.environ.get("KAIROS_RUNNER_WORKER_TIMEOUT", "40")),
             temporal_address=os.environ.get("KAIROS_TEMPORAL_ADDRESS") or None,
             temporal_namespace=os.environ.get("KAIROS_TEMPORAL_NAMESPACE", "default"),
             temporal_task_queue=os.environ.get("KAIROS_TEMPORAL_TASK_QUEUE", "kairos-assessments"),

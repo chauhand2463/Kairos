@@ -23,6 +23,7 @@ from contracts.assessment import (
 from contracts.enums import AssetKind, AssetState, RelationshipBasis, ScopeStatus
 from contracts.runner import DnsAnswer, FoundHost, ToolRecord, WebAnswer, WildcardProbe
 from contracts.validation import normalize_hostname
+from tests.fixtures.samples import REAL_WORLD_PROOF
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
@@ -36,6 +37,7 @@ RULES = EngagementRules(
     ),
     constraints=EngagementConstraints(allowed_categories=["recon"]),
     discovery=DiscoveryScope(root_domains=["example.test"], excluded_hosts=["hr.example.test"]),
+    **REAL_WORLD_PROOF,
 )
 
 

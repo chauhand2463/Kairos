@@ -53,8 +53,10 @@ from contracts.assessment import (
     DEFAULT_ALLOWED_CATEGORIES,
     DiscoveryScope,
     EngagementConstraints,
+    EngagementRules,
 )
 from contracts.audit import AuditEvent
+from contracts.authorization_proof import proof_problems
 from contracts.base import ContractModel
 from contracts.cve import PossibleCve, TechnologyCves
 from contracts.enums import (
@@ -80,6 +82,7 @@ from tui.client import (
     KairosClientError,
 )
 from tui.screens import (
+    LAB_NETWORK,
     ConfirmStartScreen,
     DetailScreen,
     KairosSplash,
@@ -88,6 +91,7 @@ from tui.screens import (
     RevokeReasonScreen,
     classify_target_origin,
     expected_hostname,
+    lab_mode_problem,
     normalize_origin,
 )
 from tui.theme import (
@@ -247,6 +251,24 @@ _ASSET_STATES = {
     AssetState.HTTP_LIVE: "answers HTTP",
     AssetState.NO_HTTP: "no HTTP answer",
 }
+
+
+def _permission_lines(rules: EngagementRules) -> list[tuple[str, str]]:
+    """What the operator must see about permission before a scan starts."""
+
+    until = rules.authorization.expires_at.strftime("%Y-%m-%d %H:%M UTC")
+    approval = ("Approved by", f"{rules.authorization.approved_by} (until {until})")
+    if rules.engagement_type is EngagementType.LAB:
+        return [("Mode", "LAB - lab targets only"), approval]
+    lines = [
+        ("Mode", "REAL WORLD - check this permission before you start"),
+        ("Program", rules.program_name or "(missing)"),
+        ("Permission from", rules.authorization_source or "(missing)"),
+        ("Proof", rules.evidence_of_authorization or "(missing)"),
+    ]
+    if rules.program_policy_reference:
+        lines.append(("Program rules", rules.program_policy_reference))
+    return [*lines, approval]
 
 
 def _runner_warning(health: SystemHealth | None) -> str | None:
@@ -1119,8 +1141,8 @@ class KairosApp(App[None]):
                         yield Label("Allowed private CIDR", classes="field-label", id="cidr-label")
                         yield Input(
                             id="create-cidr",
-                            value="172.16.0.0/12",
-                            placeholder="172.16.0.0/12",
+                            value=LAB_NETWORK,
+                            placeholder=LAB_NETWORK,
                             disabled=True,
                         )
                         yield Label("Engagement mode", classes="field-label")
@@ -1148,12 +1170,12 @@ class KairosApp(App[None]):
                         yield Label("Program policy reference", classes="field-label")
                         yield Input(
                             id="create-policy-ref",
-                            placeholder="URL or ticket ref for program policy",
+                            placeholder="link to the program rules (optional)",
                         )
                         yield Label("Evidence of authorization", classes="field-label")
                         yield Input(
                             id="create-auth-evidence",
-                            placeholder="ticket/email ref proving authorization",
+                            placeholder="https://... or a document, e.g. SEC-1042",
                         )
                 with Vertical(classes="form-col"):
                     yield Label("Domains to map (optional)", classes="field-label")
@@ -1504,6 +1526,7 @@ class KairosApp(App[None]):
             ConfirmStartScreen(
                 detail.assessment.name,
                 detail.rules.target.origins,
+                permission=_permission_lines(detail.rules),
                 warning=self._mapping_warning() if detail.rules.discovery is not None else None,
             ),
             _after_confirm,
@@ -2176,7 +2199,7 @@ class KairosApp(App[None]):
         self.query_one("#create-approver", Input).value = ""
         self.query_one("#create-hours", Input).value = "24"
         self.query_one("#create-private", Checkbox).value = False
-        self.query_one("#create-cidr", Input).value = "172.16.0.0/12"
+        self.query_one("#create-cidr", Input).value = LAB_NETWORK
         self.query_one("#create-cidr", Input).disabled = True
         self.query_one("#create-domains", Input).value = ""
         self.query_one("#create-excluded", Input).value = ""
@@ -2223,6 +2246,10 @@ class KairosApp(App[None]):
             )
             if target_kind == "BLOCKED":
                 raise ValueError(target_msg)
+            if self._create_engagement_type is EngagementType.LAB and (
+                problem := lab_mode_problem(origin, target_kind)
+            ):
+                raise ValueError(problem)
             domains = self._create_list("#create-domains")
             excluded = self._create_list("#create-excluded")
             if excluded and not domains:
@@ -2292,6 +2319,10 @@ class KairosApp(App[None]):
             allow_private_ranges=allow_private,
             allowed_private_cidrs=cidrs,
         )
+        if self._create_engagement_type is EngagementType.LAB and (
+            problem := lab_mode_problem(origin, target_kind)
+        ):
+            target_kind, target_msg = "BLOCKED", problem
         kind_color = {
             "PUBLIC": COLOR_SUCCESS,
             "PRIVATE_ALLOWED": ACCENT_TEAL,
@@ -2304,7 +2335,7 @@ class KairosApp(App[None]):
         scope_mode = (
             f"[{COLOR_WARNING}]private range allowed ({markup(cidr or 'unset')})[/]"
             if allow_private
-            else f"[{COLOR_SUCCESS}]public origins only[/]"
+            else f"[{COLOR_SUCCESS}]no private range[/]"
         )
         profile_label = self._create_scan_profile.value
         profile_color = (
@@ -2314,23 +2345,19 @@ class KairosApp(App[None]):
         mode_color = (
             COLOR_SUCCESS if self._create_engagement_type is EngagementType.LAB else COLOR_WARNING
         )
-        program_name = self.query_one("#create-program-name", Input).value.strip()
-        auth_source = self.query_one("#create-auth-source", Input).value.strip()
-        evidence = self.query_one("#create-auth-evidence", Input).value.strip()
-        auth_ready = (
-            bool(program_name and auth_source and evidence)
-            if self._create_engagement_type is EngagementType.REAL_WORLD
-            else True
-        )
-        auth_status = (
-            (
-                f"[{COLOR_SUCCESS}]✓ auth complete[/]"
-                if auth_ready
-                else f"[{COLOR_WARNING}]◆ auth incomplete[/]"
+        auth_status = ""
+        if self._create_engagement_type is EngagementType.REAL_WORLD:
+            missing = proof_problems(
+                program_name=self.query_one("#create-program-name", Input).value,
+                authorization_source=self.query_one("#create-auth-source", Input).value,
+                evidence_of_authorization=self.query_one("#create-auth-evidence", Input).value,
+                program_policy_reference=self.query_one("#create-policy-ref", Input).value,
             )
-            if self._create_engagement_type is EngagementType.REAL_WORLD
-            else ""
-        )
+            auth_status = (
+                f"[{COLOR_WARNING}]◆ {markup(missing[0])}[/]"
+                if missing
+                else f"[{COLOR_SUCCESS}]✓ permission recorded[/]"
+            )
         domains = self._create_list("#create-domains")
         excluded = self._create_list("#create-excluded")
         mapping = f"[{TEXT_MUTED}]off[/]"
@@ -2391,11 +2418,15 @@ class KairosApp(App[None]):
                 pill_markup("DB", health.database_ok),
                 pill_markup("OBJ", health.object_store_ok),
                 pill_markup("PROXY", health.egress_proxy_ok),
-                pill_markup(
-                    "AUDIT",
-                    health.audit_chain_valid,
-                    ok_text=f"VALID ({health.audit_event_count})",
-                    bad_text="INVALID",
+                (
+                    f"[{TEXT_MUTED}]○ AUDIT:NOT CHECKED[/]"
+                    if self._audit_last_verified is None
+                    else pill_markup(
+                        "AUDIT",
+                        self._audit_last_verified,
+                        ok_text=f"VALID ({health.audit_event_count})",
+                        bad_text="INVALID",
+                    )
                 ),
                 f"[{ACCENT_INDIGO}]◆ ENGINE:{markup(health.workflow_engine)}[/]",
             )
@@ -2459,20 +2490,31 @@ class KairosApp(App[None]):
             "active",
             COLOR_SUCCESS if active_count > 0 else TEXT_SECONDARY,
         )
-        audit_card = self.query_one("#stat-audit", Static)
-        audit_card.set_class(health.audit_chain_valid, "stat-ok")
-        audit_card.set_class(not health.audit_chain_valid, "stat-danger")
-        self._set_stat(
-            "stat-audit",
-            "✓ valid" if health.audit_chain_valid else "▲ INVALID",
-            f"audit · {health.audit_event_count} evt",
-            color=COLOR_SUCCESS if health.audit_chain_valid else COLOR_DANGER,
-        )
+        self._render_audit_card()
         self._set_stat(
             "stat-engine", health.workflow_engine, "workflow engine", color=ACCENT_INDIGO
         )
 
         self._render_assessments_table()
+
+    def _render_audit_card(self) -> None:
+        """Show the last full check of the audit chain, never a guess."""
+
+        health = self._last_health
+        if health is None:
+            return
+        valid = self._audit_last_verified
+        card = self.query_one("#stat-audit", Static)
+        card.set_class(valid is True, "stat-ok")
+        card.set_class(valid is False, "stat-danger")
+        text, color = {
+            True: ("✓ valid", COLOR_SUCCESS),
+            False: ("▲ INVALID", COLOR_DANGER),
+            None: ("not checked", TEXT_MUTED),
+        }[valid]
+        self._set_stat("stat-audit", text, f"audit · {health.audit_event_count} evt", color=color)
+        self._render_health_banner(health)
+        self._render_runtime_settings()
 
     def _refresh_all(self) -> None:
         try:
@@ -2584,7 +2626,13 @@ class KairosApp(App[None]):
                     + kv("Object store", "OK" if health.object_store_ok else "DOWN", 14),
                     kv("Egress proxy", "OK" if health.egress_proxy_ok else "DOWN", 18)
                     + "   "
-                    + kv("Audit chain", "VALID" if health.audit_chain_valid else "INVALID", 14),
+                    + kv(
+                        "Audit chain",
+                        {True: "VALID", False: "INVALID", None: "NOT CHECKED"}[
+                            self._audit_last_verified
+                        ],
+                        14,
+                    ),
                     f"[{TEXT_MUTED}]Detailed server settings, secrets, tokens, DB credentials, "
                     f"and filesystem paths are not exposed by the public API.[/]",
                 ]
@@ -3538,6 +3586,7 @@ class KairosApp(App[None]):
             self._last_audit_response = None
             self._audit_last_verified = None
             self._audit_last_reason = str(pair)
+            self._render_audit_card()
             banner.set_class(True, "-error")
             banner.set_class(False, "-ok")
             banner.update(
@@ -3561,6 +3610,7 @@ class KairosApp(App[None]):
         self._audit_by_id = {event.event_id: event for event in events.items}
         self._audit_last_verified = bool(result.valid)
         self._audit_last_reason = result.reason
+        self._render_audit_card()
 
         banner.set_class(not result.valid, "-error")
         banner.set_class(result.valid, "-ok")

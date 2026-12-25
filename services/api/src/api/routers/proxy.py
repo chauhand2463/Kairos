@@ -294,7 +294,11 @@ def proxy_assessment_state(assessment_id: str, uow: UowDep) -> dict[str, Any]:
 def proxy_increment_requests(
     assessment_id: str, body: dict[str, Any], uow: UowDep
 ) -> dict[str, Any]:
-    """Increment the request budget for an assessment (called by the proxy)."""
+    """Take one request from the budget (called by the proxy before it sends).
+
+    ``single_use`` marks a state-changing action. It may be sent once in its life,
+    even when the first answer was lost, so a second request for it gets 409.
+    """
     max_total = body.get("max_total")
     if max_total is None:
         raise HTTPException(
@@ -302,10 +306,21 @@ def proxy_increment_requests(
             detail="max_total is required",
         )
     with uow() as unit:
+        if body.get("single_use"):
+            claimed = unit.assessments.claim_send(assessment_id, str(body.get("action_id")))
+            if claimed is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="action was never recorded"
+                )
+            if not claimed:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail="action was already sent"
+                )
         consumed = unit.assessments.increment_requests(assessment_id, max_total=max_total)
-    if consumed is None:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="request budget exhausted",
-        )
+        if consumed is None:
+            # Raised inside the transaction: an action that may not go out is not "sent".
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="request budget exhausted",
+            )
     return {"consumed": consumed}

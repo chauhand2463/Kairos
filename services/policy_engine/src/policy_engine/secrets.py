@@ -35,14 +35,21 @@ class EncryptedLocalSecretStore:
         self._lock_path = vault_path.with_name(f"{vault_path.name}.lock")
         self._lock = asyncio.Lock()
         self._fernet = Fernet(self._load_or_create_key())
+        # The key can be in another folder, so this one may not exist yet.
+        self._vault_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _load_or_create_key(self) -> bytes:
         env_key = os.environ.get("KAIROS_VAULT_KEY")
         if env_key:
             return env_key.encode("utf-8")
-        self._key_path.parent.mkdir(parents=True, exist_ok=True)
         if self._key_path.exists():
             return self._key_path.read_bytes().strip()
+        if self._vault_path.exists() and self._vault_path.stat().st_size:
+            raise ValueError(
+                f"the vault key {self._key_path} is missing. A new key could not read the "
+                "stored credentials, so none was made: put the old key back"
+            )
+        self._key_path.parent.mkdir(parents=True, exist_ok=True)
         key = Fernet.generate_key()
         self._key_path.write_bytes(key)
         with contextlib.suppress(OSError):  # Windows ACL differences

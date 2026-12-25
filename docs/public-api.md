@@ -15,7 +15,7 @@ published under the dedicated hostname `api.<domain>` behind Cloudflare.
 | Base URL | `https://api.<domain>` |
 | Scheme | HTTPS only at the edge (Cloudflare ends TLS) |
 | Auth header | `Authorization: Bearer <KAIROS_API_TOKEN>` |
-| WebSocket auth | `wss://api.<domain>/assessments/{id}/events?token=<KAIROS_API_TOKEN>` |
+| WebSocket auth | The same `Authorization` header. A token in the URL is refused, because servers and proxies write URLs to their logs |
 | Error shape | `{"code": "...", "message": "...", "details": {}}` (`contracts.ApiError`) |
 
 The token is compared in constant time. When no token is configured, **every**
@@ -23,8 +23,10 @@ authenticated request is denied. Tokens are read from `KAIROS_API_TOKEN` or
 `KAIROS_API_TOKEN_FILE`; never commit or paste a real token into a shell
 history, issue or log.
 
-`/healthz`, `/health` and `/readyz` are intentionally unauthenticated so a load
-balancer can probe them. They expose no assessment data and no secrets.
+Only `/healthz` works without a token, so a load balancer can probe it. It says
+that the process runs and nothing else. `/health` and `/readyz` describe the
+system and query the database and the proxy, so they need the token and count
+towards the rate limit.
 
 ## 2. Probes
 
@@ -32,13 +34,16 @@ balancer can probe them. They expose no assessment data and no secrets.
 # Liveness: process only, never contacts a dependency
 curl -sS https://api.<domain>/healthz
 
-# Readiness: database + audit chain + object store + egress proxy.
+# Readiness: database + object store + egress proxy.
 # Returns HTTP 503 when not ready; never a misleading 200.
-curl -sS -i https://api.<domain>/readyz
+curl -sS -i https://api.<domain>/readyz -H "Authorization: Bearer $KAIROS_TOKEN"
 
-# Detailed operational health (unauthenticated but data-free: counts and
-# booleans only)
-curl -sS https://api.<domain>/health
+# Detailed operational health (counts and booleans only)
+curl -sS https://api.<domain>/health -H "Authorization: Bearer $KAIROS_TOKEN"
+
+# Check the whole audit log. This reads every audit event, so the pages above
+# do not do it: `/health` answers `"audit_chain_valid": null`, meaning not checked.
+curl -sS -X POST https://api.<domain>/audit/verify -H "Authorization: Bearer $KAIROS_TOKEN"
 ```
 
 `/readyz` response (abridged):
@@ -50,7 +55,6 @@ curl -sS https://api.<domain>/health
   "ready": true,
   "checks": {
     "database": true,
-    "audit_chain": true,
     "object_store": true,
     "egress_proxy": true
   },
@@ -105,6 +109,29 @@ curl -sS "$KAIROS_API/assessments/<assessment_id>/hypotheses" -H "Authorization:
 `start` re-checks authorization, scope expiry and per-profile policy before any
 worker connection. A denied start returns the same `ApiError` shape and writes
 an audit event.
+
+### Lab or real world
+
+`engagement_type` decides what an assessment may reach:
+
+| Type | Allowed targets | Needed |
+|---|---|---|
+| `LAB` (default) | Private names and addresses inside `KAIROS_LAB_NETWORKS` (default `172.23.0.0/16`, the lab network of the dev compose file; empty in production, so `LAB` is refused there) | nothing more |
+| `REAL_WORLD` | Any origin in scope | `program_name`, `authorization_source` and `evidence_of_authorization` |
+
+`evidence_of_authorization` must be a link to the program or permission, or the
+reference of a document, such as `contract-2026-014.pdf`. Placeholder words and
+example addresses are refused. The API cannot judge whether the proof is genuine:
+the operator sees it again before the start, and it is written to the audit log.
+
+A name that resolves to an address outside the rules, or to none, ends the start as
+`BLOCKED` with the reason. The egress proxy checks the address again on every request.
+
+### Forms are sent once
+
+An action that can change something on the target is sent at most once. When its
+answer is lost, the result is `VALIDATION_INCONCLUSIVE`, the action is not
+repeated, and the assessment ends as `COMPLETED_WITH_LIMITATIONS`.
 
 ### Scan profiles
 
@@ -162,6 +189,7 @@ curl -sS -X POST "$KAIROS_API/assessments/<assessment_id>/auth-profiles" \
     "password": "seed-password",
     "session_token_source": "COOKIE",
     "session_token_name": "aegis_session",
+    "session_header": "Cookie",
     "session_probe_path": "/api/me"
   }'
 
@@ -190,13 +218,14 @@ curl -sS -X POST "$KAIROS_API/audit/verify" -H "Authorization: Bearer $KAIROS_TO
 curl -sS "$KAIROS_API/assessments/<assessment_id>/events?since_seq=0" \
   -H "Authorization: Bearer $KAIROS_TOKEN"
 
-# Live stream (token in the query string; never log this URL)
-websocat "wss://api.<domain>/assessments/<assessment_id>/events?token=$KAIROS_TOKEN"
+# Live stream
+websocat -H "Authorization: Bearer $KAIROS_TOKEN" \
+  "wss://api.<domain>/assessments/<assessment_id>/events"
 ```
 
 Evidence responses expose redacted previews and object references, never raw
 credential bytes. If the audit chain does not verify, `/audit/verify` reports
-that explicitly and `/readyz` fails.
+that explicitly, and the post-deploy check and the monitor fail.
 
 ### Reports and finding replay
 

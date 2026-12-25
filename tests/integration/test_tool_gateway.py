@@ -56,6 +56,7 @@ from contracts.gateway import (
     GatewayWebRequest,
 )
 from contracts.task import Task
+from tests.fixtures.samples import REAL_WORLD_PROOF
 
 pytestmark = pytest.mark.integration
 
@@ -92,6 +93,7 @@ def _create(
         allow_private_ranges=bool(private_cidrs),
         allowed_private_cidrs=private_cidrs or [],
         discovery=DiscoveryScope(root_domains=["example.test"]),
+        **REAL_WORLD_PROOF,
     )
     with factory() as unit:
         unit.assessments.create(

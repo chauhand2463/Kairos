@@ -24,6 +24,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Label, Static
 from contracts.api_models import ProbeActionRequest
 from contracts.enums import Decision
 from contracts.proxy import ProxyExchange
+from contracts.validation import is_private_hostname
 from tui.client import HttpKairosClient
 from tui.theme import (
     ACCENT_CYAN,
@@ -88,6 +89,18 @@ def normalize_origin(value: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     return f"{scheme}://{host}:{port}"
+
+
+# ``lab-net`` in docker-compose.dev.yml; the API refuses a LAB range outside it.
+LAB_NETWORK = "172.23.0.0/16"
+
+
+def lab_mode_problem(origin: str, kind: str) -> str | None:
+    """Say why LAB mode cannot use an origin that ``classify_target_origin`` rated."""
+
+    if kind != "PUBLIC" or is_private_hostname(urlsplit(origin).hostname or ""):
+        return None
+    return "LAB mode only accepts lab targets; choose REAL WORLD and give proof of permission"
 
 
 def classify_target_origin(
@@ -183,7 +196,7 @@ def classify_target_origin(
         return (
             "PRIVATE_NEEDS_OPT_IN",
             "single-label Docker hostname typically resolves to a private range — enable "
-            "'Allow private lab ranges' (e.g. 172.16.0.0/12)",
+            f"'Allow private lab ranges' (e.g. {LAB_NETWORK})",
         )
     return "PUBLIC", "public external hostname (explicit authorization required)"
 
@@ -377,11 +390,17 @@ class ConfirmStartScreen(ModalScreen[bool]):
     ]
 
     def __init__(
-        self, assessment_name: str, origins: Sequence[str], *, warning: str | None = None
+        self,
+        assessment_name: str,
+        origins: Sequence[str],
+        *,
+        permission: Sequence[tuple[str, str]] = (),
+        warning: str | None = None,
     ) -> None:
         super().__init__()
         self._assessment_name = assessment_name
         self._warning = warning
+        self._permission = tuple(permission)
         self._origins = list(origins)
         self._expected = expected_hostname(self._origins)
 
@@ -392,18 +411,24 @@ class ConfirmStartScreen(ModalScreen[bool]):
                 f"[bold {COLOR_DANGER}]▲ CONFIRM START TARGET[/]",
                 classes="modal-title",
             )
-            yield Static(
-                "Type the exact authorized hostname before starting this assessment. "
-                "The TUI never contacts a target directly.",
-                classes="modal-copy",
-            )
-            yield Static(
-                f"[{TEXT_SECONDARY}]Assessment:[/] [bold]{markup(self._assessment_name)}[/]\n"
-                f"[{TEXT_SECONDARY}]Authorized origins:[/] [{ACCENT_CYAN}]{markup(origins)}[/]",
-                classes="modal-meta",
-            )
-            if self._warning:
-                yield Static(self._warning, id="confirm-warning", classes="modal-copy")
+            facts = [("Assessment", self._assessment_name), ("Origins", origins), *self._permission]
+            # Long texts scroll here, so the hostname field and buttons stay on the screen.
+            with VerticalScroll(id="confirm-details"):
+                yield Static(
+                    "\n".join(
+                        f"[{TEXT_SECONDARY}]{markup(label)}:[/] {markup(value)}"
+                        for label, value in facts
+                    ),
+                    id="confirm-permission",
+                    classes="modal-meta",
+                )
+                if self._warning:
+                    yield Static(self._warning, id="confirm-warning", classes="modal-copy")
+                yield Static(
+                    "Type the exact authorized hostname before starting this assessment. "
+                    "The TUI never contacts a target directly.",
+                    classes="modal-copy",
+                )
             yield Label("Authorized hostname", classes="field-label")
             yield Input(id="confirm-hostname", placeholder=self._expected)
             yield Static(

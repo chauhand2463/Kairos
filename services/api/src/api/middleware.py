@@ -22,9 +22,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from api.settings import Settings
 from contracts.api_models import ApiError
 
-EXEMPT_PATHS = frozenset(
-    {"/health", "/healthz", "/readyz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
-)
+# Static answers only. ``/health`` and ``/readyz`` query the database and the proxy,
+# so they are limited like every other route.
+EXEMPT_PATHS = frozenset({"/healthz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"})
 
 GATEWAY_TOKEN_HEADER = "x-kairos-gateway-token"  # noqa: S105 - a header name
 

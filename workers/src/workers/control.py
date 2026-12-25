@@ -57,7 +57,7 @@ class ProxyClient:
         signing_key: str | None,
         *,
         token_ttl_seconds: float = 120.0,
-        timeout: float = 15.0,
+        timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -275,7 +275,12 @@ class Worker:
                 + b"\n\n=== RESPONSE (REDACTED) ===\n"
                 + redact_bytes(response_bytes)
             )
-            redacted_key = f"raw/{intent.assessment_id}/{intent.action_id}/redacted.txt"
+            # Stored files are never overwritten, so the name carries the content's hash:
+            # a second run of the same action may well get another answer.
+            redacted_key = (
+                f"raw/{intent.assessment_id}/{intent.action_id}/"
+                f"{sha256_hex(redacted)[:16]}/redacted.txt"
+            )
             asyncio.run(self._objects.put(redacted_key, redacted, "text/plain; charset=utf-8"))
             evidence = evidence.model_copy(update={"redacted_ref": f"object://{redacted_key}"})
 
@@ -346,7 +351,7 @@ def create_worker_app(
         or ProxyClient(
             resolved.proxy_url,
             resolved.token_signing_key,
-            timeout=resolved.timeout_seconds,
+            timeout=resolved.proxy_answer_seconds,
         ),
         object_store or LocalContentObjectStore(resolved.object_root),
         resolved,

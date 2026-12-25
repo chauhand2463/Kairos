@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
-from urllib.parse import urlencode
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -304,7 +303,6 @@ class HttpKairosClient:
             ) from exc
 
     def health(self) -> SystemHealth:
-        # /health is public, but sending the token is harmless and keeps one client.
         return self._validate(SystemHealth, self._get("/health"))
 
     def readiness(self) -> ReadinessReport:
@@ -544,10 +542,11 @@ class HttpKairosClient:
         from websockets.asyncio.client import connect
 
         websocket_url = self._base_url.replace("https://", "wss://").replace("http://", "ws://")
-        query = urlencode({"since_seq": since_seq, "token": self._token})
-        url = f"{websocket_url}/assessments/{assessment_id}/events?{query}"
+        url = f"{websocket_url}/assessments/{assessment_id}/events?since_seq={since_seq}"
+        # In a header, because servers and proxies write URLs to their logs.
+        headers = {"Authorization": f"Bearer {self._token}"}
         try:
-            async with connect(url) as websocket:
+            async with connect(url, additional_headers=headers) as websocket:
                 while True:
                     raw = await websocket.recv()
                     payload = json.loads(str(raw))
@@ -721,6 +720,11 @@ class FakeKairosClient:
             allow_weaponized=request.allow_weaponized,
             discovery=request.discovery,
             notes=request.notes,
+            program_name=request.program_name,
+            authorization_source=request.authorization_source,
+            program_policy_reference=request.program_policy_reference,
+            evidence_of_authorization=request.evidence_of_authorization,
+            engagement_type=request.engagement_type,
         )
         assessment = Assessment(
             assessment_id=assessment_id,
@@ -831,7 +835,6 @@ class FakeKairosClient:
             object_store_ok=True,
             egress_proxy_ok=True,
             workflow_engine="fake",
-            audit_chain_valid=True,
             tool_runner_online=False,
             audit_event_count=len(self._audit_events),
             active_assessments=len(self._details),
