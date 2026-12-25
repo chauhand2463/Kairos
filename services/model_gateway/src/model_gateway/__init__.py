@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from model_gateway.dns_pin import UnsafeEndpointError, resolve_and_pin_url
 from model_gateway.gateway import ModelGateway, UsageLedger, UsageRecord
 from model_gateway.prompts import (
     UNTRUSTED_CONTEXT_BANNER,
@@ -36,6 +37,7 @@ from model_gateway.registry import (
     mask_api_key,
     probe_provider_connection,
     provider_secret_ref,
+    validate_provider_base_url,
     validate_provider_id,
 )
 from model_gateway.settings import (
@@ -79,6 +81,7 @@ __all__ = [
     "RouteDecision",
     "RoutingConfig",
     "Tracer",
+    "UnsafeEndpointError",
     "UsageLedger",
     "UsageRecord",
     "build_provider",
@@ -89,5 +92,7 @@ __all__ = [
     "mask_api_key",
     "probe_provider_connection",
     "provider_secret_ref",
+    "resolve_and_pin_url",
+    "validate_provider_base_url",
     "validate_provider_id",
 ]

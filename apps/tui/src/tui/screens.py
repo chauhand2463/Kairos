@@ -17,7 +17,7 @@ from textual.css.scalar import ScalarOffset
 from textual.events import Click, Resize
 from textual.screen import ModalScreen
 from textual.timer import Timer
-from textual.widgets import Button, DataTable, Input, Label, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Static
 
 from contracts.api_models import ProbeActionRequest
 from contracts.enums import Decision
@@ -27,6 +27,7 @@ from tui.theme import (
     ACCENT_TEAL,
     COLOR_DANGER,
     COLOR_SUCCESS,
+    COLOR_WARNING,
     LOGO_COMPACT,
     LOGO_FULL,
     SPINNER_FRAMES,
@@ -719,3 +720,372 @@ class ProxyTrafficScreen(ModalScreen[None]):
         exchange = next((e for e in self._traffic if e.exchange_id == exchange_id), None)
         if exchange is not None:
             self._open_exchange_detail(exchange)
+
+
+_MODEL_PRESETS: tuple[tuple[str, str, str, str], ...] = (
+    ("openai", "OpenAI", "openai_compatible", "https://api.openai.com/v1"),
+    ("anthropic", "Anthropic", "anthropic_native", "https://api.anthropic.com/v1"),
+    (
+        "gemini",
+        "Google Gemini",
+        "gemini_native",
+        "https://generativelanguage.googleapis.com/v1beta",
+    ),
+    ("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com/v1"),
+    ("nvidia", "NVIDIA NIM", "openai_compatible", "https://integrate.api.nvidia.com/v1"),
+    ("groq", "Groq", "openai_compatible", "https://api.groq.com/openai/v1"),
+    ("openrouter", "OpenRouter", "openai_compatible", "https://openrouter.ai/api/v1"),
+    ("custom", "Custom", "openai_compatible", ""),
+)
+
+
+class ModelManagerScreen(ModalScreen[None]):
+    """Modal workspace for universal AI provider and model management (via /providers)."""
+
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = [
+        Binding("escape", "close", "Close"),
+    ]
+
+    def __init__(self, client: Any) -> None:
+        super().__init__()
+        self._client = client
+        self._selected_preset = "openai"
+        self._selected_id: str | None = None
+        self._pending_delete_id: str | None = None
+        self._providers: list[dict[str, Any]] = []
+        self._routing: dict[str, Any] = {}
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="model-manager-dialog"):
+            yield Static(
+                f"[bold {ACCENT_CYAN}]AI PROVIDERS & MODEL ROUTING[/]  "
+                f"[{TEXT_MUTED}]·  keys encrypted via Vault (never shown)[/]",
+                id="mm-title",
+                classes="modal-title",
+            )
+            yield Static("", id="mm-routing-banner", classes="banner")
+            with Horizontal(id="mm-preset-bar"):
+                for pid, label, _kind, _url in _MODEL_PRESETS:
+                    cls = "filter-chip -selected" if pid == "openai" else "filter-chip"
+                    yield Button(label, id=f"mm-preset-{pid}", classes=cls)
+            with VerticalScroll(id="mm-scroll"):
+                yield DataTable(id="mm-providers-table", cursor_type="row")
+                with Horizontal(id="mm-form-grid"):
+                    with Vertical(classes="form-col"):
+                        yield Label("Provider ID", classes="field-label")
+                        yield Input(id="mm-id", placeholder="openai")
+                        yield Label("Display Name", classes="field-label")
+                        yield Input(id="mm-name", placeholder="OpenAI")
+                        yield Label("Base URL (HTTPS; HTTP localhost only)", classes="field-label")
+                        yield Input(id="mm-url", placeholder="https://api.openai.com/v1")
+                    with Vertical(classes="form-col"):
+                        yield Label("Default / Manual Model ID", classes="field-label")
+                        yield Input(id="mm-model", placeholder="gpt-4o-mini")
+                        yield Label("API Key (masked; stored in Vault)", classes="field-label")
+                        yield Input(
+                            id="mm-key", placeholder="Leave blank to keep existing", password=True
+                        )
+                        yield Checkbox("Enabled", id="mm-enabled", value=True)
+                with Horizontal(id="mm-task-row"):
+                    yield Input(id="mm-task-kind", placeholder="Task override kind (e.g. triage)")
+                    yield Button("Set Task Model", id="mm-set-task")
+                yield Static("", id="mm-models-preview", classes="footnote")
+                yield Static("", id="mm-status", classes="footnote")
+            with Horizontal(id="mm-actions"):
+                yield Button("Save Provider", id="mm-save", variant="primary")
+                yield Button("Test Connection", id="mm-test")
+                yield Button("Discover Models", id="mm-discover")
+                yield Button("Set Default", id="mm-set-default")
+                yield Button("Refresh", id="mm-refresh")
+                yield Button("Delete", id="mm-delete")
+                yield Button("Clear", id="mm-clear")
+                yield Button("Close", id="mm-close")
+
+    def on_mount(self) -> None:
+        sync_screen_classes(self, self.app.size.width, self.app.size.height)
+        table = self.query_one("#mm-providers-table", DataTable)
+        table.add_columns("ID", "Name", "Adapter", "Status", "Key", "Default Model", "Health")
+        self._apply_preset("openai")
+        self._reload()
+
+    def on_resize(self, event: Resize) -> None:
+        sync_screen_classes(self, event.size.width, event.size.height)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#mm-close")
+    def _on_close(self) -> None:
+        self.dismiss(None)
+
+    def _set_status(self, text: str, *, color: str = TEXT_SECONDARY) -> None:
+        self.query_one("#mm-status", Static).update(f"[{color}]{markup(text)}[/]")
+
+    def _disarm_delete(self) -> None:
+        self._pending_delete_id = None
+        if self.is_mounted:
+            self.query_one("#mm-delete", Button).label = "Delete"
+
+    def _apply_preset(self, preset_id: str) -> None:
+        self._disarm_delete()
+        self._selected_preset = preset_id
+        for pid, label, _kind, url in _MODEL_PRESETS:
+            self.query_one(f"#mm-preset-{pid}", Button).set_class(pid == preset_id, "-selected")
+            if pid == preset_id:
+                self.query_one("#mm-id", Input).value = "" if pid == "custom" else pid
+                self.query_one("#mm-name", Input).value = "" if pid == "custom" else label
+                self.query_one("#mm-url", Input).value = url
+
+    @on(Button.Pressed)
+    def _on_preset_or_action(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid.startswith("mm-preset-"):
+            self._apply_preset(bid.removeprefix("mm-preset-"))
+
+    @on(Button.Pressed, "#mm-refresh")
+    def _on_refresh(self) -> None:
+        self._disarm_delete()
+        self._set_status("Refreshing providers…")
+        if self._reload():
+            self._set_status(f"Loaded {len(self._providers)} provider(s).", color=COLOR_SUCCESS)
+
+    def _reload(self) -> bool:
+        try:
+            data = self._client.list_providers()
+        except Exception as exc:
+            self._set_status(f"Failed to load providers: {exc}", color=COLOR_DANGER)
+            return False
+        self._providers = list(data.get("providers") or [])
+        self._routing = dict(data.get("routing") or {})
+        def_pid = self._routing.get("default_provider_id") or "—"
+        def_mid = self._routing.get("default_model_id") or "—"
+        fallbacks = self._routing.get("explicit_fallbacks") or []
+        fb_text = (
+            ", ".join(f"{f.get('provider_id')}:{f.get('model_id')}" for f in fallbacks)
+            if fallbacks
+            else "none (explicit-only; no silent fallback)"
+        )
+        self.query_one("#mm-routing-banner", Static).update(
+            f"[bold {TEXT_PRIMARY}]DEFAULT:[/] [{ACCENT_TEAL}]{markup(def_pid)} / {markup(def_mid)}[/]   "
+            f"[{TEXT_MUTED}]Fallback:[/] {markup(fb_text)}"
+        )
+        table = self.query_one("#mm-providers-table", DataTable)
+        table.clear()
+        for p in self._providers:
+            status = "ENABLED" if p.get("enabled", True) else "DISABLED"
+            key_display = p.get("api_key_masked") or (
+                "unset" if not p.get("api_key_configured") else "••••"
+            )
+            health = "—"
+            if p.get("last_check_ok") is True:
+                health = "OK"
+            elif p.get("last_check_ok") is False:
+                health = "FAIL"
+            table.add_row(
+                markup(p.get("provider_id", "")),
+                markup(p.get("display_name", "")),
+                markup(p.get("kind", "")),
+                status,
+                markup(key_display),
+                markup(p.get("default_model") or "—"),
+                health,
+                key=str(p.get("provider_id", "")),
+            )
+        if not self._providers:
+            self.query_one("#mm-models-preview", Static).update("")
+            self._set_status(
+                "No providers configured yet. Select a preset and click Save Provider."
+            )
+        return True
+
+    @on(DataTable.RowHighlighted, "#mm-providers-table")
+    def _on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if not self.is_running or event.row_key is None:
+            return
+        pid = str(event.row_key.value)
+        entry = next((p for p in self._providers if p.get("provider_id") == pid), None)
+        if entry is None:
+            return
+        self._disarm_delete()
+        self._selected_id = pid
+        self.query_one("#mm-id", Input).value = str(entry.get("provider_id") or "")
+        self.query_one("#mm-name", Input).value = str(entry.get("display_name") or "")
+        self.query_one("#mm-url", Input).value = str(entry.get("base_url") or "")
+        self.query_one("#mm-model", Input).value = str(entry.get("default_model") or "")
+        self.query_one("#mm-key", Input).value = ""
+        self.query_one("#mm-enabled", Checkbox).value = bool(entry.get("enabled", True))
+        models = entry.get("available_models") or []
+        if models:
+            shown = ", ".join(models[:12])
+            extra = f" (+{len(models) - 12} more)" if len(models) > 12 else ""
+            self.query_one("#mm-models-preview", Static).update(
+                f"[{TEXT_MUTED}]Discovered models:[/] {markup(shown)}{extra}"
+            )
+        else:
+            self.query_one("#mm-models-preview", Static).update("")
+
+    @on(Button.Pressed, "#mm-save")
+    def _on_save(self) -> None:
+        pid = self.query_one("#mm-id", Input).value.strip().lower()
+        name = self.query_one("#mm-name", Input).value.strip()
+        url = self.query_one("#mm-url", Input).value.strip()
+        model = self.query_one("#mm-model", Input).value.strip()
+        key = self.query_one("#mm-key", Input).value.strip() or None
+        enabled = self.query_one("#mm-enabled", Checkbox).value
+        if not pid:
+            self._set_status("Provider ID is required.", color=COLOR_DANGER)
+            return
+        try:
+            exists = any(p.get("provider_id") == pid for p in self._providers)
+            if exists:
+                self._client.update_provider(
+                    pid,
+                    {
+                        "display_name": name or pid,
+                        "base_url": url,
+                        "default_model": model,
+                        "api_key": key,
+                        "enabled": enabled,
+                    },
+                )
+                self._set_status(f"Updated provider '{pid}'.", color=COLOR_SUCCESS)
+            else:
+                self._client.create_provider(
+                    {
+                        "provider_id": pid,
+                        "preset": self._selected_preset,
+                        "display_name": name or pid,
+                        "base_url": url,
+                        "default_model": model,
+                        "api_key": key,
+                        "enabled": enabled,
+                    }
+                )
+                self._set_status(f"Added provider '{pid}'.", color=COLOR_SUCCESS)
+            self.query_one("#mm-key", Input).value = ""
+            self._selected_id = pid
+            self._reload()
+        except Exception as exc:
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-test")
+    def _on_test(self) -> None:
+        pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
+        if not pid:
+            self._set_status("Select or enter a provider ID first.", color=COLOR_DANGER)
+            return
+        self._disarm_delete()
+        self._set_status(f"Testing connection to '{pid}'…")
+        try:
+            res = self._client.test_provider(pid)
+            color = COLOR_SUCCESS if res.get("ok") else COLOR_DANGER
+            self._set_status(
+                f"[{res.get('category', 'result')}] {res.get('message', '')} "
+                f"({res.get('latency_ms', 0)} ms)",
+                color=color,
+            )
+            self._reload()
+        except Exception as exc:
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-discover")
+    def _on_discover(self) -> None:
+        pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
+        if not pid:
+            self._set_status("Select or enter a provider ID first.", color=COLOR_DANGER)
+            return
+        self._disarm_delete()
+        self._set_status(f"Discovering models from '{pid}'…")
+        try:
+            res = self._client.discover_provider_models(pid)
+            models = res.get("models") or []
+            self._set_status(
+                f"Discovered {len(models)} model(s) from '{pid}'.", color=COLOR_SUCCESS
+            )
+            self._reload()
+        except Exception as exc:
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-set-default")
+    def _on_set_default(self) -> None:
+        pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
+        model = self.query_one("#mm-model", Input).value.strip()
+        if not pid or not model:
+            self._set_status("Provider ID and Model ID are required.", color=COLOR_DANGER)
+            return
+        try:
+            self._client.update_provider_routing(
+                {
+                    "default_provider_id": pid,
+                    "default_model_id": model,
+                    "task_models": dict(self._routing.get("task_models") or {}),
+                    "explicit_fallbacks": list(self._routing.get("explicit_fallbacks") or []),
+                }
+            )
+            self._set_status(f"Default model set to {pid} / {model}.", color=COLOR_SUCCESS)
+            self._reload()
+        except Exception as exc:
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-set-task")
+    def _on_set_task(self) -> None:
+        task_kind = self.query_one("#mm-task-kind", Input).value.strip().lower()
+        pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
+        model = self.query_one("#mm-model", Input).value.strip()
+        if not task_kind or not pid or not model:
+            self._set_status(
+                "Task kind, provider ID, and model ID are required.", color=COLOR_DANGER
+            )
+            return
+        try:
+            tasks = dict(self._routing.get("task_models") or {})
+            tasks[task_kind] = {"provider_id": pid, "model_id": model}
+            self._client.update_provider_routing(
+                {
+                    "default_provider_id": self._routing.get("default_provider_id"),
+                    "default_model_id": self._routing.get("default_model_id"),
+                    "task_models": tasks,
+                    "explicit_fallbacks": list(self._routing.get("explicit_fallbacks") or []),
+                }
+            )
+            self._set_status(f"Task '{task_kind}' routed to {pid} / {model}.", color=COLOR_SUCCESS)
+            self._reload()
+        except Exception as exc:
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-delete")
+    def _on_delete(self) -> None:
+        pid = self.query_one("#mm-id", Input).value.strip().lower() or self._selected_id
+        if not pid:
+            self._set_status("Select a provider to delete.", color=COLOR_DANGER)
+            return
+        if self._pending_delete_id != pid:
+            self._pending_delete_id = pid
+            self.query_one("#mm-delete", Button).label = "Confirm Delete"
+            self._set_status(
+                f"Click 'Confirm Delete' again to remove provider '{pid}'.",
+                color=COLOR_WARNING,
+            )
+            return
+        try:
+            self._client.delete_provider(pid)
+            self._selected_id = None
+            self._disarm_delete()
+            self._set_status(f"Deleted provider '{pid}'.", color=COLOR_SUCCESS)
+            self._reload()
+        except Exception as exc:
+            self._disarm_delete()
+            self._set_status(str(exc), color=COLOR_DANGER)
+
+    @on(Button.Pressed, "#mm-clear")
+    def _on_clear(self) -> None:
+        self._disarm_delete()
+        self._selected_id = None
+        self.query_one("#mm-id", Input).value = ""
+        self.query_one("#mm-name", Input).value = ""
+        self.query_one("#mm-url", Input).value = ""
+        self.query_one("#mm-model", Input).value = ""
+        self.query_one("#mm-key", Input).value = ""
+        self.query_one("#mm-task-kind", Input).value = ""
+        self.query_one("#mm-enabled", Checkbox).value = True
+        self._set_status("Form cleared.")

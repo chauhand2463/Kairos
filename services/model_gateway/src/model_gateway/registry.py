@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import os
 import re
@@ -19,12 +20,20 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
 from contracts.enums import ModelOutcome
 from contracts.interfaces import SecretStore
 from contracts.model import ModelRequest
+from model_gateway.dns_pin import (
+    MAX_PROVIDER_RESPONSE_BYTES,
+    AsyncResolver,
+    UnsafeEndpointError,
+    build_pinned_request,
+    resolve_and_pin_url,
+)
 from model_gateway.providers import (
     ChatMessage,
     ChatProvider,
@@ -38,6 +47,65 @@ from model_gateway.settings import ProviderConfig
 ProviderKind = Literal["openai_compatible", "anthropic_native", "gemini_native"]
 
 _PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_MAX_PROVIDER_RESPONSE_BYTES = MAX_PROVIDER_RESPONSE_BYTES
+
+
+def validate_provider_base_url(base_url: str, *, allow_http_local: bool = True) -> str:
+    """Validate a provider API base URL against SSRF, credential, and scheme risks.
+
+    - Remote endpoints MUST use ``https://``.
+    - Plaintext ``http://`` is allowed ONLY for explicit loopback local servers
+      (e.g. Ollama / vLLM on ``127.0.0.1``, ``localhost``, ``::1``).
+    - Embedded credentials, query strings, fragments, link-local / cloud metadata
+      (``169.254.0.0/16``, ``fe80::/10``), multicast, and unspecified addresses
+      are always rejected.
+    """
+
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("base_url is required")
+    if any(ch in cleaned for ch in ("\r", "\n", "\t", " ")):
+        raise ValueError("base_url must not contain whitespace")
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("base_url is not a valid URL") from exc
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("base_url must use https:// (or http:// for localhost only)")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("base_url must not contain embedded credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("base_url must not contain a query string or fragment")
+    host = parts.hostname
+    if not host:
+        raise ValueError("base_url must include a hostname or IP")
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("base_url port is invalid") from exc
+
+    is_local_host = host == "localhost" or host.endswith(".localhost")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        candidates = [ip]
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            candidates.append(ip.ipv4_mapped)
+        for cand in candidates:
+            if cand.is_link_local or cand.is_multicast or cand.is_unspecified:
+                raise ValueError(
+                    "base_url must not target link-local, metadata, multicast, or unspecified IPs"
+                )
+            if cand.is_loopback:
+                is_local_host = True
+
+    if scheme == "http" and not (allow_http_local and is_local_host):
+        raise ValueError("remote provider base_url must use https:// (http:// is localhost-only)")
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,12 +479,35 @@ async def _send_with_retries(
     max_retries: int,
     transport: httpx.AsyncBaseTransport | None,
     parser: Any,
+    resolver: AsyncResolver | None = None,
 ) -> ProviderResult:
     last: ProviderError | None = None
     for attempt in range(max_retries + 1):
+        pinned = None
+        if resolver is not None or transport is None:
+            try:
+                pinned = await resolve_and_pin_url(url, resolver=resolver)
+            except UnsafeEndpointError as exc:
+                raise ProviderError(
+                    f"provider {provider_id!r} blocked: {exc}",
+                    outcome=ModelOutcome.BLOCKED,
+                    retryable=False,
+                ) from exc
         try:
-            async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-                response = await client.post(url, json=payload, headers=headers)
+            async with httpx.AsyncClient(
+                timeout=timeout, transport=transport, follow_redirects=False
+            ) as client:
+                if pinned is not None:
+                    req = build_pinned_request(
+                        client,
+                        "POST",
+                        pinned,
+                        headers=headers,
+                        json_payload=payload,
+                    )
+                    response = await client.send(req)
+                else:
+                    response = await client.post(url, json=payload, headers=headers)
         except httpx.TimeoutException as exc:
             last = ProviderError(
                 f"provider {provider_id!r} timed out",
@@ -431,6 +522,20 @@ async def _send_with_retries(
             )
             last.__cause__ = exc
         else:
+            if len(response.content) > _MAX_PROVIDER_RESPONSE_BYTES:
+                raise ProviderError(
+                    f"provider {provider_id!r} response exceeded size limit",
+                    outcome=ModelOutcome.PROVIDER_FAILURE,
+                    retryable=False,
+                )
+            if 300 <= response.status_code < 400:
+                raise ProviderError(
+                    f"provider {provider_id!r} returned redirect HTTP {response.status_code} "
+                    "(redirects are disabled to protect credentials)",
+                    outcome=ModelOutcome.BLOCKED,
+                    retryable=False,
+                    status_code=response.status_code,
+                )
             if response.status_code >= 400:
                 _, err = classify_http_status(provider_id, response.status_code)
                 if not err.retryable:
@@ -471,6 +576,7 @@ async def discover_models(
     *,
     api_key: str | None,
     transport: httpx.AsyncBaseTransport | None = None,
+    resolver: AsyncResolver | None = None,
 ) -> list[str]:
     """Query the provider's model listing endpoint and return sorted model IDs."""
 
@@ -478,8 +584,11 @@ async def discover_models(
         raise ProviderConfigError(f"provider {config.provider_id!r} has no API key")
     if not config.base_url:
         raise ProviderConfigError(f"provider {config.provider_id!r} has no base URL")
+    try:
+        base = validate_provider_base_url(config.base_url)
+    except ValueError as exc:
+        raise ProviderConfigError(f"provider {config.provider_id!r}: {exc}") from exc
 
-    base = config.base_url.rstrip("/")
     url = f"{base}/models"
     if config.kind == "anthropic_native":
         headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
@@ -488,11 +597,28 @@ async def discover_models(
     else:
         headers = {"Authorization": f"Bearer {api_key}"}
 
+    pinned = None
+    if resolver is not None or transport is None:
+        try:
+            pinned = await resolve_and_pin_url(url, resolver=resolver)
+        except UnsafeEndpointError as exc:
+            raise ProviderError(
+                f"provider {config.provider_id!r} blocked: {exc}",
+                outcome=ModelOutcome.BLOCKED,
+                retryable=False,
+            ) from exc
+
     try:
         async with httpx.AsyncClient(
-            timeout=min(config.timeout_seconds, 15.0), transport=transport
+            timeout=min(config.timeout_seconds, 15.0),
+            transport=transport,
+            follow_redirects=False,
         ) as client:
-            response = await client.get(url, headers=headers)
+            if pinned is not None:
+                req = build_pinned_request(client, "GET", pinned, headers=headers)
+                response = await client.send(req)
+            else:
+                response = await client.get(url, headers=headers)
     except httpx.TimeoutException as exc:
         raise ProviderError(
             f"provider {config.provider_id!r} model discovery timed out",
@@ -505,6 +631,20 @@ async def discover_models(
             retryable=True,
         ) from exc
 
+    if len(response.content) > _MAX_PROVIDER_RESPONSE_BYTES:
+        raise ProviderError(
+            f"provider {config.provider_id!r} model discovery response exceeded size limit",
+            outcome=ModelOutcome.PROVIDER_FAILURE,
+            retryable=False,
+        )
+    if 300 <= response.status_code < 400:
+        raise ProviderError(
+            f"provider {config.provider_id!r} returned redirect HTTP {response.status_code} "
+            "(redirects are disabled to protect credentials)",
+            outcome=ModelOutcome.BLOCKED,
+            retryable=False,
+            status_code=response.status_code,
+        )
     if response.status_code >= 400:
         _, err = classify_http_status(config.provider_id, response.status_code)
         raise err

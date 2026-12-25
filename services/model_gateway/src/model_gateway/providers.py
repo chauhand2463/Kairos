@@ -17,6 +17,13 @@ import httpx
 from contracts.enums import ModelOutcome
 from contracts.interfaces import SecretStore
 from contracts.model import ModelRequest
+from model_gateway.dns_pin import (
+    MAX_PROVIDER_RESPONSE_BYTES,
+    AsyncResolver,
+    UnsafeEndpointError,
+    build_pinned_request,
+    resolve_and_pin_url,
+)
 from model_gateway.settings import ProviderConfig
 
 ChatMessage = dict[str, str]
@@ -78,6 +85,7 @@ class OpenAICompatibleProvider:
         api_key: str | None,
         secret_store: SecretStore | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        resolver: AsyncResolver | None = None,
     ) -> None:
         self.config = config
         self.provider_id = config.provider_id
@@ -86,6 +94,7 @@ class OpenAICompatibleProvider:
         self._api_key_ref = config.api_key_ref
         self._secret_store = secret_store
         self._transport = transport
+        self._resolver = resolver
         self.capabilities = config.capabilities
 
     def __repr__(self) -> str:  # pragma: no cover - defensive
@@ -136,11 +145,33 @@ class OpenAICompatibleProvider:
         last: ProviderError | None = None
         for attempt in range(self.config.max_retries + 1):
             started = time.monotonic()
+            pinned = None
+            if self._resolver is not None or self._transport is None:
+                try:
+                    pinned = await resolve_and_pin_url(url, resolver=self._resolver)
+                except UnsafeEndpointError as exc:
+                    raise ProviderError(
+                        f"provider {self.provider_id!r} blocked: {exc}",
+                        outcome=ModelOutcome.BLOCKED,
+                        retryable=False,
+                    ) from exc
             try:
                 async with httpx.AsyncClient(
-                    timeout=self.config.timeout_seconds, transport=self._transport
+                    timeout=self.config.timeout_seconds,
+                    transport=self._transport,
+                    follow_redirects=False,
                 ) as client:
-                    response = await client.post(url, json=payload, headers=headers)
+                    if pinned is not None:
+                        req = build_pinned_request(
+                            client,
+                            "POST",
+                            pinned,
+                            headers=headers,
+                            json_payload=payload,
+                        )
+                        response = await client.send(req)
+                    else:
+                        response = await client.post(url, json=payload, headers=headers)
             except httpx.TimeoutException as exc:
                 last = ProviderError(
                     f"provider {self.provider_id!r} timed out",
@@ -155,6 +186,20 @@ class OpenAICompatibleProvider:
                 )
                 last.__cause__ = exc
             else:
+                if len(response.content) > MAX_PROVIDER_RESPONSE_BYTES:
+                    raise ProviderError(
+                        f"provider {self.provider_id!r} response exceeded size limit",
+                        outcome=ModelOutcome.PROVIDER_FAILURE,
+                        retryable=False,
+                    )
+                if 300 <= response.status_code < 400:
+                    raise ProviderError(
+                        f"provider {self.provider_id!r} returned redirect HTTP "
+                        f"{response.status_code} (redirects are disabled to protect credentials)",
+                        outcome=ModelOutcome.BLOCKED,
+                        retryable=False,
+                        status_code=response.status_code,
+                    )
                 if response.status_code == 429 or response.status_code >= 500:
                     last = ProviderError(
                         f"provider {self.provider_id!r} returned retryable HTTP "

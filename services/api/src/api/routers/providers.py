@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from model_gateway.providers import ProviderError
 from model_gateway.registry import (
     PROVIDER_PRESETS,
     ProviderKind,
@@ -24,6 +25,7 @@ from model_gateway.registry import (
     probe_provider_connection,
     provider_secret_ref,
     utc_now_iso,
+    validate_provider_base_url,
     validate_provider_id,
 )
 from pydantic import BaseModel, Field
@@ -144,11 +146,11 @@ async def create_provider(body: ProviderCreateBody, request: Request) -> dict[st
 
     preset = get_preset(body.preset)
     kind: ProviderKind = body.kind or (preset.kind if preset else "openai_compatible")
-    base_url = (body.base_url or (preset.default_base_url if preset else "")).strip().rstrip("/")
-    if not base_url:
-        raise HTTPException(status_code=400, detail="base_url is required")
-    if not base_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="base_url must start with http:// or https://")
+    raw_base_url = body.base_url or (preset.default_base_url if preset else "")
+    try:
+        base_url = validate_provider_base_url(raw_base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     key_ref: str | None = None
     key_masked: str | None = None
@@ -192,12 +194,10 @@ async def update_provider(
     if body.display_name is not None:
         profile.display_name = body.display_name.strip() or profile.display_name
     if body.base_url is not None:
-        url = body.base_url.strip().rstrip("/")
-        if not url.startswith(("http://", "https://")):
-            raise HTTPException(
-                status_code=400, detail="base_url must start with http:// or https://"
-            )
-        profile.base_url = url
+        try:
+            profile.base_url = validate_provider_base_url(body.base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if body.default_model is not None:
         profile.default_model = body.default_model.strip()
     if body.enabled is not None:
@@ -255,11 +255,35 @@ async def test_provider(provider_id: str, request: Request) -> dict[str, Any]:
 
     api_key: str | None = None
     secret_store = _secret_store(request)
-    if profile.api_key_ref and secret_store is not None:
+    if profile.api_key_ref:
+        if secret_store is None:
+            message = f"provider {provider_id!r} credential could not be resolved (secret store unavailable)"
+            profile.last_check_ok = False
+            profile.last_check_error = message
+            profile.last_checked_at = utc_now_iso()
+            store.save(profiles, routing)
+            return {
+                "ok": False,
+                "category": "secret_store",
+                "message": message,
+                "latency_ms": 0,
+                "models": [],
+            }
         try:
             api_key = await secret_store.resolve(profile.api_key_ref)
         except Exception:
-            api_key = None
+            message = f"provider {provider_id!r} credential could not be resolved from secret store"
+            profile.last_check_ok = False
+            profile.last_check_error = message
+            profile.last_checked_at = utc_now_iso()
+            store.save(profiles, routing)
+            return {
+                "ok": False,
+                "category": "secret_store",
+                "message": message,
+                "latency_ms": 0,
+                "models": [],
+            }
 
     transport = getattr(request.app.state, "provider_transport", None)
     result = await probe_provider_connection(
@@ -290,17 +314,30 @@ async def discover_provider_models(provider_id: str, request: Request) -> dict[s
 
     api_key: str | None = None
     secret_store = _secret_store(request)
-    if profile.api_key_ref and secret_store is not None:
+    if profile.api_key_ref:
+        if secret_store is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"provider {provider_id!r} credential could not be resolved (secret store unavailable)",
+            )
         try:
             api_key = await secret_store.resolve(profile.api_key_ref)
-        except Exception:
-            api_key = None
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"provider {provider_id!r} credential could not be resolved from secret store",
+            ) from exc
 
     transport = getattr(request.app.state, "provider_transport", None)
     try:
         models = await discover_models(profile.to_config(), api_key=api_key, transport=transport)
-    except Exception as exc:
+    except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"provider {provider_id!r} model discovery failed ({type(exc).__name__})",
+        ) from exc
 
     profile.available_models = models
     store.save(profiles, routing)
