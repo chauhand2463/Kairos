@@ -246,7 +246,7 @@ def _animate_modal_in(dialog: Vertical) -> None:
 def _animate_shake(dialog: Vertical) -> None:
     """Quick horizontal shake feedback on invalid confirmation input."""
 
-    for idx, dx in enumerate((2, -2, 1, -1, 0)):
+    for idx, dx in enumerate((2, -2, 1, -1, 0), start=1):
 
         def _shift(amount: int = dx) -> None:
             if dialog.is_mounted:
