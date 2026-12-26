@@ -79,21 +79,14 @@ async def test_obscura_cdp_connect_and_navigate() -> None:
     assert worker._connected is False
 
 
-def test_playwright_backend_imports_without_install(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The worker module imports cleanly when Playwright is not installed;
-    execution then raises rather than faking a result."""
+def test_playwright_backend_refuses_to_start() -> None:
+    """It stays off until the browser's traffic goes through the egress proxy."""
     import asyncio
-    import sys
 
     from workers.browser import BrowserWorker
 
-    # Simulate playwright being absent regardless of the local environment.
-    monkeypatch.setitem(sys.modules, "playwright", None)
-    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
     worker = BrowserWorker(PlaywrightBackend())
-    with pytest.raises(Exception, match="playwright"):
+    with pytest.raises(Exception, match="egress proxy"):
         asyncio.run(worker.start())
 
 

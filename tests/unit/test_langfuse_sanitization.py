@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from workers.langfuse import LangfuseConfig, LangfuseTracer, sanitize_metadata
+from contextlib import nullcontext
+from typing import Any
+
+import pytest
+
+from workers.langfuse import (
+    LangfuseConfig,
+    LangfuseTracer,
+    _safe_observation,
+    sanitize_metadata,
+)
 
 
 def test_sanitize_metadata_redacts_secrets() -> None:
@@ -49,6 +59,38 @@ def test_sanitize_metadata_handles_none_and_numbers() -> None:
     assert cleaned["null"] is None
     assert cleaned["num"] == 5
     assert cleaned["flag"] is True
+
+
+@pytest.mark.parametrize(
+    ("address", "sent"),
+    [
+        ("http://s.test/reset?token=S3CRET", "http://s.test/reset?token=[REDACTED]"),
+        # The site chooses the name, so a harmless looking one is hidden as well.
+        ("http://s.test/a?k=S3CRET&page=2", "http://s.test/a?k=[REDACTED]&page=[REDACTED]"),
+        ("GET /a;sid=S3CRET", "GET /a;sid=[REDACTED]"),
+        ("http://bob:S3CRET@s.test/", "http://[REDACTED]@s.test/"),
+        ("http://s.test/orders/7#top", "http://s.test/orders/7#top"),
+    ],
+)
+def test_values_inside_an_address_are_hidden(address: str, sent: str) -> None:
+    assert sanitize_metadata({"url": address, "all": [address]}) == {"url": sent, "all": [sent]}
+
+
+def test_a_secret_is_hidden_before_the_text_is_shortened() -> None:
+    long = "x" * 480 + " Authorization: Bearer S3CRET-that-crosses-the-limit"
+    assert "S3CRET" not in str(sanitize_metadata({"note": long}))
+
+
+def test_updates_of_a_running_trace_are_cleaned_too() -> None:
+    sent: list[dict[str, Any]] = []
+
+    class Observation:
+        def update(self, **kwargs: Any) -> None:
+            sent.append(kwargs)
+
+    with _safe_observation(lambda: nullcontext(Observation()), "test") as observation:
+        observation.update(input={"url": "http://s.test/?t=S3CRET", "password": "S3CRET"})
+    assert sent == [{"input": {"url": "http://s.test/?t=[REDACTED]", "password": "[REDACTED]"}}]
 
 
 def test_disabled_tracer_is_safe_noop() -> None:

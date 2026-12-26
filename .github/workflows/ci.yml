@@ -109,7 +109,7 @@ jobs:
       - name: Install workspace (with the pdf extra)
         run: uv sync --frozen --all-packages --extra pdf
       - name: Unit and property tests
-        run: uv run pytest -q tests/unit tests/security
+        run: uv run pytest -q tests/unit tests/security tests/e2e
       - name: TUI headless check
         run: uv run kairos --check
 
