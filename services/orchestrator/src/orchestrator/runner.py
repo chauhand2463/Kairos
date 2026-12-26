@@ -27,7 +27,7 @@ from aihacker_database import (
 from contracts.action import ActionIntent, Target
 from contracts.api_models import PreflightReport
 from contracts.assessment import AuthProfile, EngagementRules
-from contracts.auth import AuthenticationResult
+from contracts.auth import AuthenticationResult, login_task_id
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     TERMINAL_TASK_STATUSES,
@@ -743,7 +743,11 @@ class Phase1Runner:
             )
 
     def _authenticate_profiles(
-        self, assessment_id: str, rules: EngagementRules, now: datetime
+        self,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+        state: AssessmentState,
     ) -> None:
         """Authenticate each permitted, declared profile once, before execution.
 
@@ -784,7 +788,8 @@ class Phase1Runner:
                 ) from exc
             with self._uow_factory() as unit:
                 current = unit.assessments.get_for_update(assessment_id)
-                if current is None or current.assessment.state is not AssessmentState.AUTHORIZED:
+                # AUTHORIZED, or DISCOVERY when the domains were mapped first.
+                if current is None or current.assessment.state is not state:
                     return
                 existing_sessions = {
                     session.profile_id for session in unit.auth_sessions.list(assessment_id)
@@ -793,6 +798,29 @@ class Phase1Runner:
                     continue
                 session_id = deterministic_id("ses", assessment_id, profile.profile_id)
                 unit.auth_sessions.upsert(session_id, result)
+                logged_in = result.status is AuthenticationStatus.ESTABLISHED
+                blocked = result.status is AuthenticationStatus.BLOCKED
+                unit.tasks.create(
+                    Task(
+                        task_id=login_task_id(assessment_id, profile.profile_id),
+                        assessment_id=assessment_id,
+                        status=TaskStatus.SUCCEEDED
+                        if logged_in
+                        else TaskStatus.BLOCKED
+                        if blocked
+                        else TaskStatus.FAILED,
+                        objective=f"Log in as {profile.profile_id}",
+                        auth_profile_id=profile.profile_id,
+                        risk_level=RiskLevel.LOW,
+                        expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+                        error_code=None
+                        if logged_in
+                        else result.error_code or ErrorCode.AUTHENTICATION_FAILURE,
+                        limitation=None if logged_in else "Nothing was tested as this user.",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
                 for item in evidence:
                     if unit.evidence.get(item.evidence_id) is None:
                         unit.evidence.create(item)
@@ -912,7 +940,7 @@ class Phase1Runner:
         if rules is None:
             raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
         now = self._clock()
-        self._authenticate_profiles(assessment_id, rules, now)
+        self._authenticate_profiles(assessment_id, rules, now, state)
         intents = build_intents(assessment_id, rules)
         with self._uow_factory() as unit:
             current = unit.assessments.get_for_update(assessment_id)
@@ -1894,6 +1922,16 @@ class Phase1Runner:
                 0,
                 f"{len(unknown)} form action(s) were sent once, but their result is unknown "
                 "and they were not sent again",
+            )
+        failed_logins = [
+            f"{session.profile_id} ({(session.error_code or session.status).value})"
+            for session in unit.auth_sessions.list(assessment_id)
+            if session.status is not AuthenticationStatus.ESTABLISHED
+        ]
+        if failed_logins:
+            gaps.insert(
+                0,
+                f"login failed for {', '.join(failed_logins)}; nothing was tested as that user",
             )
         limits = "; ".join(gap for gap in gaps if gap)
         if failed is None and limits:

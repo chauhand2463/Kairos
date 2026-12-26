@@ -8,12 +8,12 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from contracts.action import ActionIntent
-from contracts.assessment import EngagementRules
+from contracts.assessment import AuthProfile, EngagementRules
 from contracts.enums import Decision, RiskLevel
 from contracts.policy import PolicyDecision
-from policy_engine.validators import Violation, intent_violations
+from policy_engine.validators import Violation, intent_violations, is_declared_login
 
-POLICY_VERSION = "policy-1.1.0"
+POLICY_VERSION = "policy-1.2.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,7 @@ def evaluate(
     decision_id: str | None = None,
     max_redirect_depth: int = 5,
     require_approval_for: Iterable[RiskLevel] = (),
+    login: AuthProfile | None = None,
 ) -> PolicyDecision:
     """Evaluate an ActionIntent deterministically against EngagementRules and NetFacts."""
 
@@ -64,6 +65,7 @@ def evaluate(
                     now=now,
                     resolved_address=ip,
                     requests_used=usage.requests_used,
+                    login=login,
                 )
             )
     else:
@@ -74,6 +76,7 @@ def evaluate(
                 now=now,
                 resolved_address=None,
                 requests_used=usage.requests_used,
+                login=login,
             )
         )
 
@@ -104,12 +107,15 @@ def evaluate(
             decided_at=now,
         )
 
+    reasons = ["WITHIN_SCOPE: origin, path, range, profile, and budget verified"]
+    if is_declared_login(intent, login):
+        reasons.append(f"DECLARED_LOGIN: recorded by the operator for {intent.auth_profile!r}")
     return PolicyDecision(
         decision_id=resolved_id,
         intent_id=intent.action_id,
         assessment_id=intent.assessment_id,
         decision=Decision.ALLOW,
-        reasons=["WITHIN_SCOPE: origin, path, range, profile, and budget verified"],
+        reasons=reasons,
         policy_version=POLICY_VERSION,
         decided_at=now,
     )

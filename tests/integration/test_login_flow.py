@@ -1,0 +1,316 @@
+"""A login from the operator's request to the target and back (ADR 023).
+
+Everything between them is real: API, PostgreSQL, runner, worker, vault, signed
+proxy tokens, egress proxy and policy. Only the network is replaced: the apps
+talk in memory, and the target is a small scripted shop.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote_plus
+
+import httpx
+import pytest
+from anyio.from_thread import BlockingPortal, start_blocking_portal
+from api.app import create_app
+from api.deps import get_assessment_service, get_uow_factory
+from api.services.assessment_service import AssessmentService
+from api.settings import Settings
+from evidence.object_store import LocalContentObjectStore
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from orchestrator.runner import Phase1Runner
+from orchestrator.worker_client import WorkerClient
+from policy_engine.secrets import EncryptedLocalSecretStore
+from sqlalchemy import Engine, func, select, table, text
+
+from aihacker_database import UnitOfWorkFactory, make_session_factory
+from contracts.enums import AssessmentState
+from tests.fixtures.samples import REAL_WORLD_PROOF
+from workers.control import ProxyClient, create_worker_app
+from workers.egress_proxy import create_proxy_app
+from workers.settings import WorkerSettings
+
+pytestmark = pytest.mark.integration
+
+AUTH = {"Authorization": "Bearer test-token"}
+ORIGIN = "http://shop.example.test:8000"
+PASSWORDS = {"alice": "p@ss w0rd&1", "bob": "b0b/secret+2"}
+SESSIONS = {"alice": "sess.alice-7f3e91", "bob": "sess.bob-2c8d44"}
+ORDERS = {"alice": "1001", "bob": "2001"}
+
+
+class Shop:
+    """Every logged-in user can read every order: the flaw the scan must find."""
+
+    def __init__(self) -> None:
+        self.logins: list[str] = []
+        self.posts: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method != "GET":
+            self.posts.append(path)
+        if path == "/account" and request.method == "POST":
+            return self._login(request)
+        cookie = request.headers.get("cookie", "")
+        user = next((u for u, t in SESSIONS.items() if cookie == f"shop_session={t}"), None)
+        if path == "/":
+            link = f'<a href="/api/orders/{ORDERS[user]}">order</a>' if user else "welcome"
+            return httpx.Response(200, html=f"<html>{link}</html>")
+        if user is None:
+            return httpx.Response(401, json={"detail": "log in first"})
+        if path == "/api/me":
+            return httpx.Response(200, json={"user": user, "ref": SESSIONS[user]})
+        if path.startswith("/api/orders/"):
+            number = path.rsplit("/", 1)[1]
+            owner = next((u for u, order in ORDERS.items() if order == number), None)
+            if owner is not None:
+                return httpx.Response(200, json={"order": number, "ships_to": f"{owner} street 1"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    def _login(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.query == b"route=login"
+        fields = {name: values[0] for name, values in parse_qs(request.content.decode()).items()}
+        assert set(fields) == {"who", "pwd"}
+        user = fields["who"]
+        self.logins.append(user)
+        if PASSWORDS.get(user) != fields["pwd"]:
+            return httpx.Response(403, json={"detail": "wrong"})
+        return httpx.Response(
+            200,
+            headers={"set-cookie": f"shop_session={SESSIONS[user]}; Path=/; HttpOnly"},
+            json={"hello": user, "ref": SESSIONS[user]},
+        )
+
+
+class InMemory(httpx.BaseTransport):
+    """Deliver requests to an app without a socket."""
+
+    def __init__(self, app: FastAPI, portal: BlockingPortal) -> None:
+        self._client = TestClient(app)
+        self._client.portal = portal  # one shared loop: a new one per request is slow
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        answer = self._client.request(
+            request.method,
+            request.url.raw_path.decode("ascii"),
+            headers=dict(request.headers),
+            content=request.read(),
+        )
+        headers = {"content-type": answer.headers.get("content-type", "application/json")}
+        return httpx.Response(answer.status_code, headers=headers, content=answer.content)
+
+
+class Platform:
+    def __init__(self, engine: Engine, root: Path, portal: BlockingPortal) -> None:
+        self.engine = engine
+        self.objects = root / "objects"
+        self.shop = Shop()
+        self.factory = UnitOfWorkFactory(make_session_factory(engine))
+        secrets = EncryptedLocalSecretStore(root / "vault.bin", root / "vault.key")
+        store = LocalContentObjectStore(self.objects)
+        api = create_app(
+            Settings(
+                database_url="postgresql+psycopg://unused@127.0.0.1:9/unused",
+                api_token="test-token",
+                token_file=root / "token",
+                vault_path=root / "vault.bin",
+                vault_key_path=root / "vault.key",
+                object_root=self.objects,
+                worker_url="http://127.0.0.1:9",
+                worker_token=None,
+            )
+        )
+        service = AssessmentService(self.factory, secrets, store)
+        api.dependency_overrides[get_uow_factory] = lambda: self.factory
+        api.dependency_overrides[get_assessment_service] = lambda: service
+        self.api = TestClient(api)
+
+        settings = WorkerSettings(
+            api_url="http://api.invalid",
+            api_token="test-token",
+            worker_token="worker-token",
+            token_signing_key="test-signing-key",
+            control_plane_deny_list=[],
+            proxy_url="http://proxy.invalid",
+            object_root=self.objects,
+            timeout_seconds=5.0,
+        )
+        proxy = create_proxy_app(
+            settings,
+            resolver=lambda _host, _port: ["93.184.216.34"],
+            transport=httpx.MockTransport(self.shop),
+        )
+        proxy.state.proxy._api_client = httpx.Client(transport=InMemory(api, portal))
+        worker = create_worker_app(
+            settings,
+            # No signing key: the worker can only use what the runner gave it.
+            proxy=ProxyClient("http://proxy.invalid", None, transport=InMemory(proxy, portal)),
+            object_store=store,
+            secrets=secrets,
+        )
+        self.runner = Phase1Runner(
+            self.factory,
+            WorkerClient(
+                "http://worker.invalid",
+                "worker-token",
+                transport=InMemory(worker, portal),
+                signing_key="test-signing-key",
+            ),
+            object_store=store,
+        )
+
+    def create(self, passwords: dict[str, str], **scope: Any) -> httpx.Response:
+        body = {
+            "name": "two users",
+            "target_origins": [ORIGIN],
+            "allowed_paths": ["/"],
+            "approved_by": "security-owner",
+            "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            "auth_profiles": [_login(user, password) for user, password in passwords.items()],
+            "constraints": {
+                "allowed_categories": ["reconnaissance"],
+                "max_requests_per_second": 1000,
+            },
+            **REAL_WORLD_PROOF,
+            **scope,
+        }
+        return self.api.post("/assessments", headers=AUTH, json=body)
+
+    def scan(self, passwords: dict[str, str]) -> str:
+        created = self.create(passwords)
+        assert created.status_code == 201, created.text
+        assessment_id = created.json()["assessment"]["assessment_id"]
+        started = self.api.post(f"/assessments/{assessment_id}/start", headers=AUTH)
+        assert started.status_code == 200, started.text
+        for _ in range(80):
+            if self.runner.run_once() == 0:
+                break
+        return str(assessment_id)
+
+    def saved_text(self) -> str:
+        """All rows and files the scan left behind, with every base64 part decoded."""
+
+        parts = [path.read_text("utf-8") for path in self.objects.rglob("*") if path.is_file()]
+        with self.engine.connect() as connection:
+            names = connection.execute(
+                text("select tablename from pg_tables where schemaname = current_schema()")
+            ).scalars()
+            for name in names.all():
+                rows = connection.execute(
+                    select(func.to_jsonb(table(name).table_valued()))
+                ).scalars()
+                parts.extend(json.dumps(row) for row in rows)
+        found = "\n".join(parts)
+        layer = found
+        for _ in range(3):
+            layer = "\n".join(_decoded(layer))
+            found += layer
+        return found
+
+
+def _decoded(value: str) -> list[str]:
+    texts = []
+    for run in re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", value):
+        try:
+            texts.append(base64.b64decode(run, validate=True).decode("utf-8"))
+        except (binascii.Error, UnicodeDecodeError):
+            continue
+    return texts
+
+
+def _login(user: str, password: str) -> dict[str, Any]:
+    # Unusual names on purpose: hiding secrets must not depend on a field called "password".
+    return {
+        "profile_id": f"user_{user}",
+        "name": user,
+        "role": "user",
+        "login_type": "UI_FORM",
+        "login_url": f"{ORIGIN}/account?route=login",
+        "session_probe_path": "/api/me",
+        "username_field": "who",
+        "password_field": "pwd",
+        "username": user,
+        "password": password,
+        "session_token_source": "COOKIE",
+        "session_token_name": "shop_session",
+        "session_header": "Cookie",
+        "identity_json_path": "$.user",
+    }
+
+
+@pytest.fixture
+def platform(migrated_engine: Engine, tmp_path: Path) -> Iterator[Platform]:
+    with start_blocking_portal() as portal:
+        yield Platform(migrated_engine, tmp_path, portal)
+
+
+def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> None:
+    assessment_id = platform.scan(PASSWORDS)
+
+    # A passive scan: each login was sent once, and nothing else was submitted.
+    assert sorted(platform.shop.logins) == ["alice", "bob"]
+    assert platform.shop.posts == ["/account", "/account"]
+    with platform.factory() as unit:
+        row = unit.assessments.get(assessment_id)
+        assert row is not None
+        assert row.assessment.state is AssessmentState.COMPLETED, row.assessment.terminal_reason
+        sessions = unit.auth_sessions.list(assessment_id)
+        assert {item.status.value for item in sessions} == {"ESTABLISHED"}
+        assert all(len(item.evidence_ids) == 2 for item in sessions)
+        findings = [item.title for item in unit.findings.list(assessment_id)]
+        decisions = [
+            reason
+            for event in unit.audit.list(assessment_id=assessment_id, limit=500)
+            for reason in event.payload.get("reasons", [])
+        ]
+    assert any("readable under identity" in title for title in findings), findings
+    assert sum(reason.startswith("DECLARED_LOGIN") for reason in decisions) == 2
+
+    saved = platform.saved_text()
+    assert "[REDACTED]" in saved
+    assert "street 1" in saved, "the check below must really see the saved answers"
+    for secret in (*PASSWORDS.values(), *SESSIONS.values()):
+        assert secret not in saved
+        assert quote_plus(secret) not in saved
+
+
+def test_a_failed_login_is_never_reported_as_a_clean_scan(platform: Platform) -> None:
+    assessment_id = platform.scan({**PASSWORDS, "bob": "not-his-password"})
+
+    assert sorted(platform.shop.logins) == ["alice", "bob"]
+    with platform.factory() as unit:
+        row = unit.assessments.get(assessment_id)
+    assert row is not None
+    assert row.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+    reason = str(row.assessment.terminal_reason)
+    assert "login failed for user_bob (AUTHENTICATION_FAILURE)" in reason
+    assert "user_alice" not in reason
+
+
+@pytest.mark.parametrize(
+    ("scope", "message"),
+    [
+        ({"excluded_paths": ["/account"]}, "login page"),
+        ({"target_origins": ["http://other.example.test:8000"]}, "login page"),
+        ({"allowed_paths": ["/account"]}, "session check page"),
+    ],
+)
+def test_a_login_outside_the_scope_is_refused_at_once(
+    platform: Platform, tmp_path: Path, scope: dict[str, Any], message: str
+) -> None:
+    answer = platform.create(PASSWORDS, **scope)
+    assert answer.status_code == 422, answer.text
+    assert message in answer.text
+    assert "outside the allowed scope" in answer.text
+    assert not (tmp_path / "vault.bin").exists(), "a refused login must not be stored"
+    assert platform.api.get("/assessments", headers=AUTH).json()["total"] == 0

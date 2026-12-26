@@ -35,6 +35,7 @@ from workers.authentication import (
     resolve_headers,
     sanitize_request_bytes,
     sanitize_response_bytes,
+    secret_values,
 )
 from workers.models import AuthenticateRequest, ExecuteRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
@@ -232,7 +233,9 @@ class Worker:
         response_ref: str | None = None
         evidence: Evidence | None = None
         if payload.response_b64 is not None and decision.decision.value == "ALLOW":
-            response_bytes = sanitize_response_bytes(self._decode(payload.response_b64))
+            response_bytes = sanitize_response_bytes(
+                self._decode(payload.response_b64), secret_values(self._secrets, intent)
+            )
             response_key = (
                 f"raw/{intent.assessment_id}/{intent.action_id}/"
                 f"{sha256_hex(response_bytes)[:16]}/response.json"

@@ -20,7 +20,10 @@ from policy_engine.validators import (
     Violation,
     engagement_violations,
     lab_network_violations,
+    login_target,
     mode_violations,
+    origin_violations,
+    path_allowed,
 )
 
 from aihacker_database import InvalidTransition, RecordNotFound, UnitOfWorkFactory
@@ -80,6 +83,7 @@ from contracts.enums import (
     RiskLevel,
     ScanProfile,
     ScopeStatus,
+    SessionTokenSource,
     TaskStatus,
 )
 from contracts.interfaces import ObjectStore, WorkflowEngine
@@ -908,12 +912,18 @@ class AssessmentService:
     ) -> AuthProfile:
         username_ref: str | None = None
         password_ref: str | None = None
+        header_template = draft.session_header_template
+        if (
+            header_template is None
+            and draft.session_token_source is SessionTokenSource.COOKIE
+            and (draft.session_header or "").lower() == "cookie"
+        ):
+            # A site only recognises its cookie by name.
+            header_template = f"{draft.session_token_name}={{value}}"
         if draft.username is not None:
             username_ref = credential_secret_ref(assessment_id, draft.profile_id, "username")
-            asyncio.run(self._secrets.put(username_ref, draft.username))
         if draft.password is not None:
             password_ref = credential_secret_ref(assessment_id, draft.profile_id, "password")
-            asyncio.run(self._secrets.put(password_ref, draft.password))
         profile = AuthProfile(
             profile_id=draft.profile_id,
             assessment_id=assessment_id,
@@ -931,7 +941,7 @@ class AssessmentService:
             session_token_source=draft.session_token_source,
             session_token_name=draft.session_token_name,
             session_header=draft.session_header,
-            session_header_template=draft.session_header_template,
+            session_header_template=header_template,
             session_secret_ref=(
                 session_secret_ref(assessment_id, draft.profile_id)
                 if draft.login_type is not LoginType.NONE
@@ -942,6 +952,21 @@ class AssessmentService:
             identity_secret_ref=(username_ref if draft.identity_json_path is not None else None),
             identity_json_path=draft.identity_json_path,
         )
+        if profile.login_url is not None:
+            rules = self._rules(unit, assessment_id)
+            target = login_target(profile)
+            if origin_violations(rules, target.origin) or not path_allowed(rules, target.path):
+                raise ValueError(
+                    f"the login page of {profile.profile_id!r} is outside the allowed scope"
+                )
+            if not path_allowed(rules, str(profile.session_probe_path)):
+                raise ValueError(
+                    f"the session check page of {profile.profile_id!r} is outside the allowed scope"
+                )
+        # Only an accepted profile puts its credentials in the vault.
+        for ref, value in ((username_ref, draft.username), (password_ref, draft.password)):
+            if ref is not None and value is not None:
+                asyncio.run(self._secrets.put(ref, value))
         return cast("AuthProfile", unit.auth_profiles.create(profile))
 
     def _record(

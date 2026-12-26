@@ -271,6 +271,19 @@ def proxy_rules(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     return rules.model_dump(mode="json")
 
 
+@router.get("/assessments/{assessment_id}/auth-profiles/{profile_id}")
+def proxy_auth_profile(assessment_id: str, profile_id: str, uow: UowDep) -> dict[str, Any]:
+    """The recorded login of one profile. It holds secret references, never values."""
+    with uow() as unit:
+        profile = unit.auth_profiles.get(assessment_id, profile_id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"assessment {assessment_id!r} has no profile {profile_id!r}",
+        )
+    return profile.model_dump(mode="json")
+
+
 @router.get("/assessments/{assessment_id}/state")
 def proxy_assessment_state(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     """Fetch assessment state and usage counters for the proxy's policy evaluation."""

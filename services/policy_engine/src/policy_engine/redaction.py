@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
+import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from urllib.parse import quote, quote_plus
 
 from pydantic import JsonValue
 
@@ -47,6 +50,31 @@ def redact_bytes(raw: bytes) -> bytes:
 
     text = raw.decode("utf-8", errors="replace")
     return redact_text(text).encode("utf-8")
+
+
+def hide_values(raw: bytes, values: Iterable[str]) -> bytes:
+    """Remove known secrets by value, also where they are URL-, JSON- or HTML-encoded.
+
+    The name-based rules above only know usual names; a site may call its password
+    field ``pwd`` or repeat a session id anywhere in a page.
+    """
+
+    forms = {
+        form.encode("utf-8")
+        for value in values
+        if value
+        for form in (
+            value,
+            quote(value, safe=""),
+            quote_plus(value),
+            json.dumps(value)[1:-1],
+            html.escape(value),
+        )
+    }
+    if not forms:
+        return raw
+    pattern = b"|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
+    return re.sub(pattern, REDACTED.encode("ascii"), raw)
 
 
 def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:

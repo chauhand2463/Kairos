@@ -830,8 +830,9 @@ def test_failed_authentication_still_runs_anonymous_discovery() -> None:
     assert runner.run_once() == 1
     session = store.auth_sessions[deterministic_id("ses", ASSESSMENT_ID, "user_a")]
     assert session.status is AuthenticationStatus.FAILED
-    assert store.tasks, "anonymous passive tasks must still be created"
-    assert all(task.auth_profile_id == "anonymous" for task in store.tasks.values())
+    [login] = [task for task in store.tasks.values() if task.auth_profile_id != "anonymous"]
+    assert login.status is TaskStatus.FAILED
+    assert len(store.tasks) > 1, "anonymous passive tasks must still be created"
 
 
 def test_integrity_mismatch_rejects_inventory_and_does_not_invent_targets() -> None:

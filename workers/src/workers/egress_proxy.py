@@ -25,7 +25,7 @@ import contextlib
 import ipaddress
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,7 +36,7 @@ from evidence.hashing import canonical_json_bytes, sha256_hex
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from policy_engine.evaluator import NetFacts, UsageState, evaluate
-from policy_engine.redaction import redact_bytes, redact_headers
+from policy_engine.redaction import REDACTED, hide_values, redact_bytes, redact_headers
 from policy_engine.validators import (
     address_allowed,
     engagement_violations,
@@ -45,6 +45,7 @@ from policy_engine.validators import (
 
 from contracts.action import ActionIntent
 from contracts.api_models import PreflightCheck, PreflightReport
+from contracts.assessment import AuthProfile
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
@@ -163,16 +164,47 @@ def _is_textual_content_type(headers: dict[str, str]) -> bool:
     )
 
 
-def _redact_body_b64(body_b64: str | None, headers: dict[str, str]) -> str | None:
+# The only response headers of a login that are worth keeping and hold no secret.
+_PLAIN_LOGIN_HEADERS = frozenset({"content-type", "content-length", "date", "server"})
+
+
+def _sent_header_secrets(intent: ActionIntent, headers: dict[str, str]) -> list[str]:
+    """The secret part of each header the worker filled in from the vault."""
+
+    values: list[str] = []
+    sent = {name.lower(): value for name, value in headers.items()}
+    for name in intent.header_secret_refs:
+        value = sent.get(name.lower(), "")
+        before, _, after = intent.header_templates.get(name, "{value}").partition("{value}")
+        values.append(value.removeprefix(before).removesuffix(after))
+    return values
+
+
+def _hide_in_headers(
+    headers: dict[str, str], secrets: list[str], secret_names: Iterable[str] = ()
+) -> dict[str, str]:
+    names = {name.lower() for name in secret_names}
+    return {
+        name: REDACTED
+        if name.lower() in names
+        else hide_values(value.encode("utf-8"), secrets).decode("utf-8")
+        for name, value in redact_headers(headers).items()
+    }
+
+
+def _redact_body_b64(
+    body_b64: str | None, headers: dict[str, str], secrets: list[str]
+) -> str | None:
     if body_b64 is None:
         return None
-    if not _is_textual_content_type(headers):
-        return body_b64
     try:
         raw = base64.b64decode(body_b64, validate=True)
     except ValueError:
         return body_b64
-    return base64.b64encode(redact_bytes(raw)).decode("ascii")
+    raw = hide_values(raw, secrets)
+    if _is_textual_content_type(headers):
+        raw = redact_bytes(raw)
+    return base64.b64encode(raw).decode("ascii")
 
 
 def _error_code(reasons: list[str]) -> ErrorCode:
@@ -435,8 +467,7 @@ class EgressProxy:
         self,
         *,
         exchange_id: str,
-        assessment_id: str,
-        action_id: str | None,
+        intent: ActionIntent,
         method: str,
         url: str,
         status_code: int | None,
@@ -450,16 +481,28 @@ class EgressProxy:
         error_code: str | None,
         created_at: datetime,
     ) -> None:
-        safe_req_headers = redact_headers(request_headers)
-        safe_res_headers = redact_headers(response_headers)
-        safe_req_body = _redact_body_b64(request_body_b64, request_headers)
-        safe_res_body = _redact_body_b64(response_body_b64, response_headers)
+        secrets = _sent_header_secrets(intent, request_headers)
+        safe_req_headers = _hide_in_headers(request_headers, secrets, intent.header_secret_refs)
+        safe_res_headers = _hide_in_headers(response_headers, secrets)
+        if intent.body_secret_refs:
+            # Credentials went out, so a new session may come back under any name.
+            # The worker knows those values and keeps the masked copy as evidence.
+            fields = dict.fromkeys(intent.body_secret_refs, REDACTED)
+            safe_req_body: str | None = _encoded(fields)
+            safe_res_body = None
+            safe_res_headers = {
+                name: value if name.lower() in _PLAIN_LOGIN_HEADERS else REDACTED
+                for name, value in safe_res_headers.items()
+            }
+        else:
+            safe_req_body = _redact_body_b64(request_body_b64, request_headers, secrets)
+            safe_res_body = _redact_body_b64(response_body_b64, response_headers, secrets)
         self._api_post(
             "/proxy/traffic",
             {
                 "exchange_id": exchange_id,
-                "assessment_id": assessment_id,
-                "action_id": action_id,
+                "assessment_id": intent.assessment_id,
+                "action_id": intent.action_id,
                 "method": method,
                 "url": url,
                 "status_code": status_code,
@@ -562,6 +605,24 @@ class EgressProxy:
 
         return EngagementRules.model_validate(data)
 
+    def _fetch_login(self, intent: ActionIntent) -> AuthProfile | None:
+        """The login recorded for this profile, asked from the control-plane API.
+
+        The worker's word is not enough here. Without a clear answer there is no
+        login, and the request is judged like any other form.
+        """
+        if not intent.body_secret_refs:
+            return None
+        resp = self._api_get(
+            f"/proxy/assessments/{intent.assessment_id}/auth-profiles/{intent.auth_profile}"
+        )
+        if resp is None or resp.status_code != 200:
+            return None
+        try:
+            return AuthProfile.model_validate(resp.json())
+        except ValueError:
+            return None
+
     def _fetch_assessment_state(self, assessment_id: str) -> dict[str, Any] | None:
         """Fetch assessment state and usage counters from the control-plane API."""
         if self._assessment_fetch is not None:
@@ -646,7 +707,10 @@ class EgressProxy:
             decision_id = (
                 f"dec_{sha256_hex(canonical_json_bytes(['phase1-forward', intent.action_id]))[:16]}"
             )
-            initial = evaluate(intent, rules, usage, NetFacts(), now, decision_id=decision_id)
+            login = self._fetch_login(intent)
+            initial = evaluate(
+                intent, rules, usage, NetFacts(), now, decision_id=decision_id, login=login
+            )
             if initial.decision is not Decision.ALLOW:
                 return self._deny(intent, request, initial, now=now)
 
@@ -663,6 +727,7 @@ class EgressProxy:
                 NetFacts(resolved_ips=tuple(permitted_ips)),
                 now,
                 decision_id=decision_id,
+                login=login,
             )
             if resolved.decision is not Decision.ALLOW:
                 return self._deny(intent, request, resolved, now=now, resolved_ips=addresses)
@@ -732,8 +797,7 @@ class EgressProxy:
                 "exchange_id": (
                     f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
                 ),
-                "assessment_id": intent.assessment_id,
-                "action_id": intent.action_id,
+                "intent": intent,
                 "method": intent.target.method,
                 "url": f"{intent.target.origin}{intent.target.path}",
                 "request_headers": dict(request.headers),
@@ -969,8 +1033,7 @@ class EgressProxy:
             exchange_id=(
                 f"px_{sha256_hex(canonical_json_bytes([intent.action_id, now.isoformat()]))[:20]}"
             ),
-            assessment_id=intent.assessment_id,
-            action_id=intent.action_id,
+            intent=intent,
             method=intent.target.method,
             url=f"{intent.target.origin}{intent.target.path}",
             status_code=None,
