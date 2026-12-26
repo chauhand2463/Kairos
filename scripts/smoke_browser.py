@@ -9,7 +9,6 @@ end.
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import sys
 from datetime import UTC, datetime
@@ -30,7 +29,7 @@ from contracts.enums import (
     EngagementType,
     RiskLevel,
 )
-from workers.browser import PlaywrightBackend, ScopeViolation
+from workers.browser import PlaywrightBackend
 
 TARGET_URL = os.environ.get("KAIROS_SMOKE_TARGET", "http://127.0.0.1:8999")
 

@@ -85,11 +85,11 @@ def test_playwright_backend_imports_without_install() -> None:
     from workers.browser import BrowserWorker
 
     worker = BrowserWorker(PlaywrightBackend())
-    # connect() will fail because playwright isn't installed offline; that is
-    # the expected behavior — no fake success.
+    # connect() refuses until the browser's traffic goes through the egress proxy;
+    # that is the expected behavior — no fake success.
     import asyncio
 
-    with pytest.raises(Exception, match="playwright"):
+    with pytest.raises(Exception, match="egress proxy"):
         asyncio.run(worker.start())
 
 

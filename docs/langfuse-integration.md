@@ -61,18 +61,18 @@ each browser job:
 from workers.langfuse import LangfuseTracer
 
 tracer = LangfuseTracer()
-trace_id = tracer.start_engagement(
-    assessment_id, target_url, metadata={"scan_profile": ...}
-)
+trace_id = tracer.start_engagement(assessment_id, target_url, metadata={"scan_profile": ...})
 worker_span = tracer.start_browser_worker(trace_id, backend_name)
 role_span = tracer.start_role_session(trace_id, role, parent_span_id=worker_span)
 tracer.record_authentication(trace_id, role, success=..., parent_span_id=role_span)
 tracer.record_navigation(trace_id, url, status_code=..., parent_span_id=role_span)
 tracer.record_route_discovery(trace_id, route, provenance=..., role=role, parent_span_id=role_span)
-tracer.record_form_discovery(trace_id, action, method=..., cross_origin=..., role=role, parent_span_id=role_span)
+tracer.record_form_discovery(
+    trace_id, action, method=..., cross_origin=..., role=role, parent_span_id=role_span
+)
 tracer.record_evidence_finalization(trace_id, evidence_count=..., integrity_verified=...)
 tracer.score_recall(trace_id, role, recall=...)
-tracer.flush()   # best-effort at shutdown; never blocks
+tracer.flush()  # best-effort at shutdown; never blocks
 tracer.close()
 ```
 

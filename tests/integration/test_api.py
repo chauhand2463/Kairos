@@ -27,7 +27,7 @@ from policy_engine.secrets import EncryptedLocalSecretStore
 from sqlalchemy import Engine
 from starlette.websockets import WebSocketDisconnect
 
-from aihacker_database import UnitOfWorkFactory, make_session_factory
+from aihacker_database import UnitOfWork, UnitOfWorkFactory, make_session_factory
 from contracts.api_models import OutboxMessage
 from contracts.enums import (
     ConfidenceStatus,
@@ -882,3 +882,48 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
 
     after = client.get(f"/proxy/assessments/{assessment_id}/state", headers=auth).json()
     assert after["requests_used"] == 1
+
+
+@pytest.mark.parametrize("broken", ["vault", "commit"])
+def test_a_failed_save_leaves_neither_a_profile_nor_a_password(
+    api_client: tuple[TestClient, Settings, _FakeEventHub],
+    auth: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    client, settings, _hub = api_client
+    created = client.post("/assessments", headers=auth, json=_create_payload(auth_profiles=[]))
+    assert created.status_code == 201, created.text
+    assessment_id = created.json()["assessment"]["assessment_id"]
+    put = EncryptedLocalSecretStore.put
+
+    async def full_disk(self: EncryptedLocalSecretStore, ref: str, value: str) -> None:
+        if ref.endswith("/password"):
+            raise OSError("no space left on device")
+        await put(self, ref, value)
+
+    def lost_connection(_unit: UnitOfWork) -> None:
+        raise OSError("connection lost")
+
+    if broken == "vault":
+        monkeypatch.setattr(EncryptedLocalSecretStore, "put", full_disk)
+    else:
+        monkeypatch.setattr(UnitOfWork, "commit", lost_connection)
+    profile = _create_payload()["auth_profiles"][0]  # type: ignore[index]
+    safe = TestClient(client.app, raise_server_exceptions=False)
+    added = safe.post(f"/assessments/{assessment_id}/auth-profiles", headers=auth, json=profile)
+    new = safe.post("/assessments", headers=auth, json=_create_payload())
+    monkeypatch.undo()
+
+    assert (added.status_code, new.status_code) == (500, 500)
+    assert "alice" not in added.text + new.text
+    assert client.get("/assessments", headers=auth).json()["total"] == 1
+    detail = client.get(f"/assessments/{assessment_id}", headers=auth).json()
+    assert detail["auth_profiles"] == []
+    vault = EncryptedLocalSecretStore(settings.vault_path, settings.vault_key_path)
+    assert "refs=[]" in repr(vault)
+
+    # The same request works once the problem is gone.
+    again = client.post(f"/assessments/{assessment_id}/auth-profiles", headers=auth, json=profile)
+    assert again.status_code in (200, 201), again.text
+    assert repr(vault).count("secret://") == 2

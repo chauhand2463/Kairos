@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -398,7 +399,7 @@ class AssessmentService:
             created_at=now,
             updated_at=now,
         )
-        with self._uow_factory() as unit:
+        with self._credential_writes() as store_credentials, self._uow_factory() as unit:
             unit.assessments.create(assessment, rules)
             self._replace_scope(unit, assessment_id, rules.target, now)
             credential_pairs: list[tuple[str, str]] = []
@@ -431,16 +432,8 @@ class AssessmentService:
                 created_at=now,
             )
             detail = self._detail(unit, assessment_id)
-        # Store credentials only after the profile rows commit, so a failed
-        # transaction never leaves an orphaned secret bound to no profile.
-        for ref, value in credential_pairs:
-            try:
-                asyncio.run(self._secrets.put(ref, value))
-            except Exception:  # pragma: no cover - vault write is best effort post-commit
-                logger.warning(
-                    "failed to store credential %s for assessment %s", ref, assessment_id
-                )
-        return detail
+            store_credentials(credential_pairs)
+            return detail
 
     def _require_valid_mode(self, rules: EngagementRules) -> None:
         violations = (*mode_violations(rules), *lab_network_violations(rules, self._lab_networks))
@@ -501,7 +494,7 @@ class AssessmentService:
 
     def add_auth_profile(self, assessment_id: str, request: AuthProfileDraft) -> AssessmentDetail:
         now = self._clock()
-        with self._uow_factory() as unit:
+        with self._credential_writes() as store_credentials, self._uow_factory() as unit:
             row = self._require(unit, assessment_id)
             if row.assessment.state is not AssessmentState.CREATED:
                 raise InvalidTransition("auth profiles can only be added while CREATED")
@@ -528,15 +521,8 @@ class AssessmentService:
                 created_at=now,
             )
             detail = self._detail(unit, assessment_id)
-        # Store credentials only after the profile row commits.
-        for ref, value in credential_pairs:
-            try:
-                asyncio.run(self._secrets.put(ref, value))
-            except Exception:  # pragma: no cover - vault write is best effort post-commit
-                logger.warning(
-                    "failed to store credential %s for assessment %s", ref, assessment_id
-                )
-        return detail
+            store_credentials(credential_pairs)
+            return detail
 
     def start(self, assessment_id: str) -> AssessmentDetail:
         now = self._clock()
@@ -930,6 +916,31 @@ class AssessmentService:
                 )
         unit.scope.replace(assessment_id, entries)
 
+    @contextmanager
+    def _credential_writes(self) -> Iterator[Callable[[list[tuple[str, str]]], None]]:
+        """Save credentials together with the rows of the transaction inside this block.
+
+        A vault error stops the transaction, so no profile exists without its password.
+        If the transaction fails afterwards, the new secrets are taken out again.
+        """
+
+        written: list[str] = []
+
+        def store(pairs: list[tuple[str, str]]) -> None:
+            for ref, value in pairs:
+                written.append(ref)
+                asyncio.run(self._secrets.put(ref, value))
+
+        try:
+            yield store
+        except BaseException:
+            for ref in written:
+                try:
+                    asyncio.run(self._secrets.delete(ref))
+                except Exception:
+                    logger.warning("could not remove the unused secret %s", ref)
+            raise
+
     def _create_profile(
         self, unit: Any, assessment_id: str, draft: AuthProfileDraft, now: datetime
     ) -> tuple[AuthProfile, list[tuple[str, str]]]:
@@ -986,9 +997,7 @@ class AssessmentService:
                 raise ValueError(
                     f"the session check page of {profile.profile_id!r} is outside the allowed scope"
                 )
-        # Credential values are stored in the vault only after the profile row
-        # commits, so a failed transaction never leaves an orphaned secret
-        # bound to a profile that does not exist.
+        # The caller stores these values once every row is accepted.
         credential_pairs = [
             (ref, value)
             for ref, value in ((username_ref, draft.username), (password_ref, draft.password))
