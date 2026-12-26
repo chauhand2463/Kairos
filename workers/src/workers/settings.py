@@ -97,6 +97,8 @@ class WorkerSettings:
     control_plane_deny_list: list[str]
     proxy_url: str
     object_root: Path
+    # Playwright server that opens pages (ADR 024). Without it, no page is opened.
+    browser_url: str | None = None
     host: str = "127.0.0.1"
     proxy_host: str = "127.0.0.1"
     proxy_port: int = 8118
@@ -141,6 +143,7 @@ class WorkerSettings:
             control_plane_deny_list=_control_plane_deny_list_from_env(),
             proxy_url=os.environ.get("KAIROS_PROXY_URL", "http://127.0.0.1:8118"),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),
+            browser_url=os.environ.get("KAIROS_BROWSER_URL") or None,
             host=os.environ.get("KAIROS_WORKER_HOST", "127.0.0.1"),
             proxy_host=os.environ.get(
                 "KAIROS_PROXY_HOST", os.environ.get("KAIROS_WORKER_HOST", "127.0.0.1")

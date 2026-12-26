@@ -45,7 +45,7 @@ from policy_engine.validators import (
 
 from contracts.action import ActionIntent
 from contracts.api_models import PreflightCheck, PreflightReport
-from contracts.assessment import AuthProfile
+from contracts.assessment import AuthProfile, EngagementRules
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
@@ -66,6 +66,8 @@ from workers.token import TokenError, verify_token
 Resolver = Callable[[str, int], list[str]]
 
 # Failures that happen before a request can reach the target.
+# Well inside the time the worker waits for an answer.
+RATE_WAIT_SECONDS = 5.0
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 # Control-plane addresses the proxy is never allowed to connect to, even if an
@@ -600,9 +602,6 @@ class EgressProxy:
             data = resp.json()
         except ValueError:
             return None
-        # Reconstruct EngagementRules from the API payload.
-        from contracts.assessment import EngagementRules
-
         return EngagementRules.model_validate(data)
 
     def _fetch_login(self, intent: ActionIntent) -> AuthProfile | None:
@@ -743,13 +742,7 @@ class EgressProxy:
 
             # Rate limiting.
             try:
-                release_limit = self._limiter.acquire(
-                    assessment_id=intent.assessment_id,
-                    target_host=host.lower(),
-                    rps=rules.constraints.max_requests_per_second,
-                    concurrency=rules.constraints.max_concurrent_requests,
-                    global_concurrency=self._settings.max_global_concurrent_requests,
-                )
+                release_limit = self._wait_for_slot(intent.assessment_id, host.lower(), rules)
             except RateLimitExceeded as exc:
                 denied = self._make_decision(
                     intent,
@@ -966,6 +959,26 @@ class EgressProxy:
         traffic_payload["error_code"] = None
         self._persist_traffic(**traffic_payload)
         return forward_resp
+
+    def _wait_for_slot(
+        self, assessment_id: str, target_host: str, rules: EngagementRules
+    ) -> Callable[[], None]:
+        """Slow the caller down to the allowed rate instead of refusing its request."""
+
+        give_up = time.monotonic() + RATE_WAIT_SECONDS
+        while True:
+            try:
+                return self._limiter.acquire(
+                    assessment_id=assessment_id,
+                    target_host=target_host,
+                    rps=rules.constraints.max_requests_per_second,
+                    concurrency=rules.constraints.max_concurrent_requests,
+                    global_concurrency=self._settings.max_global_concurrent_requests,
+                )
+            except RateLimitExceeded:
+                if time.monotonic() >= give_up:
+                    raise
+                time.sleep(0.1)
 
     @staticmethod
     def _scope_matches_origin(token_scope: str, request_origin: str) -> bool:

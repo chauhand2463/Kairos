@@ -25,7 +25,7 @@ Engagement Execution
 
 Key properties:
 - **Never blocks execution**: telemetry outages are swallowed; evidence
-  collection and browser execution continue regardless.
+  collection and scans continue regardless.
 - **Data minimization**: `sanitize_metadata()` redacts passwords, tokens,
   cookies, authorization headers, API secrets, and any key matching
   `password|secret|token|session|cookie|authorization|api_key|csrf|private_key`.
@@ -52,11 +52,11 @@ LANGFUSE_RELEASE=0.1.0
 LANGFUSE_SAMPLE_RATE=1.0
 ```
 
-## How it is wired into live execution
+## How to use it
 
-`BrowserWorker.execute` in `workers/src/workers/browser.py` already wraps every
-browser action in the trace hierarchy. To use the tracer elsewhere (e.g. ZAP or
-route-recall evaluation), use the same context-manager API:
+Nothing calls the tracer at the moment: its only caller was the old browser code, which
+ADR 024 replaced. The worker also has no route to the internet, so traces would need a
+place to go first. The API is a set of context managers:
 
 ```python
 from workers.langfuse import LangfuseTracer
@@ -81,7 +81,7 @@ tracer.close()
 
 1. Set `LANGFUSE_ENABLED=true` and provide real `LANGFUSE_PUBLIC_KEY` /
    `LANGFUSE_SECRET_KEY` (Cloud or self-hosted).
-2. Run a browser job against an authorized target (Obscura CDP or Playwright).
+2. Run the live test: `uv run pytest tests/e2e/test_phase2_integration.py -k langfuse`.
 3. Open Langfuse → Traces → search for `eng_<assessment_id>`.
 4. Confirm you see spans: `browser-worker`, `role-session-<role>`,
    `authentication-<role>`, `navigation`, `route-discovery`, `form-discovery`,
@@ -95,8 +95,7 @@ tracer.close()
 
 - SDK: `langfuse` 5.3.0 installed in the local `.venv` (optional import;
   the platform still imports and runs without it — telemetry stays off).
-- Wired: `BrowserWorker.execute` emits the engagement → browser-worker →
-  role-session → event hierarchy for every browser action.
+- Not wired: no scan calls it (see above).
 - Live run (2026-12-27): trace `engagement-eng_e2e_001` ingested with 9
   observations in the expected hierarchy, `session_id` set, numeric score
   `route_recall_role1 = 1.0`, and no secret/password values in the payload.

@@ -157,9 +157,9 @@ module = ["cvss", "cvss.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# playwright and langfuse are optional browser/observability dependencies that
-# are unavailable offline; missing stubs are ignored rather than faked.
-module = ["playwright", "playwright.*", "langfuse", "langfuse.*"]
+# langfuse is an optional observability dependency that is unavailable offline;
+# missing stubs are ignored rather than faked.
+module = ["langfuse", "langfuse.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -170,7 +170,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: requires a reachable PostgreSQL instance",
-    "benchmark: route-discovery benchmarks (requires KAIROS_BENCHMARK_LIVE=1 for live runs)",
 ]
 filterwarnings = ["error"]
 

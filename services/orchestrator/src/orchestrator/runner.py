@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 from evidence.http_artifact import decode_http_artifact
-from policy_engine.validators import intent_violations
+from policy_engine.validators import ends_session, intent_violations
 
 from agents import HypothesisLoop, ParameterObservation, SurfaceContext
 from agents.hypothesis import LoopResult
@@ -107,6 +107,8 @@ class RunnerError(RuntimeError):
 PAUSED_SENTINEL = "PAUSED"
 DEFAULT_CLAIM_LEASE_GRACE_SECONDS = 30
 OBJECT_ACCESS_REPEAT_COUNT = 2
+MAX_BROWSER_PAGES = 6
+BROWSER_TIMEOUT_SECONDS = 60
 
 
 def _claim_is_active(task: Task, intent: ActionIntent, now: datetime) -> bool:
@@ -346,6 +348,20 @@ class Phase1Runner:
             "an async caller must supply object_reader to Phase1Runner for evidence reads"
         )
 
+    def _verified_response(self, evidence: Evidence) -> bytes | None:
+        """The stored answer, or None if it is missing or was changed."""
+
+        if evidence.artifacts.response_ref is None:
+            return None
+        try:
+            request_bytes = self._read_object(evidence.artifacts.request_ref)
+            response_bytes = self._read_object(evidence.artifacts.response_ref)
+        except (KeyError, OSError, ValueError):
+            return None
+        if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+            return None
+        return response_bytes
+
     def _observed_targets(
         self,
         unit: Any,
@@ -359,14 +375,8 @@ class Phase1Runner:
         for evidence in unit.evidence.list(assessment_id):
             if evidence.assessment_id != assessment_id:
                 continue
-            if evidence.artifacts.response_ref is None:
-                continue
-            try:
-                request_bytes = self._read_object(evidence.artifacts.request_ref)
-                response_bytes = self._read_object(evidence.artifacts.response_ref)
-            except (KeyError, OSError, ValueError):
-                continue
-            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+            response_bytes = self._verified_response(evidence)
+            if response_bytes is None:
                 continue
             for item in observed_targets(evidence, response_bytes, rules, now=now):
                 key = (item.target.origin, item.target.path)
@@ -401,7 +411,7 @@ class Phase1Runner:
         observed_candidates: list[ActionIntent] = []
         for item in self._observed_targets(unit, assessment_id, rules, now):
             key = (item.target.origin, item.target.path)
-            if key in seen:
+            if key in seen or ends_session(item.target.path):
                 continue
             seen.add(key)
             observed_candidates.append(_seed_intent(assessment_id, item.target))
@@ -427,9 +437,70 @@ class Phase1Runner:
                 _seed_intent(assessment_id, intent.target, profile) for intent in base
             )
         intents = _admit_planned_intents(unit, candidates, total_limit)
+        intents.extend(self._browser_intents(unit, rules, intents, now))
         intents.extend(self._active_intents(unit, assessment_id, rules, now))
         intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
         return intents
+
+    def _responses(self, unit: Any, intent: ActionIntent) -> list[tuple[Evidence, bytes]]:
+        """The stored and verified answers to an action that already ran."""
+
+        execution = unit.executions.get_by_action_id(intent.action_id)
+        found = []
+        for ref in execution.evidence_refs if execution is not None else ():
+            evidence = unit.evidence.get(ref)
+            response = None if evidence is None else self._verified_response(evidence)
+            if response is not None:
+                found.append((evidence, response))
+        return found
+
+    def _browser_intents(
+        self, unit: Any, rules: EngagementRules, fetched: Sequence[ActionIntent], now: datetime
+    ) -> list[ActionIntent]:
+        """Open pages that run scripts, then fetch what those scripts asked for.
+
+        Both happen as the user who fetched the page. The requests of a page do not
+        share the limit of the other targets: guessed addresses would use it up first.
+        """
+
+        if self._object_reader is None and self._objects is None:
+            return []
+        candidates: list[ActionIntent] = []
+        # Page by page, so that every user gets the first page before anyone gets the second.
+        for intent in sorted(fetched, key=lambda item: item.target.path):
+            for _evidence, response in self._responses(unit, intent):
+                status, headers, body = decode_http_artifact(response)
+                if (
+                    status != 200
+                    or "html" not in headers.get("content-type", "")
+                    or b"<script" not in body.lower()
+                ):
+                    continue
+                visit = intent.model_copy(
+                    update={
+                        "action_id": deterministic_id("act", "browser", intent.action_id),
+                        "task_id": deterministic_id("tsk", "browser", intent.action_id),
+                        "action_type": ActionType.BROWSER_NAVIGATE,
+                        "purpose": f"Open {intent.target.path} in the browser"[:300],
+                        "expected_evidence": ["browser_trace"],
+                        "timeout_seconds": BROWSER_TIMEOUT_SECONDS,
+                    }
+                )
+                if not intent_violations(rules, visit, now=now):
+                    candidates.append(visit)
+        # shortcut: pages beyond this number are only fetched, raise it when scans may run longer.
+        visits = _admit_planned_intents(unit, candidates, MAX_BROWSER_PAGES)
+        planned = {intent.action_id: intent for intent in [*fetched, *visits]}
+        for visit in visits:
+            profile = None
+            if visit.header_secret_refs:
+                profile = unit.auth_profiles.get(visit.assessment_id, visit.auth_profile)
+            for evidence, response in self._responses(unit, visit):
+                for item in observed_targets(evidence, response, rules, now=now):
+                    if not ends_session(item.target.path):
+                        step = _seed_intent(visit.assessment_id, item.target, profile)
+                        planned.setdefault(step.action_id, step)
+        return list(planned.values())[len(fetched) :]
 
     def _active_intents(
         self,
@@ -495,6 +566,8 @@ class Phase1Runner:
         self,
         stored_objects: Sequence[Any],
         evidence_items: Sequence[Evidence],
+        rules: EngagementRules,
+        now: datetime,
     ) -> list[InventoryObject]:
         """Rebuild endpoint-specific object observations from verified evidence."""
 
@@ -511,6 +584,18 @@ class Phase1Runner:
         if not known_objects:
             return []
 
+        # Kairos opens every address as every user, so reading an object does not make it
+        # yours: it belongs to a user whose own pages pointed to it.
+        shown_to: dict[str, set[str]] = {}
+        for evidence in evidence_items:
+            viewer = evidence.context.auth_profile
+            response = None if viewer == "anonymous" else self._verified_response(evidence)
+            if response is not None:
+                for shown in observed_targets(evidence, response, rules, now=now):
+                    url = f"{shown.target.origin}{shown.target.path}"
+                    if url != evidence.target.url:
+                        shown_to.setdefault(url, set()).add(viewer)
+
         observations: dict[
             tuple[str, str, str, str],
             InventoryObject,
@@ -519,7 +604,10 @@ class Phase1Runner:
             evidence_items,
             key=lambda item: (item.observed_at, item.evidence_id),
         ):
-            if evidence.target.method.upper() != "GET":
+            if (
+                evidence.type is not EvidenceType.HTTP_EXCHANGE
+                or evidence.target.method.upper() != "GET"
+            ):
                 continue
             candidates = [
                 item
@@ -530,17 +618,12 @@ class Phase1Runner:
                     item.owning_profile,
                 )
                 in known_objects
+                and item.owning_profile in shown_to.get(evidence.target.url, {item.owning_profile})
                 and (item.object_type, item.object_value, item.owning_profile, evidence.target.url)
                 not in observations
             ]
-            if not candidates or evidence.artifacts.response_ref is None:
-                continue
-            try:
-                request_bytes = self._read_object(evidence.artifacts.request_ref)
-                response_bytes = self._read_object(evidence.artifacts.response_ref)
-            except (KeyError, OSError, ValueError):
-                continue
-            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
+            response_bytes = self._verified_response(evidence) if candidates else None
+            if response_bytes is None:
                 continue
             status, _headers, _body = decode_http_artifact(response_bytes)
             if status is None or not 200 <= status < 300:
@@ -595,6 +678,8 @@ class Phase1Runner:
         objects = self._verified_object_observations(
             unit.objects.list(assessment_id),
             evidence_items,
+            rules,
+            now,
         )
         intents: list[ActionIntent] = []
         baselines: set[tuple[str, str, str, str]] = set()
@@ -717,7 +802,11 @@ class Phase1Runner:
                 objective=intent.purpose,
                 auth_profile_id=intent.auth_profile,
                 risk_level=intent.risk_level,
-                expected_evidence=[EvidenceType.HTTP_EXCHANGE],
+                expected_evidence=[
+                    EvidenceType.BROWSER_TRACE
+                    if intent.action_type is ActionType.BROWSER_NAVIGATE
+                    else EvidenceType.HTTP_EXCHANGE
+                ],
                 created_at=now,
                 updated_at=now,
             )
@@ -1075,7 +1164,8 @@ class Phase1Runner:
             if evidence is not None and unit.evidence.get(evidence.evidence_id) is None:
                 unit.evidence.create(evidence)
                 response_bytes = self._record_inventory(unit, evidence, rules, now)
-                if response_bytes is not None:
+                # The same page was already checked as it came from the target.
+                if response_bytes is not None and evidence.type is EvidenceType.HTTP_EXCHANGE:
                     self._record_findings(unit, evidence, pending, response_bytes, rules, now)
             self._record_intent_outcome(
                 unit,
@@ -1795,26 +1885,17 @@ class Phase1Runner:
             for evidence in unit.evidence.list(assessment_id)
             if evidence.context.auth_profile in established_profiles
         ]
-        if not evidence_items:
-            return
-        objects = self._verified_object_observations(stored_objects, evidence_items)
-        if not objects:
+        objects = self._verified_object_observations(stored_objects, evidence_items, rules, now)
+        # What the browser saw tells whose object it is, but only plain answers are compared.
+        evidence_items = [
+            evidence for evidence in evidence_items if evidence.type is EvidenceType.HTTP_EXCHANGE
+        ]
+        if not objects or not evidence_items:
             return
 
-        def _read_response(evidence: Evidence) -> bytes | None:
-            ref = evidence.artifacts.response_ref
-            if ref is None:
-                return None
-            try:
-                request_bytes = self._read_object(evidence.artifacts.request_ref)
-                response_bytes = self._read_object(ref)
-            except (KeyError, OSError, ValueError):
-                return None
-            if not verify_integrity(evidence.integrity, request_bytes, response_bytes):
-                return None
-            return response_bytes
-
-        issues = detect_object_access_issues(objects, evidence_items, read_response=_read_response)
+        issues = detect_object_access_issues(
+            objects, evidence_items, read_response=self._verified_response
+        )
         if not issues:
             return
         recorded = 0
@@ -1904,8 +1985,17 @@ class Phase1Runner:
         self._record_hypotheses(unit, assessment_id, now)
         self._correlate(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]
+        visits = [
+            execution
+            for intent, execution in zip(intents, executions, strict=True)
+            if execution is not None and intent.action_type is ActionType.BROWSER_NAVIGATE
+        ]
+        # The page itself was fetched and checked; only what its scripts do is unknown.
+        unopened = [item for item in visits if item.status is not ExecutionStatus.SUCCEEDED]
         unsuccessful = [
-            execution for execution in results if execution.status is not ExecutionStatus.SUCCEEDED
+            execution
+            for execution in results
+            if execution.status is not ExecutionStatus.SUCCEEDED and execution not in unopened
         ]
         # A form that was sent without an answer is a known gap, not a failed run.
         unknown = [
@@ -1917,6 +2007,15 @@ class Phase1Runner:
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
         reason: str | None = None
         gaps = [mapping_gaps(unit.tasks.list(assessment_id), assessment_id)]
+        if unopened:
+            codes = sorted({item.error_code.value for item in unopened if item.error_code})
+            gaps.insert(
+                0,
+                f"{len(unopened)} page(s) with scripts could not be opened in the browser "
+                f"({', '.join(codes)}), so requests made by their scripts are missing",
+            )
+        if any(item.metadata.get("stopped_early") for item in visits):
+            gaps.insert(0, "the browser could not load or try everything on a page")
         if unknown:
             gaps.insert(
                 0,

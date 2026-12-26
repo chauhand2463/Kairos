@@ -92,3 +92,12 @@ def test_non_object_response_is_rejected() -> None:
     transport = RecordingTransport(content=b'[{"status":"ok"}]')
     with pytest.raises(WorkerUnavailable, match="non-object response"):
         _client(transport).health()
+
+
+def test_the_client_waits_longer_for_a_task_that_takes_longer() -> None:
+    transport = RecordingTransport(content=b"{}")
+    client = _client(transport)
+    client.execute(intent={"timeout_seconds": 15})
+    client.execute(intent={"timeout_seconds": 60})
+    waits = [request.extensions["timeout"]["read"] for request in transport.requests]
+    assert waits == [40.0, 85.0]

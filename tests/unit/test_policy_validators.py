@@ -13,6 +13,7 @@ from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.validators import (
     Violation,
     address_allowed,
+    ends_session,
     engagement_violations,
     intent_violations,
     lab_network_violations,
@@ -411,3 +412,11 @@ def test_origin_pattern_permits_opt_in_wildcards() -> None:
     assert validate_origin_pattern("https://*.example.test:443") == "https://*.example.test:443"
     with pytest.raises(ValueError, match="wildcard origins"):
         validate_explicit_origin("https://*.example.test:443")
+
+
+@pytest.mark.parametrize(
+    ("path", "ends"),
+    [("/logout", True), ("/users/sign_out", True), ("/api/Logoff/", True), ("/blog", False)],
+)
+def test_pages_that_would_end_the_session_are_known(path: str, ends: bool) -> None:
+    assert ends_session(path) is ends

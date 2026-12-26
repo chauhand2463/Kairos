@@ -230,6 +230,8 @@ def sanitize_response_bytes(raw: bytes, hide: Iterable[str] = ()) -> bytes:
         name: hide_values(value.encode("utf-8"), hidden).decode("utf-8")
         for name, value in redact_headers(headers).items()
     }
+    for request in inner.get("requests", []):  # only in a browser visit
+        request["url"] = redact_text(hide_values(request["url"].encode(), hidden).decode())
     encoded = inner.get("body_b64")
     if isinstance(encoded, str) and encoded:
         try:

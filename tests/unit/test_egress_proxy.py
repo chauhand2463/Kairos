@@ -516,7 +516,8 @@ def test_pinned_backend_ignores_dns_rebind_after_policy_check() -> None:
     assert backend.connected == [("93.184.216.34", 8000), ("93.184.216.34", 8000)]
 
 
-def test_rate_limit_blocks_burst_after_configured_rps() -> None:
+def test_rate_limit_blocks_burst_after_configured_rps(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("workers.egress_proxy.RATE_WAIT_SECONDS", 0)
     constraints = EngagementConstraints(
         allowed_categories=["reconnaissance"],
         max_requests_per_second=1.0,
@@ -532,6 +533,23 @@ def test_rate_limit_blocks_burst_after_configured_rps() -> None:
     assert second.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
     # Request incremented via API call (first request only)
     assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
+
+
+def test_a_request_that_comes_too_fast_waits_instead_of_failing() -> None:
+    class BusyOnce(InMemoryProxyLimiter):
+        refused = 0
+
+        def acquire(self, **limits: Any) -> Any:
+            if self.refused == 0:
+                self.refused += 1
+                raise RateLimitExceeded("rate limit exceeded")
+            return super().acquire(**limits)
+
+    transport = RecordingTransport(status_code=200, content=b"ok")
+    limiter = BusyOnce()
+    proxy = _proxy(InMemoryWorkflowStore(rules=_rules()), transport, limiter=limiter)
+    assert proxy.forward(_forward(transport)).status == 200
+    assert limiter.refused == 1
 
 
 def test_limiter_enforces_per_assessment_and_global_concurrency() -> None:

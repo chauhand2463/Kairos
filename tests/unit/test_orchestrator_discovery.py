@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 
 from evidence.hashing import canonical_json_bytes
+from evidence.http_artifact import browser_requests
 from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
     MAX_OBSERVED_TARGETS,
@@ -75,7 +76,9 @@ def test_zero_limit_returns_no_targets() -> None:
     assert discover_passive_targets(sample_engagement_rules(), limit=0) == []
 
 
-def _response_artifact(body: bytes, *, content_type: str = "text/html; charset=utf-8") -> bytes:
+def _response_artifact(
+    body: bytes, *, content_type: str = "text/html; charset=utf-8", **extra: object
+) -> bytes:
     """Build the exact nested envelope the egress proxy stores as evidence."""
 
     inner = canonical_json_bytes(
@@ -83,6 +86,7 @@ def _response_artifact(body: bytes, *, content_type: str = "text/html; charset=u
             "status": 200,
             "headers": {"content-type": content_type},
             "body_b64": base64.b64encode(body).decode("ascii"),
+            **extra,
         }
     )
     return canonical_json_bytes({"bytes": inner.decode("utf-8")})
@@ -264,3 +268,28 @@ def test_build_inventory_skips_forms_and_parameters_outside_scope() -> None:
         ("status", ParameterLocation.QUERY),
         ("id", ParameterLocation.PATH),
     ]
+
+
+def test_what_a_page_asked_for_comes_before_its_many_links() -> None:
+    links = "".join(f'<a href="/a/{number}">x</a>' for number in range(50)).encode()
+    asked = [
+        {"method": "GET", "url": f"{ORIGIN}/api/orders/1001", "fields": []},
+        {"method": "GET", "url": "http://other.example.test/x", "fields": []},
+        {"method": "POST", "url": f"{ORIGIN}/api/basket", "fields": ["sku"]},
+    ]
+    rules = _with_paths(sample_engagement_rules(), allowed=["/"], excluded=[])
+    evidence = sample_evidence()
+    artifact = _response_artifact(links, requests=asked)
+
+    targets = observed_targets(evidence, artifact, rules, now=NOW)
+    assert "/api/orders/1001" in [item.target.path for item in targets]
+    assert {item.target.origin for item in targets} == {ORIGIN}
+    forms = build_inventory(evidence, artifact, rules, now=NOW).forms
+    assert [(form.method, form.path_template, form.field_names) for form in forms] == [
+        ("POST", "/api/basket", ("sku",))
+    ]
+
+
+def test_a_target_cannot_pretend_that_a_page_asked_for_something() -> None:
+    body = b'{"bytes": "{\\"requests\\": [{\\"method\\": \\"GET\\", \\"url\\": \\"/x\\"}]}"}'
+    assert browser_requests(_response_artifact(body, content_type="application/json")) == []
