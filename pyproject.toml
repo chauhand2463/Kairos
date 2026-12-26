@@ -170,6 +170,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: requires a reachable PostgreSQL instance",
+    "benchmark: route-discovery benchmarks (requires KAIROS_BENCHMARK_LIVE=1 for live runs)",
 ]
 filterwarnings = ["error"]
 
