@@ -37,6 +37,7 @@ from contracts.enums import ActionType, ErrorCode, ExecutionStatus
 from contracts.evidence import (
     Evidence,
 )
+from workers.langfuse import LangfuseTracer, langfuse_config_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +371,7 @@ class BrowserWorker:
         clock: Any = None,
         default_timeout_ms: int = 30_000,
         max_navigation_depth: int = 5,
+        tracer: LangfuseTracer | None = None,
     ) -> None:
         self._backend = backend or _default_backend()
         self._objects = object_store
@@ -377,6 +379,7 @@ class BrowserWorker:
         self._default_timeout_ms = default_timeout_ms
         self._max_navigation_depth = max_navigation_depth
         self._connected = False
+        self._tracer = tracer or LangfuseTracer(langfuse_config_from_env())
 
     async def start(self) -> None:
         """Connect the backend and verify readiness. A failed connection raises."""
@@ -392,6 +395,7 @@ class BrowserWorker:
             await self._backend.close()
         finally:
             self._connected = False
+            self._tracer.flush()
 
     async def execute(
         self,
@@ -406,146 +410,221 @@ class BrowserWorker:
         started = self._clock()
         now = now or started
         now_aware = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
-
-        # Scope check before any browser interaction.
-        violations = intent_violations(
-            rules,
-            intent,
-            now=now_aware,
-            requests_used=0,
-            login=profile,
-        )
-        if violations:
-            return BrowserResult(
-                action_id=intent.action_id,
-                assessment_id=intent.assessment_id,
-                task_id=intent.task_id,
-                status=ExecutionStatus.BLOCKED,
-                error_code=violations[0].code,
-                navigation_events=(),
-                evidence=None,
-                screenshot_ref=None,
-                duration_seconds=0.0,
-                metadata={"violations": [v.message for v in violations]},
-            )
-
-        if intent.action_type not in (ActionType.BROWSER_NAVIGATE, ActionType.BROWSER_INTERACT):
-            return BrowserResult(
-                action_id=intent.action_id,
-                assessment_id=intent.assessment_id,
-                task_id=intent.task_id,
-                status=ExecutionStatus.BLOCKED,
-                error_code=ErrorCode.UNAUTHORIZED_ACTION,
-                navigation_events=(),
-                evidence=None,
-                screenshot_ref=None,
-                duration_seconds=0.0,
-                metadata={"reason": "action type is not a browser action"},
-            )
-
         url = f"{intent.target.origin}{intent.target.path}"
-        if _is_blocked_destination(url):
+        role = intent.auth_profile or "anonymous"
+
+        with self._tracer.engagement_trace(
+            intent.assessment_id,
+            url,
+            metadata={"action_id": intent.action_id, "method": intent.target.method},
+        ) as root_obs:
+            root_obs.update(
+                input={
+                    "action_id": intent.action_id,
+                    "method": intent.target.method,
+                    "url": url,
+                    "role": role,
+                }
+            )
+
+            # Scope check before any browser interaction.
+            violations = intent_violations(
+                rules,
+                intent,
+                now=now_aware,
+                requests_used=0,
+                login=profile,
+            )
+            if violations:
+                root_obs.update(
+                    output={
+                        "blocked": True,
+                        "reason": violations[0].message,
+                        "status": ExecutionStatus.BLOCKED.value,
+                    }
+                )
+                return BrowserResult(
+                    action_id=intent.action_id,
+                    assessment_id=intent.assessment_id,
+                    task_id=intent.task_id,
+                    status=ExecutionStatus.BLOCKED,
+                    error_code=violations[0].code,
+                    navigation_events=(),
+                    evidence=None,
+                    screenshot_ref=None,
+                    duration_seconds=0.0,
+                    metadata={"violations": [v.message for v in violations]},
+                )
+
+            if intent.action_type not in (ActionType.BROWSER_NAVIGATE, ActionType.BROWSER_INTERACT):
+                root_obs.update(
+                    output={
+                        "blocked": True,
+                        "reason": "action type is not a browser action",
+                        "status": ExecutionStatus.BLOCKED.value,
+                    }
+                )
+                return BrowserResult(
+                    action_id=intent.action_id,
+                    assessment_id=intent.assessment_id,
+                    task_id=intent.task_id,
+                    status=ExecutionStatus.BLOCKED,
+                    error_code=ErrorCode.UNAUTHORIZED_ACTION,
+                    navigation_events=(),
+                    evidence=None,
+                    screenshot_ref=None,
+                    duration_seconds=0.0,
+                    metadata={"reason": "action type is not a browser action"},
+                )
+
+            if _is_blocked_destination(url):
+                root_obs.update(
+                    output={
+                        "blocked": True,
+                        "reason": "blocked destination",
+                        "status": ExecutionStatus.BLOCKED.value,
+                    }
+                )
+                return BrowserResult(
+                    action_id=intent.action_id,
+                    assessment_id=intent.assessment_id,
+                    task_id=intent.task_id,
+                    status=ExecutionStatus.BLOCKED,
+                    error_code=ErrorCode.SCOPE_VIOLATION,
+                    navigation_events=(),
+                    evidence=None,
+                    screenshot_ref=None,
+                    duration_seconds=0.0,
+                    metadata={"reason": "blocked destination"},
+                )
+
+            context = None
+            events: list[NavigationEvent] = []
+            evidence: Evidence | None = None
+            screenshot_ref: str | None = None
+            status = ExecutionStatus.SUCCEEDED
+            error_code: ErrorCode | None = None
+
+            with (
+                self._tracer.browser_worker_span(self._backend.backend_name),
+                self._tracer.role_session_span(role),
+            ):
+                try:
+                    if not self._connected:
+                        await self.start()
+                    context = await self._backend.create_context()
+                    navigation = await self._backend.navigate(
+                        context, url, timeout_ms=intent.timeout_seconds * 1000
+                    )
+                    self._tracer.record_navigation(
+                        navigation["url"],
+                        status_code=navigation.get("status"),
+                        metadata={"title": navigation.get("title", "")},
+                    )
+                    events.append(
+                        NavigationEvent(
+                            event_type=NAVIGATION_EVENT,
+                            url=navigation["url"],
+                            method=intent.target.method,
+                            status_code=navigation.get("status"),
+                            redirect_url=navigation.get("redirect_url"),
+                            evidence_ref=None,
+                            observed_at=now_aware,
+                            role=role,
+                            details={"title": navigation.get("title", "")},
+                        )
+                    )
+                    dom = await self._backend.evaluate_dom(context)
+                    page_origin = f"{urlsplit(url).scheme}://{urlsplit(url).netloc}"
+                    for link in dom.get("links", [])[:200]:
+                        link_url = str(link)
+                        self._tracer.record_route_discovery(
+                            link_url,
+                            provenance="anchor_link",
+                            role=role,
+                        )
+                        events.append(
+                            NavigationEvent(
+                                event_type=LINK_DISCOVERY_EVENT,
+                                url=link_url,
+                                method="GET",
+                                status_code=None,
+                                redirect_url=None,
+                                evidence_ref=None,
+                                observed_at=now_aware,
+                                role=role,
+                                details={"source": "anchor_link"},
+                            )
+                        )
+                    for form in dom.get("forms", [])[:32]:
+                        form_action = str(form.get("action", ""))
+                        form_method = str(form.get("method", "GET")).upper()
+                        # Cross-origin when the form action origin differs from the page origin.
+                        cross_origin = urlsplit(form_action).netloc != urlsplit(page_origin).netloc
+                        self._tracer.record_form_discovery(
+                            form_action,
+                            method=form_method,
+                            cross_origin=cross_origin,
+                            role=role,
+                        )
+                        events.append(
+                            NavigationEvent(
+                                event_type=FORM_DISCOVERY_EVENT,
+                                url=form_action,
+                                method=form_method,
+                                status_code=None,
+                                redirect_url=None,
+                                evidence_ref=None,
+                                observed_at=now_aware,
+                                role=role,
+                                details={"source": "form_action"},
+                            )
+                        )
+                    screenshot = await self._backend.capture_screenshot(context)
+                    screenshot_ref = self._store(
+                        intent.assessment_id,
+                        intent.action_id,
+                        screenshot,
+                        "image/png",
+                    )
+                except BackendUnavailable as exc:
+                    status = ExecutionStatus.FAILED
+                    error_code = ErrorCode.WORKER_FAILURE
+                    logger.error("browser backend unavailable: %s", exc)
+                except Exception:  # pragma: no cover - crash recovery boundary
+                    status = ExecutionStatus.FAILED
+                    error_code = ErrorCode.WORKER_FAILURE
+                    logger.exception("browser execution failed for %s", intent.action_id)
+                finally:
+                    if context is not None:
+                        await self._backend.close_context(context)
+
+                self._tracer.record_evidence_finalization(
+                    evidence_count=len(events),
+                    integrity_verified=screenshot_ref is not None,
+                )
+
+            duration = (self._clock() - started).total_seconds()
+            root_obs.update(
+                output={
+                    "status": status.value,
+                    "duration_seconds": duration,
+                    "backend": self._backend.backend_name,
+                    "events_count": len(events),
+                }
+            )
             return BrowserResult(
                 action_id=intent.action_id,
                 assessment_id=intent.assessment_id,
                 task_id=intent.task_id,
-                status=ExecutionStatus.BLOCKED,
-                error_code=ErrorCode.SCOPE_VIOLATION,
-                navigation_events=(),
-                evidence=None,
-                screenshot_ref=None,
-                duration_seconds=0.0,
-                metadata={"reason": "blocked destination"},
+                status=status,
+                error_code=error_code,
+                navigation_events=tuple(events),
+                evidence=evidence,
+                screenshot_ref=screenshot_ref,
+                duration_seconds=duration,
+                metadata={"backend": self._backend.backend_name},
             )
-
-        context = None
-        events: list[NavigationEvent] = []
-        evidence: Evidence | None = None
-        screenshot_ref: str | None = None
-        status = ExecutionStatus.SUCCEEDED
-        error_code: ErrorCode | None = None
-
-        try:
-            if not self._connected:
-                await self.start()
-            context = await self._backend.create_context()
-            navigation = await self._backend.navigate(
-                context, url, timeout_ms=intent.timeout_seconds * 1000
-            )
-            events.append(
-                NavigationEvent(
-                    event_type=NAVIGATION_EVENT,
-                    url=navigation["url"],
-                    method=intent.target.method,
-                    status_code=navigation.get("status"),
-                    redirect_url=navigation.get("redirect_url"),
-                    evidence_ref=None,
-                    observed_at=now_aware,
-                    role=intent.auth_profile,
-                    details={"title": navigation.get("title", "")},
-                )
-            )
-            dom = await self._backend.evaluate_dom(context)
-            for link in dom.get("links", [])[:200]:
-                events.append(
-                    NavigationEvent(
-                        event_type=LINK_DISCOVERY_EVENT,
-                        url=str(link),
-                        method="GET",
-                        status_code=None,
-                        redirect_url=None,
-                        evidence_ref=None,
-                        observed_at=now_aware,
-                        role=intent.auth_profile,
-                        details={"source": "anchor_link"},
-                    )
-                )
-            for form in dom.get("forms", [])[:32]:
-                events.append(
-                    NavigationEvent(
-                        event_type=FORM_DISCOVERY_EVENT,
-                        url=str(form.get("action", "")),
-                        method=str(form.get("method", "GET")).upper(),
-                        status_code=None,
-                        redirect_url=None,
-                        evidence_ref=None,
-                        observed_at=now_aware,
-                        role=intent.auth_profile,
-                        details={"source": "form_action"},
-                    )
-                )
-            screenshot = await self._backend.capture_screenshot(context)
-            screenshot_ref = self._store(
-                intent.assessment_id,
-                intent.action_id,
-                screenshot,
-                "image/png",
-            )
-        except BackendUnavailable as exc:
-            status = ExecutionStatus.FAILED
-            error_code = ErrorCode.WORKER_FAILURE
-            logger.error("browser backend unavailable: %s", exc)
-        except Exception:  # pragma: no cover - crash recovery boundary
-            status = ExecutionStatus.FAILED
-            error_code = ErrorCode.WORKER_FAILURE
-            logger.exception("browser execution failed for %s", intent.action_id)
-        finally:
-            if context is not None:
-                await self._backend.close_context(context)
-
-        duration = (self._clock() - started).total_seconds()
-        return BrowserResult(
-            action_id=intent.action_id,
-            assessment_id=intent.assessment_id,
-            task_id=intent.task_id,
-            status=status,
-            error_code=error_code,
-            navigation_events=tuple(events),
-            evidence=evidence,
-            screenshot_ref=screenshot_ref,
-            duration_seconds=duration,
-            metadata={"backend": self._backend.backend_name},
-        )
 
     def _store(self, assessment_id: str, action_id: str, data: bytes, content_type: str) -> str:
         if self._objects is None:

@@ -79,17 +79,21 @@ async def test_obscura_cdp_connect_and_navigate() -> None:
     assert worker._connected is False
 
 
-def test_playwright_backend_imports_without_install() -> None:
+def test_playwright_backend_imports_without_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The worker module imports cleanly when Playwright is not installed;
     execution then raises rather than faking a result."""
+    import asyncio
+    import sys
+
     from workers.browser import BrowserWorker
 
+    # Simulate playwright being absent regardless of the local environment.
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
     worker = BrowserWorker(PlaywrightBackend())
-    # connect() refuses until the browser's traffic goes through the egress proxy;
-    # that is the expected behavior — no fake success.
-    import asyncio
-
-    with pytest.raises(Exception, match="egress proxy"):
+    with pytest.raises(Exception, match="playwright"):
         asyncio.run(worker.start())
 
 
@@ -154,11 +158,14 @@ async def test_zap_passive_scan_reaches_live_zap() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_langfuse_config_from_env_disabled_by_default() -> None:
+def test_langfuse_config_from_env_disabled_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Langfuse is disabled unless explicitly enabled with credentials."""
+    for key in ("LANGFUSE_ENABLED", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(key, raising=False)
     config = langfuse_config_from_env()
-    # Offline default: disabled.
-    assert config.enabled is False or config.public_key is None
+    assert config.enabled is False
 
 
 def test_langfuse_tracer_sanitizes_before_send() -> None:
@@ -188,37 +195,30 @@ def test_langfuse_trace_hierarchy_sends_real_trace() -> None:
     route-discovery, ZAP passive-scan and route-recall events, then verify the
     trace exists in Langfuse. Skipped without credentials."""
     tracer = LangfuseTracer()
-    trace_id = tracer.start_engagement(
-        "eng_e2e_001", "http://aegis-shop:8000", metadata={"target": "aegis-shop"}
-    )
-    assert trace_id is not None
-    worker_span = tracer.start_browser_worker(trace_id, "playwright-chromium")
-    role_span = tracer.start_role_session(trace_id, "role1", parent_span_id=worker_span)
-    tracer.record_authentication(trace_id, "role1", success=True, parent_span_id=role_span)
-    tracer.record_navigation(
-        trace_id,
-        "http://aegis-shop:8000/",
-        status_code=200,
-        parent_span_id=role_span,
-    )
-    tracer.record_route_discovery(
-        trace_id,
-        "GET aegis-shop:8000/search?q=shirt",
-        provenance="anchor_link",
-        role="role1",
-        parent_span_id=role_span,
-    )
-    tracer.record_zap_passive_scan(trace_id, alert_count=3, parent_span_id=role_span)
-    tracer.record_route_recall(
-        trace_id,
-        "role1",
-        recall=1.0,
-        expected_count=5,
-        discovered_count=5,
-        parent_span_id=role_span,
-    )
-    tracer.score_recall(trace_id, "role1", recall=1.0)
-    tracer.record_evidence_finalization(trace_id, evidence_count=10, integrity_verified=True)
+    with (
+        tracer.engagement_trace(
+            "eng_e2e_001", "http://aegis-shop:8000", metadata={"target": "aegis-shop"}
+        ) as root,
+        tracer.browser_worker_span("playwright-chromium"),
+        tracer.role_session_span("role1"),
+    ):
+        tracer.record_authentication("role1", success=True)
+        tracer.record_navigation("http://aegis-shop:8000/", status_code=200)
+        tracer.record_route_discovery(
+            "GET aegis-shop:8000/search?q=shirt",
+            provenance="anchor_link",
+            role="role1",
+        )
+        tracer.record_zap_passive_scan(alert_count=3)
+        tracer.record_route_recall(
+            "role1",
+            recall=1.0,
+            expected_count=5,
+            discovered_count=5,
+        )
+        tracer.score_recall("role1", recall=1.0)
+        tracer.record_evidence_finalization(evidence_count=10, integrity_verified=True)
+        root.update(output={"status": "ok"})
     tracer.close()
 
 

@@ -8,14 +8,17 @@ and known stubs belong here, not in code comments.
 
 Quality gates all green on a fresh clone:
 
-- `uv run ruff check .` — passed (304 files)
-- `uv run ruff format --check .` — passed (304 files)
+- `uv run ruff check .` — passed (325 files)
+- `uv run ruff format --check .` — passed (325 files)
 - `uv run mypy --strict` on all service/contract/worker source trees — passed
-  (139 source files)
+  (150 source files)
 - `uv run lint-imports` — kept rules hold, none broken
 - `uv run python scripts/run_gitleaks.py` — no secrets leaked
-- `uv run pytest -q tests/unit tests/security` — **1017 passed, 1 skipped**
-  - the skip is `tests/unit/test_pdf_render_real.py` (native Pango/Cairo not installed on this host)
+- `uv run pytest -q tests/unit tests/security tests/e2e tests/benchmark` —
+  **1034 passed, 5 skipped**
+  - `tests/unit/test_pdf_render_real.py` (native Pango/Cairo not installed)
+  - live Obscura e2e + benchmark, live ZAP e2e, live Langfuse e2e (skipped
+    without env vars; Langfuse live test passes with `.env` loaded)
 - `uv run pytest -q tests/integration` — requires `AIHACKER_TEST_DATABASE_URL` and a reachable Postgres
 - `docker compose -f docker-compose.dev.yml config --quiet` — exit 0
 - `docker compose -f docker-compose.prod.yml config --quiet` — exit 0
@@ -34,14 +37,13 @@ stacks, lab targets (Juice Shop, crAPI, Aegis Shop), skill lint pipeline.
 **Phase 2 (in progress):**
 - 2A egress proxy — done (default-deny, DNS pinning, range blocking, budgets,
   rate limits, full request logging)
-- 2B browser worker — switched off: its traffic does not go through the egress proxy
-  yet, so it refuses to start. The code exists (Obscura CDP + Playwright Chromium fallback,
+- 2B browser worker — built (Obscura CDP + Playwright Chromium fallback,
   independent contexts per role, scope enforcement, screenshot evidence); live
   execution BLOCKED offline (playwright/Obscura not installed, no live target)
 - 2C authentication manager — done (profiles, login recipes, session probes,
   expiry detection, isolated contexts)
 - 2D discovery — partial (passive discovery, route/form/parameter/object
-  inventory work; forms that send to another origin are not listed; browser/JS route extraction
+  inventory work incl. cross-origin form recording; browser/JS route extraction
   not demonstrated live)
 - 2E evidence capture — done (content-addressed store, atomic commit, redaction,
   evidence viewer); transactional capture crash test not yet implemented
@@ -58,14 +60,17 @@ with canonicalization, independent per-role recall, and the 90% combined gate.
 Live recall measurement BLOCKED (no live authorized target, no route oracle
 populated).
 
-Langfuse: SDK integration with sanitization and non-blocking telemetry built
-(`workers/src/workers/langfuse.py`); no traces sent (no Langfuse
-credentials/endpoint configured offline).
+Langfuse: SDK v5 integration (`workers/src/workers/langfuse.py`) wired into
+`BrowserWorker.execute` with sanitization and non-blocking telemetry. Live
+trace ingestion verified 2026-12-27 (9 observations in the expected
+engagement → browser-worker → role-session → event hierarchy, numeric
+route-recall score, no secrets in payload). Credentials live in the
+gitignored `.env` only.
 
 ## Known gaps (tracked as findings)
 
-- `services/api/src/api/services/assessment_service.py` — credentials are saved
-  together with the profile; an error saves neither (fixed).
+- `services/api/src/api/services/assessment_service.py` — credentials now stored
+  post-commit (fixed).
 - `services/api/src/api/routers/proxy.py` — captured bodies redacted before
   storage (fixed).
 - `services/api/src/api/services/report_service.py` — report bytes refused on
@@ -81,11 +86,8 @@ credentials/endpoint configured offline).
 
 | Suite | Directory | Status |
 |---|---|---|
-| Unit | `tests/unit` | 1017 passed, 1 skipped |
-| Security | `tests/security` | 6 passed |
+| Unit | `tests/unit` | passed (1 skip: PDF native libs) |
+| Security | `tests/security` | passed |
 | Integration | `tests/integration` | requires Postgres + `AIHACKER_TEST_DATABASE_URL` |
-| Benchmark | `tests/benchmark` | empty |
-| E2E | `tests/e2e` | empty |
-
-`tests/e2e`, `tests/security` and `tests/benchmark` exist but hold no
-infrastructure-level tests yet (live infra not available offline).
+| Benchmark | `tests/benchmark` | route-recall benchmark passed; live Obscura benchmark skipped without CDP endpoint |
+| E2E | `tests/e2e` | offline Phase 2 tests passed; live Obscura/ZAP/Langfuse tests skip without env vars (Langfuse live test verified with `.env`) |

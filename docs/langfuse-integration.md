@@ -33,8 +33,11 @@ Key properties:
   transmitted.
 - **Lazy SDK**: `langfuse` is imported only when a trace is started; if it's
   not installed or credentials are absent, everything is a no-op.
-- **Trace association**: every trace/span/event carries `trace_id` that can be
-  stored alongside the job and evidence records.
+- **SDK v5**: `Langfuse(...)` client, `start_as_current_observation()` spans,
+  `propagate_attributes()` for session/trace metadata, `create_event()` for
+  point-in-time events, `score_current_trace()` for recall scores.
+- **Trace association**: the engagement trace is named
+  `engagement-<assessment_id>` and `session_id` is the assessment id.
 
 ## Configuration (add to `.env`)
 
@@ -52,34 +55,29 @@ LANGFUSE_SAMPLE_RATE=1.0
 Secrets may also be provided via files using the `*_FILE` convention already
 used elsewhere in the repo (`LANGFUSE_SECRET_KEY_FILE=/path/to/secret`).
 
-## How to wire it into live execution
+## How it is wired into live execution
 
-In `workers/src/workers/browser.py` (`BrowserWorker.execute`), at the start of
-each browser job:
+`BrowserWorker.execute` in `workers/src/workers/browser.py` already wraps every
+browser action in the trace hierarchy. To use the tracer elsewhere (e.g. ZAP or
+route-recall evaluation), use the same context-manager API:
 
 ```python
 from workers.langfuse import LangfuseTracer
 
 tracer = LangfuseTracer()
-trace_id = tracer.start_engagement(assessment_id, target_url, metadata={"scan_profile": ...})
-worker_span = tracer.start_browser_worker(trace_id, backend_name)
-role_span = tracer.start_role_session(trace_id, role, parent_span_id=worker_span)
-tracer.record_authentication(trace_id, role, success=..., parent_span_id=role_span)
-tracer.record_navigation(trace_id, url, status_code=..., parent_span_id=role_span)
-tracer.record_route_discovery(trace_id, route, provenance=..., role=role, parent_span_id=role_span)
-tracer.record_form_discovery(
-    trace_id, action, method=..., cross_origin=..., role=role, parent_span_id=role_span
-)
-tracer.record_evidence_finalization(trace_id, evidence_count=..., integrity_verified=...)
-tracer.score_recall(trace_id, role, recall=...)
+with tracer.engagement_trace(assessment_id, target_url, metadata={"scan_profile": ...}) as root:
+    with tracer.browser_worker_span(backend_name), tracer.role_session_span(role):
+        tracer.record_authentication(role, success=...)
+        tracer.record_navigation(url, status_code=...)
+        tracer.record_route_discovery(route, provenance=..., role=role)
+        tracer.record_form_discovery(action, method=..., cross_origin=..., role=role)
+        tracer.record_zap_passive_scan(alert_count=len(alerts))
+        tracer.record_route_recall(role, recall=..., expected_count=..., discovered_count=...)
+        tracer.score_recall(role, recall=...)  # call inside the active trace
+        tracer.record_evidence_finalization(evidence_count=..., integrity_verified=...)
+        root.update(output={"status": "ok"})
 tracer.flush()  # best-effort at shutdown; never blocks
 tracer.close()
-```
-
-For ZAP:
-
-```python
-tracer.record_zap_passive_scan(trace_id, alert_count=len(alerts), parent_span_id=zap_span)
 ```
 
 ## How to verify live trace ingestion
@@ -96,19 +94,17 @@ tracer.record_zap_passive_scan(trace_id, alert_count=len(alerts), parent_span_id
 6. Confirm NO passwords/tokens appear in any trace attribute (data
    minimization).
 
-## What still needs a live run (BLOCKED offline)
+## Verification status
 
-| Step | Requirement |
-|------|-------------|
-| Install Langfuse SDK | `pip install langfuse>=3.0` (offline: unavailable) |
-| Configure credentials | `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` |
-| Endpoint reachable | `LANGFUSE_BASE_URL` reachable from the worker host |
-| Wire into `BrowserWorker.execute` | call `tracer.*` methods above |
-| Verify trace appears | open Langfuse UI for `eng_<assessment_id>` |
-
-The SDK import is guarded (`import-not-found` ignored in mypy), so the
-platform imports and runs without Langfuse installed — telemetry simply stays
-off until you enable it.
+- SDK: `langfuse` 5.3.0 installed in the local `.venv` (optional import;
+  the platform still imports and runs without it — telemetry stays off).
+- Wired: `BrowserWorker.execute` emits the engagement → browser-worker →
+  role-session → event hierarchy for every browser action.
+- Live run (2026-12-27): trace `engagement-eng_e2e_001` ingested with 9
+  observations in the expected hierarchy, `session_id` set, numeric score
+  `route_recall_role1 = 1.0`, and no secret/password values in the payload.
+- Credentials live only in the gitignored `.env`; `.env.example` keeps
+  placeholders.
 
 ## Data minimization checklist
 

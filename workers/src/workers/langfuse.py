@@ -1,33 +1,34 @@
 """Langfuse observability integration for browser and scan execution.
 
-Sends end-to-end execution traces to Langfuse (Cloud or self-hosted) without
-blocking the execution pipeline. Telemetry outages never crash browser
-execution or invalidate successful evidence collection.
+Follows the Langfuse Python SDK v5 best practices:
 
-Credentials are configured through environment variables and never committed:
+* One SDK client per public key (``Langfuse(...)`` reuses the SDK resource
+  manager singleton), created lazily after env vars are loaded.
+* ``auth_check()`` on startup to validate credentials.
+* ``start_as_current_observation()`` context managers with typed observations
+  (``span`` for operations, ``create_event`` for point-in-time actions) so the
+  span hierarchy is correct and shows up in the Langfuse Agent Graph.
+* ``propagate_attributes()`` so ``session_id``/``trace_name``/``metadata`` flow
+  to every child observation without being passed manually.
+* ``update()`` on the root observation for trace input/output.
+* ``flush()`` at shutdown; never blocks execution.
+* Sensitive data (passwords, tokens, cookies, authorization headers) is
+  redacted before it ever reaches Langfuse.
 
-    LANGFUSE_ENABLED=true
-    LANGFUSE_PUBLIC_KEY=...
-    LANGFUSE_SECRET_KEY=...
-    LANGFUSE_BASE_URL=https://cloud.langfuse.com
-    LANGFUSE_ENVIRONMENT=lab
-    LANGFUSE_RELEASE=0.1.0
-    LANGFUSE_SAMPLE_RATE=1.0
-
-Data minimization: passwords, authentication tokens, session cookies,
-authorization headers, private keys and unrestricted request/response bodies
-are never transmitted. Only an explicit metadata allowlist is sent.
+If the SDK or credentials are unavailable, every operation is a no-op and
+browser execution continues unaffected.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
-import threading
-from collections.abc import Mapping
-from dataclasses import dataclass
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from typing import Any
-from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def _env(name: str) -> str | None:
 class LangfuseConfig:
     enabled: bool
     public_key: str | None
-    secret_key: str | None
+    secret_key: str | None = field(repr=False)
     base_url: str | None
     environment: str
     release: str | None
@@ -118,160 +119,48 @@ def sanitize_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     return {str(k): _sanitize_value(k, v) for k, v in metadata.items()}
 
 
-class _LangfuseClient:
-    """Lazy, non-blocking Langfuse SDK wrapper.
+class _NoopObservation:
+    """Stand-in yielded when telemetry is disabled or the SDK fails."""
 
-    The SDK is imported only when a trace is actually started. If the SDK or
-    credentials are unavailable, all operations are no-ops and execution
-    continues without telemetry.
-    """
+    def update(self, **kwargs: Any) -> None:
+        return None
 
-    def __init__(self, config: LangfuseConfig) -> None:
-        self._config = config
-        self._sdk: Any = None
-        self._client: Any = None
-        self._import_attempted = False
-        self._lock = threading.Lock()
-        self._trace_ids: set[str] = set()
-        self._closed = False
 
-    def _ensure(self) -> None:
-        if self._closed or not self._config.enabled:
-            return
-        if self._import_attempted:
-            return
-        self._import_attempted = True
+@contextlib.contextmanager
+def _safe_observation(
+    cm_factory: Callable[[], AbstractContextManager[Any]],
+    label: str,
+) -> Iterator[Any]:
+    """Enter a telemetry context manager; never let telemetry failures escape."""
+
+    try:
+        cm = cm_factory()
+        observation = cm.__enter__()
+    except Exception as exc:
+        logger.warning("Langfuse %s failed: %s", label, exc)
+        yield _NoopObservation()
+        return
+
+    try:
+        yield observation
+    except BaseException:
+        exc_info = sys.exc_info()
         try:
-            from langfuse import Langfuse
-
-            self._client = Langfuse(
-                public_key=self._config.public_key,
-                secret_key=self._config.secret_key,
-                host=self._config.base_url,
-            )
-            self._sdk = Langfuse
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse SDK unavailable: %s; telemetry disabled", exc)
-            self._client = None
-
-    def start_trace(
-        self,
-        name: str,
-        *,
-        trace_id: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> str | None:
-        """Start a trace. Returns the trace id or None when telemetry is off."""
-
-        if not self._config.enabled or self._closed:
-            return None
-        self._ensure()
-        if self._client is None:
-            return None
-        tid = trace_id or f"trace_{uuid4().hex[:20]}"
+            cm.__exit__(*exc_info)
+        except Exception as exc:
+            logger.warning("Langfuse %s exit failed: %s", label, exc)
+        raise
+    else:
         try:
-            self._client.trace(
-                id=tid,
-                name=name,
-                metadata=sanitize_metadata(metadata or {}),
-                session_id=self._config.environment,
-                release=self._config.release,
-            )
-            self._trace_ids.add(tid)
-            return tid
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse start_trace failed: %s", exc)
-            return None
-
-    def start_span(
-        self,
-        *,
-        trace_id: str,
-        name: str,
-        metadata: Mapping[str, Any] | None = None,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        """Start a span within a trace. Returns the span id or None."""
-
-        if not self._config.enabled or self._closed or self._client is None:
-            return None
-        sid = f"span_{uuid4().hex[:16]}"
-        try:
-            self._client.span(
-                trace_id=trace_id,
-                id=sid,
-                name=name,
-                metadata=sanitize_metadata(metadata or {}),
-                parent_span_id=parent_span_id,
-            )
-            return sid
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse start_span failed: %s", exc)
-            return None
-
-    def event(
-        self,
-        *,
-        trace_id: str,
-        name: str,
-        metadata: Mapping[str, Any] | None = None,
-        span_id: str | None = None,
-    ) -> None:
-        """Record an event within a trace (non-blocking, best effort)."""
-
-        if not self._config.enabled or self._closed or self._client is None:
-            return
-        try:
-            self._client.event(
-                trace_id=trace_id,
-                name=name,
-                metadata=sanitize_metadata(metadata or {}),
-                span_id=span_id,
-            )
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse event failed: %s", exc)
-
-    def score(
-        self,
-        *,
-        trace_id: str,
-        name: str,
-        value: float,
-        comment: str | None = None,
-    ) -> None:
-        """Record an evaluation score on a trace (non-blocking, best effort)."""
-
-        if not self._config.enabled or self._closed or self._client is None:
-            return
-        try:
-            self._client.score(
-                trace_id=trace_id,
-                name=name,
-                value=value,
-                comment=comment,
-            )
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse score failed: %s", exc)
-
-    def flush(self) -> None:
-        """Best-effort flush at shutdown; never blocks execution."""
-
-        if self._closed or self._client is None:
-            return
-        try:
-            self._client.flush()
-        except Exception as exc:  # pragma: no cover - telemetry must not crash
-            logger.warning("Langfuse flush failed: %s", exc)
-
-    def close(self) -> None:
-        self.flush()
-        self._closed = True
+            cm.__exit__(None, None, None)
+        except Exception as exc:
+            logger.warning("Langfuse %s exit failed: %s", label, exc)
 
 
 class LangfuseTracer:
     """Trace-hierarchy facade for engagement execution.
 
-    Hierarchy:
+    Hierarchy::
 
         Engagement Execution
         +-- Target Validation
@@ -289,209 +178,297 @@ class LangfuseTracer:
         +-- Route Recall Evaluation
         +-- Evidence Finalization
 
-    Trace ids are associated with the underlying job and evidence records.
+    Telemetry is non-blocking: SDK errors are caught and logged, never raised.
     """
 
     def __init__(self, config: LangfuseConfig | None = None) -> None:
         self._config = config or langfuse_config_from_env()
-        self._client = _LangfuseClient(self._config)
+        self._client: Any = None
+        self._initialized = False
         self._enabled = self._config.enabled
+
+    # ------------------------------------------------------------------ setup
+
+    def _ensure_client(self) -> None:
+        """Initialize the Langfuse SDK client lazily and validate credentials.
+
+        Safe to call repeatedly; subsequent calls are no-ops.
+        """
+
+        if self._initialized:
+            return
+        self._initialized = True
+        if not self._enabled:
+            return
+        if not self._config.public_key or not self._config.secret_key:
+            logger.warning("Langfuse enabled but credentials are missing; tracing disabled")
+            self._enabled = False
+            return
+        try:
+            # Import after environment variables are loaded (SDK best practice).
+            from langfuse import Langfuse
+
+            self._client = Langfuse(
+                public_key=self._config.public_key,
+                secret_key=self._config.secret_key,
+                base_url=self._config.base_url,
+                environment=self._config.environment,
+                release=self._config.release,
+                sample_rate=self._config.sample_rate,
+            )
+            # Verify credentials before sending anything. Blocking one-time call.
+            if not self._client.auth_check():
+                logger.warning("Langfuse auth check failed; tracing disabled")
+                self._client = None
+                self._enabled = False
+                return
+            logger.info("Langfuse client initialized and authenticated")
+        except Exception as exc:  # pragma: no cover - telemetry must not crash
+            logger.warning("Langfuse client initialization failed: %s", exc)
+            self._client = None
+            self._enabled = False
+
+    def initialize(self) -> None:
+        """Initialize the client eagerly (blocking; call from a worker thread)."""
+
+        self._ensure_client()
 
     @property
     def enabled(self) -> bool:
-        return self._enabled
+        return self._enabled and self._client is not None
 
-    def start_engagement(
+    # ------------------------------------------------------------------ root trace
+
+    @contextlib.contextmanager
+    def engagement_trace(
         self,
         engagement_id: str,
         target_url: str,
         *,
         metadata: Mapping[str, Any] | None = None,
-    ) -> str | None:
-        return self._client.start_trace(
-            name=f"engagement-{engagement_id}",
-            trace_id=f"eng_{engagement_id}",
-            metadata={
-                "target_url": target_url,
-                **(metadata or {}),
-            },
-        )
+    ) -> Iterator[Any]:
+        """Root trace for one engagement execution.
 
-    def start_browser_worker(self, trace_id: str, backend: str) -> str | None:
-        return self._client.start_span(
-            trace_id=trace_id,
-            name="browser-worker",
-            metadata={"browser_backend": backend},
-        )
+        Yields the root observation so callers can call ``.update()`` with the
+        overall input/output, or a no-op observation when telemetry is disabled.
+        """
 
-    def start_role_session(
-        self,
-        trace_id: str,
-        role: str,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        return self._client.start_span(
-            trace_id=trace_id,
-            name=f"role-session-{role}",
-            metadata={"role": role},
-            parent_span_id=parent_span_id,
-        )
+        self._ensure_client()
+        if not self.enabled or self._client is None:
+            yield _NoopObservation()
+            return
+        client = self._client
+
+        @contextlib.contextmanager
+        def _root() -> Iterator[Any]:
+            from langfuse import propagate_attributes
+
+            with (
+                client.start_as_current_observation(
+                    as_type="span",
+                    name=f"engagement-{engagement_id}",
+                    input={"target_url": target_url},
+                    metadata=sanitize_metadata(metadata or {}),
+                ) as observation,
+                propagate_attributes(
+                    session_id=engagement_id,
+                    trace_name=f"engagement-{engagement_id}",
+                    environment=self._config.environment,
+                    metadata=sanitize_metadata(
+                        {"engagement_id": engagement_id, **(metadata or {})}
+                    ),
+                ),
+            ):
+                yield observation
+
+        with _safe_observation(_root, "engagement trace") as observation:
+            yield observation
+
+    # ------------------------------------------------------------------ spans
+
+    @contextlib.contextmanager
+    def browser_worker_span(self, backend: str) -> Iterator[Any]:
+        """Span for the browser worker execution."""
+
+        self._ensure_client()
+        if not self.enabled or self._client is None:
+            yield _NoopObservation()
+            return
+        client = self._client
+        with _safe_observation(
+            lambda: client.start_as_current_observation(
+                as_type="span",
+                name="browser-worker",
+                metadata={"browser_backend": backend},
+            ),
+            "browser-worker span",
+        ) as span:
+            yield span
+
+    @contextlib.contextmanager
+    def role_session_span(self, role: str) -> Iterator[Any]:
+        """Span for one authenticated role's browser session."""
+
+        self._ensure_client()
+        if not self.enabled or self._client is None:
+            yield _NoopObservation()
+            return
+        client = self._client
+        with _safe_observation(
+            lambda: client.start_as_current_observation(
+                as_type="span",
+                name=f"role-session-{role}",
+                metadata={"role": role},
+            ),
+            "role-session span",
+        ) as span:
+            yield span
+
+    # ------------------------------------------------------------------ events
+
+    def _event(self, name: str, metadata: Mapping[str, Any]) -> None:
+        self._ensure_client()
+        if not self.enabled or self._client is None:
+            return
+        try:
+            self._client.create_event(name=name, metadata=sanitize_metadata(metadata))
+        except Exception as exc:  # pragma: no cover - telemetry must not crash
+            logger.warning("Langfuse %s event failed: %s", name, exc)
 
     def record_authentication(
         self,
-        trace_id: str,
         role: str,
         *,
         success: bool,
-        parent_span_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> str | None:
-        return self._client.start_span(
-            trace_id=trace_id,
-            name=f"authentication-{role}",
-            metadata={
-                "authentication_success": success,
-                **(metadata or {}),
-            },
-            parent_span_id=parent_span_id,
+    ) -> None:
+        """Event for an authentication attempt."""
+
+        self._event(
+            f"authentication-{role}",
+            {"authentication_success": success, **(metadata or {})},
         )
 
     def record_navigation(
         self,
-        trace_id: str,
         url: str,
         *,
         status_code: int | None = None,
-        parent_span_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="navigation",
-            metadata={
-                "url": url,
-                "status_code": status_code,
-                **(metadata or {}),
-            },
-            span_id=parent_span_id,
+    ) -> None:
+        """Event for a browser navigation."""
+
+        self._event(
+            "navigation",
+            {"url": url, "status_code": status_code, **(metadata or {})},
         )
-        return None
 
     def record_route_discovery(
         self,
-        trace_id: str,
         route: str,
         *,
         provenance: str,
         role: str,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="route-discovery",
-            metadata={"route": route, "provenance": provenance, "role": role},
-            span_id=parent_span_id,
+    ) -> None:
+        """Event for a discovered route."""
+
+        self._event(
+            "route-discovery",
+            {"route": route, "provenance": provenance, "role": role},
         )
-        return None
 
     def record_form_discovery(
         self,
-        trace_id: str,
         action: str,
         *,
         method: str,
         cross_origin: bool,
         role: str,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="form-discovery",
-            metadata={
+    ) -> None:
+        """Event for a discovered form action."""
+
+        self._event(
+            "form-discovery",
+            {
                 "action": action,
                 "method": method,
                 "cross_origin": cross_origin,
                 "role": role,
             },
-            span_id=parent_span_id,
         )
-        return None
 
-    def record_zap_passive_scan(
-        self,
-        trace_id: str,
-        *,
-        alert_count: int,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="zap-passive-scan",
-            metadata={"zap_alert_count": alert_count},
-            span_id=parent_span_id,
-        )
-        return None
+    def record_zap_passive_scan(self, *, alert_count: int) -> None:
+        """Event for a ZAP passive scan result."""
+
+        self._event("zap-passive-scan", {"zap_alert_count": alert_count})
 
     def record_route_recall(
         self,
-        trace_id: str,
         role: str,
         *,
         recall: float,
         expected_count: int,
         discovered_count: int,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="route-recall",
-            metadata={
+    ) -> None:
+        """Event for a per-role route-recall measurement."""
+
+        self._event(
+            "route-recall",
+            {
                 "role": role,
                 "route_recall": recall,
                 "expected_route_count": expected_count,
                 "discovered_route_count": discovered_count,
             },
-            span_id=parent_span_id,
         )
-        return None
 
     def record_evidence_finalization(
         self,
-        trace_id: str,
         *,
         evidence_count: int,
         integrity_verified: bool,
-        parent_span_id: str | None = None,
-    ) -> str | None:
-        self._client.event(
-            trace_id=trace_id,
-            name="evidence-finalization",
-            metadata={
+    ) -> None:
+        """Event for evidence persistence finalization."""
+
+        self._event(
+            "evidence-finalization",
+            {
                 "evidence_count": evidence_count,
                 "integrity_verified": integrity_verified,
             },
-            span_id=parent_span_id,
         )
-        return None
 
-    def score_recall(
-        self,
-        trace_id: str,
-        role: str,
-        *,
-        recall: float,
-    ) -> None:
-        self._client.score(
-            trace_id=trace_id,
-            name=f"route_recall_{role}",
-            value=recall,
-        )
+    # ------------------------------------------------------------------ scores
+
+    def score_recall(self, role: str, *, recall: float) -> None:
+        """Record a route-recall evaluation score on the current trace."""
+
+        self._ensure_client()
+        if not self.enabled or self._client is None:
+            return
+        try:
+            self._client.score_current_trace(
+                name=f"route_recall_{role}",
+                value=recall,
+                data_type="NUMERIC",
+            )
+        except Exception as exc:  # pragma: no cover - telemetry must not crash
+            logger.warning("Langfuse recall score failed: %s", exc)
+
+    # ------------------------------------------------------------------ shutdown
 
     def flush(self) -> None:
-        self._client.flush()
+        """Best-effort flush at shutdown; never blocks execution."""
+
+        if self._client is None:
+            return
+        try:
+            self._client.flush()
+        except Exception as exc:  # pragma: no cover - telemetry must not crash
+            logger.warning("Langfuse flush failed: %s", exc)
 
     def close(self) -> None:
-        self._client.close()
+        self.flush()
 
 
 __all__ = [
