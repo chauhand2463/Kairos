@@ -69,10 +69,10 @@ cd ai-hacker
 uv sync --all-packages
 ```
 
-**2. Create a local API token**
+**2. Create the local folders and an API token**
 
 ```bash
-mkdir .kairos
+uv run python -c "import pathlib; [pathlib.Path('.kairos', name).mkdir(parents=True, exist_ok=True) for name in ('objects', 'vault')]"
 uv run python -c "import secrets, pathlib; pathlib.Path('.kairos/api-token').write_text(secrets.token_urlsafe(32))"
 ```
 
@@ -173,8 +173,9 @@ The first download takes about 15 minutes, because NVD limits how fast it may be
 
 ## How an Assessment Works
 
-1. **Create** an assessment on screen `9`. For lab targets, enable **Allow private lab ranges** and provide the `lab-net` CIDR (for example `172.16.0.0/12`).
-2. **Start** it with `s` on screen `1`. Expired or unapproved authorization moves it to `BLOCKED`.
+1. **Create** an assessment on screen `9`. For lab targets, enable **Allow private lab ranges** and provide the `lab-net` CIDR (`172.23.0.0/16`).
+   `LAB` mode accepts lab targets only. For anything else choose **REAL WORLD** and enter a link or document that proves the permission.
+2. **Start** it with `s` on screen `1`. The proof is shown again first; read it before you confirm. Expired or unapproved authorization moves it to `BLOCKED`.
 3. **Plan and execute:** the runner performs preflight, commits a capped, deterministic set of passive `GET` tasks from the authorized paths, and sends them to the isolated worker.
 4. **Collect evidence:** the worker stores canonical request/response bytes and returns a hashed `Evidence` record.
 5. **Expand inventory:** the runner re-hashes the bytes, extracts in-scope URLs from HTML, JSON, and JavaScript, templates identifier-like path segments, and re-checks each derived target against the engagement.
@@ -187,6 +188,7 @@ The first download takes about 15 minutes, because NVD limits how fast it may be
 - Agents propose; they never execute or confirm.
 - Only `workers` open target sockets, and only through the scope-aware egress proxy.
 - `Confirmed` requires stored, hashed, reproducible evidence **and** an independent control.
+- A form that can change something is sent at most once, even when its answer is lost.
 - Credentials are always `secret://...` references outside the SecretStore.
 - Credential values are never printed, logged, committed, or placed in API payloads.
 - `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
@@ -259,7 +261,7 @@ Exact pass counts and environment limitations are recorded in [`STATUS.md`](STAT
 |---|---|
 | `uv sync` fails | Check for Python 3.12+ and a current `uv`, then re-run `uv sync --all-packages`. |
 | API healthcheck times out | First start takes a few minutes. Check `docker compose -f docker-compose.dev.yml logs api`. |
-| TUI shows `API UNAVAILABLE` | Confirm the stack is up, `.kairos/api-token` exists, and `http://127.0.0.1:8000/health` responds. |
+| TUI shows `API UNAVAILABLE` | Confirm the stack is up, `.kairos/api-token` exists, and `http://127.0.0.1:8000/healthz` responds. |
 | `mypy` reports errors | Run it against the source paths listed under [Quality checks](#quality-checks), not the whole repo. |
 | Labs unreachable from browser | Expected. Access them only through an authorized assessment. |
 | PowerShell command errors | Run commands on separate lines and use `2>$null` to suppress stderr. |

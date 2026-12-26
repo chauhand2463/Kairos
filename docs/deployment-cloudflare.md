@@ -134,7 +134,11 @@ KAIROS_WORKER_ID=worker-1
 - Rotate the API token by replacing `secrets/api_token` and restarting the API
   and egress-proxy. Rotate `worker_token` by replacing the file and restarting
   runner and worker together. Rotate `token_signing_key` by replacing the file
-  and restarting worker and egress-proxy together. None is hot-reloaded.
+  and restarting runner and egress-proxy together. None is hot-reloaded.
+- `secrets/vault_key` is different: it must stay the same as long as the vault
+  exists, because the stored credentials can be read only with it. Back it up
+  apart from the `kairos_vault` volume. When it is missing, the API and worker
+  refuse to start instead of making a new one.
 - The token is a secret: do not put it in a workflow log, issue, screenshot or
   shell history.
 
@@ -173,7 +177,7 @@ enabled, a missing URL/token or a failing readiness check fails the run.
 4. On the host: `docker compose pull`, `alembic upgrade head`,
    `up -d --wait api runner worker egress-proxy`, then `ps`.
 5. Runs `scripts/check_public_api.py` against `KAIROS_PUBLIC_API_URL`; a
-   non-200 `/readyz` or a missing `401` fails the job.
+   non-200 `/readyz`, a missing `401` or a damaged audit log fails the job.
 
 It never runs on push. A failed step cannot report a partial rollout as
 deployed.
@@ -187,8 +191,10 @@ standing database credentials.
 
 ```bash
 curl -fsS https://api.<domain>/healthz
-curl -fsS https://api.<domain>/readyz
-curl -fsS https://api.<domain>/health
+curl -fsS https://api.<domain>/readyz -H "Authorization: Bearer $KAIROS_API_TOKEN"
+curl -fsS https://api.<domain>/health -H "Authorization: Bearer $KAIROS_API_TOKEN"
+curl -fsS -X POST https://api.<domain>/audit/verify \
+  -H "Authorization: Bearer $KAIROS_API_TOKEN"
 
 curl -fsS https://api.<domain>/assessments?limit=1 \
   -H "Authorization: Bearer $KAIROS_API_TOKEN"
@@ -198,14 +204,16 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://api.<domain>/assessments
 ```
 
 `/readyz` must be 200 with `"ready": true`. If it is 503, inspect the `checks`
-object: `database`, `audit_chain`, `object_store`, `egress_proxy`. Do not bypass
-a failing readiness check to make a deployment look successful.
+object: `database`, `object_store`, `egress_proxy`. `/audit/verify` must answer
+`"valid": true`. Do not bypass a failing check to make a deployment look
+successful.
 
 ## 8. Operations and rollback
 
-- **Health monitoring:** schedule `GET /readyz` every minute from an external
-  monitor and alert on two consecutive failures. Treat TLS and certificate
-  expiry as alerts too.
+- **Health monitoring:** schedule `GET /healthz` every minute from an external
+  monitor and alert on two consecutive failures. It needs no token. The
+  `monitor` workflow holds the token and also checks readiness and the audit log.
+  Treat TLS and certificate expiry as alerts too.
 - **Logs:** the API logs request metadata, not credentials. Keep TLS
   termination and access logs at the edge; do not enable body logging.
 - **Rollback:** redeploy the previous image tag and keep the database migration

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
@@ -56,7 +56,7 @@ from contracts.enums import (
     TaskStatus,
 )
 from contracts.proxy import ProxyTrafficList
-from tests.fixtures.samples import sample_cve_record
+from tests.fixtures.samples import REAL_WORLD_PROOF, sample_cve_record
 
 
 @pytest.mark.asyncio
@@ -1208,15 +1208,116 @@ async def test_create_real_world_fields_update_preview_and_reset() -> None:
         await pilot.click("#create-mode-real_world")
         await pilot.pause(0.05)
 
-        assert "auth complete" not in str(app.query_one("#create-preview", Static).content)
+        assert "permission recorded" not in str(app.query_one("#create-preview", Static).content)
         app.query_one("#create-program-name", Input).value = "Bug Bounty"
         app.query_one("#create-auth-source", Input).value = "HackerOne"
         app.query_one("#create-auth-evidence", Input).value = "ticket-123"
         await pilot.pause(0.05)
-        assert "auth complete" in str(app.query_one("#create-preview", Static).content)
+        assert "permission recorded" in str(app.query_one("#create-preview", Static).content)
+        app.query_one("#create-auth-evidence", Input).value = "x"
+        await pilot.pause(0.05)
+        assert "permission recorded" not in str(app.query_one("#create-preview", Static).content)
 
         app._reset_create_form()
         await pilot.pause(0.05)
         assert app.query_one("#create-program-name", Input).value == ""
         assert app.query_one("#create-auth-source", Input).value == ""
         assert app.query_one("#create-auth-evidence", Input).value == ""
+
+
+@pytest.mark.asyncio
+async def test_lab_mode_refuses_a_public_website_in_the_form() -> None:
+    client = FakeKairosClient.demo()
+    before = client.list_assessments().total
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 44), notifications=True) as pilot:
+        await pilot.press("9")
+        await pilot.pause()
+        app.query_one("#create-name", Input).value = "Not a lab"
+        app.query_one("#create-origin", Input).value = "https://shop.northwind.com"
+        app.query_one("#create-approver", Input).value = "security-owner"
+        await pilot.pause(0.05)
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "LAB mode only accepts lab targets" in preview
+
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        messages = [item.message for item in app._notifications]
+        assert any("LAB mode only accepts lab targets" in message for message in messages)
+        assert client.list_assessments().total == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(80, 24), (120, 34)])
+async def test_the_proof_of_permission_is_shown_before_the_start(size: tuple[int, int]) -> None:
+    client = FakeKairosClient()
+    client.create(
+        CreateAssessmentRequest.model_validate(
+            {
+                "name": "Real site",
+                "target_origins": ["https://shop.northwind.com:443"],
+                "allowed_paths": ["/"],
+                "approved_by": "security-owner",
+                "expires_at": datetime.now(UTC) + timedelta(hours=1),
+                **REAL_WORLD_PROOF,
+                "program_policy_reference": "https://hackerone.com/northwind/policy",
+            }
+        )
+    )
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        await pilot.pause(0.4)
+        assert isinstance(app.screen, ConfirmStartScreen)
+        permission = app.screen.query_one("#confirm-permission", Static)
+        shown = str(permission.content)
+        for expected in (
+            "REAL WORLD",
+            "Northwind bug bounty",
+            "HackerOne",
+            "https://hackerone.com/northwind",
+            "security-owner",
+        ):
+            assert expected in shown
+        # The proof has to be on the screen, and the buttons must stay reachable.
+        details = app.screen.query_one("#confirm-details")
+        assert details.region.contains_region(permission.region)
+        start = app.screen.query_one("#confirm-start", Button)
+        assert app.screen.region.contains_region(start.region)
+        assert app.focused is app.screen.query_one("#confirm-hostname", Input)
+
+
+class _UnverifiedClient(FakeKairosClient):
+    """Reachable, but nobody could check its audit chain."""
+
+    def verify_audit(self) -> AuditVerificationResult:
+        raise KairosClientError("SERVICE_UNAVAILABLE: audit check failed")
+
+
+class _TamperedClient(FakeKairosClient):
+    def verify_audit(self) -> AuditVerificationResult:
+        return AuditVerificationResult(
+            valid=False, total_events=3, verified_events=0, broken_event_id="aud_2"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client", "card", "pill"),
+    [
+        (FakeKairosClient(), "valid", "AUDIT:VALID"),
+        (_UnverifiedClient(), "not checked", "AUDIT:NOT CHECKED"),
+        (_TamperedClient(), "INVALID", "AUDIT:INVALID"),
+    ],
+)
+async def test_the_audit_card_shows_only_what_was_checked(
+    client: FakeKairosClient, card: str, pill: str
+) -> None:
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause(0.5)
+        assert card in str(app.query_one("#stat-audit", Static).content)
+        assert pill in str(app.query_one("#health-banner", Static).content)
+        if card != "valid":
+            assert not app.query_one("#stat-audit", Static).has_class("stat-ok")

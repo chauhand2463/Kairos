@@ -78,6 +78,10 @@ def _cidr_list_from_env(name: str) -> tuple[list[str], bool]:
     return entries, True
 
 
+# For the proxy's own control-plane calls, on top of the target's time.
+PROXY_ANSWER_MARGIN_SECONDS = 15.0
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerSettings:
     """Runtime configuration for the worker and egress proxy.
@@ -98,6 +102,8 @@ class WorkerSettings:
     proxy_port: int = 8118
     worker_port: int = 8120
     worker_id: str = "worker-local-1"
+    # How long the proxy waits for a target. The worker waits longer for the proxy
+    # and the runner longer still, so nobody gives up on a request in progress.
     timeout_seconds: float = 15.0
     max_response_bytes: int = 10_000_000
     max_global_concurrent_requests: int = 20
@@ -112,6 +118,12 @@ class WorkerSettings:
     # (backward compatible for development).
     _proxy_acl_configured: bool = field(default=False)
     _management_acl_configured: bool = field(default=False)
+
+    @property
+    def proxy_answer_seconds(self) -> float:
+        """How long the worker waits for the proxy to answer."""
+
+        return self.timeout_seconds + PROXY_ANSWER_MARGIN_SECONDS
 
     @classmethod
     def from_env(cls) -> WorkerSettings:

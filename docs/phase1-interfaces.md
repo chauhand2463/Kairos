@@ -25,11 +25,12 @@ proxy. The proxy is the only process that resolves and connects to a lab target.
 ## Application API (local, token-authenticated)
 
 All paths are relative to `KAIROS_API_URL` (default `http://127.0.0.1:8000`).
-`Authorization: Bearer <KAIROS_API_TOKEN>` is required except for `/health`.
-WebSocket clients pass `?token=<token>`.
+`Authorization: Bearer <KAIROS_API_TOKEN>` is required except for `/healthz`.
+WebSocket clients send the same header; a token in the URL is refused (ADR 022).
 
 | Method | Path | Request | Response |
 |---|---|---|---|
+| GET | `/healthz` | — | `LivenessReport` (no token) |
 | GET | `/health` | — | `SystemHealth` |
 | GET | `/assessments` | `limit`, `offset` | `AssessmentListResponse` |
 | POST | `/assessments` | `CreateAssessmentRequest` | `AssessmentDetail` (201) |
@@ -44,7 +45,7 @@ WebSocket clients pass `?token=<token>`.
 | GET | `/assessments/{id}/tasks` | — | `TaskListResponse` |
 | GET | `/assessments/{id}/inventory` | — | `InventorySnapshot` |
 | GET | `/assessments/{id}/events` | `since_seq` | `EventPage` |
-| WS | `/assessments/{id}/events` | `since_seq`, `token` | stream of `OutboxMessage` |
+| WS | `/assessments/{id}/events` | `since_seq` | stream of `OutboxMessage` |
 | GET | `/assessments/{id}/evidence` | — | `EvidenceListResponse` |
 | GET | `/evidence/{id}` | — | `EvidenceView` |
 | GET | `/audit` | `assessment_id`, `limit`, `offset` | `AuditEventListResponse` |
@@ -130,9 +131,10 @@ returning. It never writes PostgreSQL. It calls the proxy for every request.
 ## Egress proxy API (`workers.egress_proxy`)
 
 Authenticated with a short-lived signed token in
-`Proxy-Authorization: Bearer <token>`. The worker signs the token with
+`Proxy-Authorization: Bearer <token>`. The runner signs the token with
 `KAIROS_TOKEN_SIGNING_KEY`, binding `job_id`, destination `scope`, `iat` and
-`exp`; the proxy verifies the HMAC-SHA256 signature and expiry before forwarding.
+`exp`, and the worker passes it on; the proxy verifies the HMAC-SHA256 signature
+and expiry before forwarding. The worker does not have the key.
 The proxy never connects to PostgreSQL: it reads rules/state and writes
 audit, outbox and traffic records through the control-plane API.
 
@@ -238,7 +240,8 @@ client and must never contact the API.
 | `AIHACKER_DATABASE_URL` | API, runner | `postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker` |
 | `KAIROS_API_TOKEN` | API, TUI, egress proxy (also `_FILE` variants) | required; dev file `.kairos/api-token` |
 | `KAIROS_WORKER_TOKEN` | runner, worker (also `_FILE` variants) | required in compose |
-| `KAIROS_TOKEN_SIGNING_KEY` | worker, egress proxy (also `_FILE` variants) | required in compose |
+| `KAIROS_TOKEN_SIGNING_KEY` | runner, egress proxy (also `_FILE` variants) | required in compose |
+| `KAIROS_LAB_NETWORKS` | API | `172.23.0.0/16`; empty means no `LAB` assessments |
 | `KAIROS_PROXY_DENY_LIST` | egress proxy | control-net + worker-net CIDRs in compose |
 | `KAIROS_WORKER_URL` | runner, API health | `http://127.0.0.1:8120` |
 | `KAIROS_PROXY_URL` | worker | `http://127.0.0.1:8118` |

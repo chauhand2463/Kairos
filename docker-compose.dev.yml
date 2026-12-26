@@ -270,7 +270,7 @@ services:
         - "CMD"
         - "python"
         - "-c"
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
       # Generous grace period for a fresh build/first start (DB init, token
       # provisioning and dependent services) before health failures stop peers.
       interval: 10s

@@ -23,6 +23,7 @@ from contracts.assessment import (
 )
 from contracts.audit import AuditEvent
 from contracts.auth import AuthenticationResult
+from contracts.authorization_proof import proof_problems
 from contracts.base import ContractModel
 from contracts.cve import TechnologyCves
 from contracts.enums import (
@@ -281,15 +282,16 @@ class CreateAssessmentRequest(ContractModel):
     @model_validator(mode="after")
     def _check_real_world_metadata(self) -> Self:
         if self.engagement_type is EngagementType.REAL_WORLD:
-            missing = []
-            if not self.program_name.strip():
-                missing.append("program_name")
-            if not self.authorization_source.strip():
-                missing.append("authorization_source")
-            if not self.evidence_of_authorization:
-                missing.append("evidence_of_authorization")
-            if missing:
-                raise ValueError(f"REAL_WORLD engagements require: {', '.join(missing)}")
+            problems = proof_problems(
+                program_name=self.program_name,
+                authorization_source=self.authorization_source,
+                evidence_of_authorization=self.evidence_of_authorization,
+                program_policy_reference=self.program_policy_reference,
+            )
+            if problems:
+                raise ValueError(
+                    f"REAL_WORLD engagements need proof of permission: {'; '.join(problems)}"
+                )
         return self
 
 
@@ -588,7 +590,8 @@ class SystemHealth(ContractModel):
     object_store_ok: bool
     egress_proxy_ok: bool
     workflow_engine: str
-    audit_chain_valid: bool
+    # None: not checked here. ``POST /audit/verify`` checks the whole chain.
+    audit_chain_valid: bool | None = None
     # Only asset mapping needs one. None: unknown, never "yes".
     tool_runner_online: bool | None = None
     audit_event_count: int = Field(ge=0)

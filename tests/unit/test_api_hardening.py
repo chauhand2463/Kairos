@@ -46,7 +46,9 @@ def _app(settings: Settings) -> FastAPI:
     def submit() -> dict[str, str]:
         return {"ok": "true"}
 
+    @app.get("/healthz")
     @app.get("/health")
+    @app.get("/readyz")
     def health() -> dict[str, str]:
         return {"ok": "true"}
 
@@ -76,11 +78,13 @@ def test_rate_limit_returns_429_with_api_error_and_retry_after() -> None:
         assert body.code == "RATE_LIMITED"
 
 
-def test_health_paths_are_exempt_from_rate_limiting() -> None:
+def test_only_liveness_is_exempt_from_rate_limiting() -> None:
     settings = _settings(rate_limit_per_minute=1, rate_limit_burst=1)
     with TestClient(_app(settings)) as client:
-        for _ in range(5):
-            assert client.get("/health").status_code == 200
+        assert {client.get("/healthz").status_code for _ in range(5)} == {200}
+        assert client.get("/health").status_code == 200
+        assert client.get("/health").status_code == 429
+        assert client.get("/readyz").status_code == 429
 
 
 def test_rate_limit_cannot_be_bypassed_by_rotating_bearer_tokens() -> None:
@@ -173,11 +177,6 @@ class _BrokenUnit:
         @staticmethod
         def execute(_statement: Any) -> None:
             raise RuntimeError("database down")
-
-    class audit:
-        @staticmethod
-        def verify() -> tuple[bool, int, int, int]:
-            return False, 0, 0, 0
 
 
 class _BrokenUnitOfWork:

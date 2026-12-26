@@ -92,6 +92,8 @@ def build_runtime(settings: Settings) -> dict[str, object]:
         secret_store,
         object_store,
         workflow_engine=workflow_engine,
+        settings=settings,
+        lab_networks=settings.lab_networks,
     )
     report_service = ReportService(uow_factory, object_store)
     gateway_service = GatewayService(uow_factory)

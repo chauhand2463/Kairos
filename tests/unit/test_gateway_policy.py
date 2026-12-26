@@ -29,6 +29,7 @@ from contracts.gateway import (
     GatewayResult,
     GatewayWebRequest,
 )
+from tests.fixtures.samples import REAL_WORLD_PROOF
 
 NOW = datetime(2026, 12, 21, tzinfo=UTC)
 PUBLIC = "93.184.216.34"
@@ -50,6 +51,7 @@ def _rules(**changes: object) -> EngagementRules:
         "discovery": DiscoveryScope(
             root_domains=["example.test"], excluded_hosts=["pay.apps.example.test"]
         ),
+        **REAL_WORLD_PROOF,
     }
     return EngagementRules.model_validate(values | changes)
 

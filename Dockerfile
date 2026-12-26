@@ -34,6 +34,11 @@ RUN uv sync --frozen --no-dev --extra pdf
 # Dedicated non-root user for runtime. UID/GID 1000 is referenced by compose.
 RUN groupadd -r aihacker && useradd -r -g aihacker --uid 1000 --create-home aihacker
 
+# A new Docker volume takes its owner from the folder it is mounted on. Without these
+# folders it belongs to root, and no service could write its evidence or vault.
+RUN mkdir -p /data/objects /data/vault /app/.kairos/objects /app/.kairos/vault \
+    && chown -R aihacker:aihacker /data /app/.kairos
+
 # Source is bind-mounted over /app at runtime; entrypoints come from the venv.
 USER aihacker
 CMD ["python", "--version"]

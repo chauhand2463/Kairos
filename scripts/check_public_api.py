@@ -51,14 +51,24 @@ def run_checks(base_url: str, token: str, client: httpx.Client) -> list[CheckRes
     liveness = _expect(client.get(f"{root}/healthz"), 200, "liveness")
     results.append(CheckResult("liveness", liveness.status_code, "process is alive"))
 
-    readiness = _expect(client.get(f"{root}/readyz"), 200, "readiness")
+    for path in ("/readyz", "/health"):
+        # They describe the system, so a stranger must not read them.
+        _expect(client.get(f"{root}{path}"), 401, f"{path} without a token")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    readiness = _expect(client.get(f"{root}/readyz", headers=headers), 200, "readiness")
     payload = readiness.json()
     if not isinstance(payload, dict) or payload.get("ready") is not True:
         raise CheckFailure(f"readiness: service is not ready: {payload}")
     results.append(CheckResult("readiness", readiness.status_code, "all checks true"))
 
-    health = _expect(client.get(f"{root}/health"), 200, "health")
+    health = _expect(client.get(f"{root}/health", headers=headers), 200, "health")
     results.append(CheckResult("health", health.status_code, "health endpoint reachable"))
+
+    audit = _expect(client.post(f"{root}/audit/verify", headers=headers), 200, "audit chain")
+    if audit.json().get("valid") is not True:
+        raise CheckFailure(f"audit chain: the audit log was changed or damaged: {audit.json()}")
+    results.append(CheckResult("audit_chain", audit.status_code, "audit log is unchanged"))
 
     unauthenticated = _expect(
         client.get(f"{root}/assessments", params={"limit": 1}),
@@ -73,7 +83,7 @@ def run_checks(base_url: str, token: str, client: httpx.Client) -> list[CheckRes
         client.get(
             f"{root}/assessments",
             params={"limit": 1},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
         ),
         200,
         "authenticated read",

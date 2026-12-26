@@ -136,6 +136,7 @@ class InMemoryWorkflowStore:
         self.audit: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
         self.intent_rows: list[Any] = []
+        self.sent_actions: set[str] = set()
         self.transitions: list[tuple[AssessmentState, AssessmentState, str | None]] = []
 
     @property
@@ -245,6 +246,21 @@ class FakeAssessmentRepository:
             return None
         self._store.requests_used += 1
         return self._store.requests_used
+
+    def claim_send(self, assessment_id: str, action_id: str) -> bool | None:
+        if assessment_id != self._store.assessment_id or action_id not in {
+            row.action_id for row in self._store.intent_rows
+        }:
+            return None
+        if action_id in self._store.sent_actions:
+            return False
+        self._store.sent_actions.add(action_id)
+        return True
+
+    def set_rules(self, assessment_id: str, rules: EngagementRules) -> None:
+        if assessment_id != self._store.assessment_id:
+            raise InvalidTransition(f"unknown assessment {assessment_id!r}")
+        self._store.rules = rules
 
 
 class FakeScopeRepository:

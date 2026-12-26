@@ -13,7 +13,7 @@ from contracts.enums import Decision, RiskLevel
 from contracts.policy import PolicyDecision
 from policy_engine.validators import Violation, intent_violations
 
-POLICY_VERSION = "policy-1.0.0"
+POLICY_VERSION = "policy-1.1.0"
 
 
 @dataclass(frozen=True, slots=True)

@@ -27,7 +27,7 @@ class WorkerClient:
         base_url: str,
         token: str | None = None,
         *,
-        timeout: float = 10.0,
+        timeout: float = 40.0,
         transport: httpx.BaseTransport | None = None,
         signing_key: str | None = None,
         proxy_token_ttl_seconds: float = 120.0,

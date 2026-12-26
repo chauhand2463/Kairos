@@ -574,6 +574,9 @@ class ActionIntent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # When the proxy was allowed to send a state-changing action. Set once, before
+    # sending, so a retry can never submit the same form twice (ADR 022).
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Execution(Base):

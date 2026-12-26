@@ -15,17 +15,35 @@ from policy_engine.validators import (
     address_allowed,
     engagement_violations,
     intent_violations,
+    lab_network_violations,
     path_allowed,
 )
 
-from contracts.assessment import EngagementConstraints, EngagementRules, EngagementTarget
-from contracts.enums import ActionType, Decision, ErrorCode, RiskLevel, ScanProfile
+from contracts.assessment import (
+    DiscoveryScope,
+    EngagementConstraints,
+    EngagementRules,
+    EngagementTarget,
+)
+from contracts.enums import (
+    ActionType,
+    Decision,
+    EngagementType,
+    ErrorCode,
+    RiskLevel,
+    ScanProfile,
+)
 from contracts.validation import (
     origin_matches,
     validate_explicit_origin,
     validate_origin_pattern,
 )
-from tests.fixtures.samples import NOW, sample_action_intent, sample_engagement_rules
+from tests.fixtures.samples import (
+    NOW,
+    REAL_WORLD_PROOF,
+    sample_action_intent,
+    sample_engagement_rules,
+)
 
 EXPIRES = datetime(2026, 12, 31, 23, 59, tzinfo=UTC)
 
@@ -144,7 +162,86 @@ def test_private_addresses_require_cidr_allow_list() -> None:
     assert address_allowed(rules, "10.1.2.3")
     assert address_allowed(rules, "fd00::1")
     assert not address_allowed(rules, "192.168.1.1")
-    assert address_allowed(rules, "93.184.216.34")
+
+
+def test_only_a_real_world_engagement_reaches_a_public_address() -> None:
+    lab = rules_with(allow_private_ranges=True, allowed_private_cidrs=["0.0.0.0/0", "::/0"])
+    real = rules_with(engagement_type=EngagementType.REAL_WORLD)
+    for address in ("93.184.216.34", "2606:2800:220:1::1", "::ffff:93.184.216.34"):
+        assert not address_allowed(lab.model_copy(update={"allowed_private_cidrs": []}), address)
+        assert address_allowed(real, address)
+    assert not address_allowed(lab, "93.184.216.34")
+
+
+@pytest.mark.parametrize(
+    ("origin", "is_lab"),
+    [
+        ("http://aegis-shop:8000", True),
+        ("http://172.23.0.9:80", True),
+        ("https://shop.example.test:443", True),
+        ("https://*.shop.internal:443", True),
+        ("https://example.com:443", False),
+        ("https://shop.test.example.com:443", False),
+        ("https://93.184.216.34:443", False),
+        ("https://*.com:443", False),
+        ("https://*:443", False),
+    ],
+)
+def test_lab_mode_only_names_lab_targets(origin: str, is_lab: bool) -> None:
+    rules = rules_with(
+        target=EngagementTarget(origins=[origin], allowed_paths=["/"]),
+        allow_wildcard_origins=True,
+        allow_private_ranges=True,
+        allowed_private_cidrs=["172.23.0.0/16"],
+    )
+    found = messages(engagement_violations(rules, now=NOW))
+    assert ("LAB mode only accepts lab targets" not in found) is is_lab
+    # The same scope is fine once the owner's permission is recorded.
+    real = rules.model_copy(
+        update=REAL_WORLD_PROOF | {"engagement_type": EngagementType.REAL_WORLD}
+    )
+    assert engagement_violations(real, now=NOW) == ()
+
+
+def test_lab_mode_does_not_map_a_public_domain() -> None:
+    rules = rules_with(discovery=DiscoveryScope(root_domains=["shop.test", "example.com"]))
+    found = messages(engagement_violations(rules, now=NOW))
+    assert "public domain 'example.com'" in found
+    assert "shop.test" not in found
+
+
+def test_a_real_world_engagement_without_proof_may_do_nothing() -> None:
+    rules = rules_with(
+        engagement_type=EngagementType.REAL_WORLD,
+        program_name="x",
+        authorization_source="x",
+        evidence_of_authorization="x",
+    )
+    decision = evaluate(sample_action_intent(), rules, UsageState(), NetFacts(), NOW)
+    assert decision.decision is Decision.DENY
+    assert any("evidence_of_authorization" in reason for reason in decision.reasons)
+
+
+@pytest.mark.parametrize(
+    ("cidrs", "networks", "problem"),
+    [
+        (["172.23.0.0/16"], ("172.23.0.0/16",), None),
+        (["172.23.4.0/24"], ("10.9.0.0/16", "172.23.0.0/16"), None),
+        ([], ("172.23.0.0/16",), None),
+        (["172.16.0.0/12"], ("172.23.0.0/16",), "use 172.23.0.0/16"),
+        (["192.168.1.0/24"], ("172.23.0.0/16",), "outside the lab network"),
+        (["fd00::/8"], ("172.23.0.0/16",), "outside the lab network"),
+        (["172.23.0.0/16"], (), "no lab network"),
+    ],
+)
+def test_a_lab_engagement_stays_in_the_lab_network(
+    cidrs: list[str], networks: tuple[str, ...], problem: str | None
+) -> None:
+    rules = rules_with(allow_private_ranges=bool(cidrs), allowed_private_cidrs=cidrs)
+    found = messages(lab_network_violations(rules, networks))
+    assert (found == "") if problem is None else (problem in found)
+    real = rules.model_copy(update={"engagement_type": EngagementType.REAL_WORLD})
+    assert lab_network_violations(real, networks) == ()
 
 
 def test_allow_private_ranges_requires_non_empty_cidrs() -> None:

@@ -649,6 +649,15 @@ Screen.-short .modal-actions {
     margin-top: 0;
 }
 
+#confirm-details {
+    height: auto;
+    max-height: 45vh;
+}
+
+#confirm-permission {
+    padding: 0 1;
+}
+
 #confirm-match-indicator {
     height: 1;
     margin-bottom: 0;

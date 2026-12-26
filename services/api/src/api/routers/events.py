@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 
-from api.auth import require_api_token, token_matches
+from api.auth import require_api_token, token_from_header, token_matches
 from api.deps import get_assessment_service, get_event_hub, get_settings
 from api.event_hub import EventHub
 from api.services.assessment_service import AssessmentService
@@ -41,7 +41,7 @@ async def stream_events(
     hub: Annotated[EventHub, Depends(get_event_hub)],
     since_seq: int = 0,
 ) -> None:
-    if not token_matches(settings, websocket.query_params.get("token")):
+    if not token_matches(settings, token_from_header(websocket)):
         await websocket.close(code=1008, reason="unauthorized")
         return
     await websocket.accept()

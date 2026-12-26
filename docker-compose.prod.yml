@@ -21,7 +21,10 @@
 #   pgpass             libpq password file: postgres:5432:aihacker:aihacker:<password>
 #   api_token          operator bearer token for the public API and proxy control calls
 #   worker_token       control token for runner-to-worker requests
-#   token_signing_key  HMAC key for short-lived worker-to-proxy signed tokens
+#   token_signing_key  HMAC key for the short-lived tokens that the runner signs
+#                      and the egress proxy checks; the worker never gets it
+#   vault_key          key that encrypts the credential vault. It is not kept on the
+#                      vault's volume, so a copy of that volume alone is useless
 #   tunnel_token       Cloudflare Tunnel token (only for the `tunnel` profile)
 #
 # Every file must be readable by the container user and must never be committed.
@@ -60,6 +63,8 @@ secrets:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/worker_token
   token_signing_key:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/token_signing_key
+  vault_key:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/vault_key
   tunnel_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/tunnel_token
 
@@ -120,7 +125,9 @@ services:
       KAIROS_API_TOKEN_FILE: /run/secrets/api_token
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_VAULT_PATH: /data/vault/secrets.bin
-      KAIROS_VAULT_KEY_PATH: /data/vault/secrets.key
+      KAIROS_VAULT_KEY_PATH: /run/secrets/vault_key
+      # Production has no lab, so LAB assessments are refused (ADR 022).
+      KAIROS_LAB_NETWORKS: ""
       # Health only; target traffic never goes through this URL.
       KAIROS_WORKER_URL: http://egress-proxy:8118
       # Safe only because the port below is bound to loopback and traffic can
@@ -133,6 +140,7 @@ services:
     secrets:
       - api_token
       - pgpass
+      - vault_key
     volumes:
       - kairos_objects:/data/objects
       - kairos_vault:/data/vault
@@ -179,11 +187,14 @@ services:
       PGPASSFILE: /run/secrets/pgpass
       KAIROS_WORKER_URL: http://worker:8120
       KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      # Signs one short-lived token per request, for its exact destination.
+      KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_RUNNER_POLL_SECONDS: ${KAIROS_RUNNER_POLL_SECONDS:-1}
     secrets:
       - pgpass
       - worker_token
+      - token_signing_key
     volumes:
       - kairos_objects:/data/objects
     networks:
@@ -214,18 +225,19 @@ services:
         soft: 4096
         hard: 8192
     environment:
+      # No signing key: a worker that is taken over cannot give itself a new
+      # destination. The runner sends a signed token with every request.
       KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
-      KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       KAIROS_PROXY_URL: http://egress-proxy:8118
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_WORKER_HOST: 0.0.0.0
       KAIROS_WORKER_PORT: "8120"
       KAIROS_WORKER_ID: ${KAIROS_WORKER_ID:-worker-1}
       KAIROS_VAULT_PATH: /data/vault/secrets.bin
-      KAIROS_VAULT_KEY_PATH: /data/vault/secrets.key
+      KAIROS_VAULT_KEY_PATH: /run/secrets/vault_key
     secrets:
       - worker_token
-      - token_signing_key
+      - vault_key
     volumes:
       - kairos_objects:/data/objects
       - kairos_vault:/data/vault
@@ -264,12 +276,10 @@ services:
         soft: 4096
         hard: 8192
     environment:
-      AIHACKER_DATABASE_URL: postgresql+psycopg://aihacker@postgres:5432/aihacker
-      PGPASSFILE: /run/secrets/pgpass
+      # It has no database access and does not call the worker.
       KAIROS_API_URL: http://api:8000
       KAIROS_API_TOKEN_FILE: /run/secrets/api_token
       KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
-      KAIROS_WORKER_TOKEN_FILE: /run/secrets/worker_token
       KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
       KAIROS_PROXY_ALLOWED_SOURCE_CIDRS: "172.25.0.0/16,127.0.0.1/32"

@@ -1850,20 +1850,29 @@ class Phase1Runner:
         self._record_hypotheses(unit, assessment_id, now)
         self._correlate(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]
-        failed = next(
-            (
-                execution
-                for execution in results
-                if execution.status is not ExecutionStatus.SUCCEEDED
-            ),
-            None,
-        )
+        unsuccessful = [
+            execution for execution in results if execution.status is not ExecutionStatus.SUCCEEDED
+        ]
+        # A form that was sent without an answer is a known gap, not a failed run.
+        unknown = [
+            execution
+            for execution in unsuccessful
+            if execution.error_code is ErrorCode.VALIDATION_INCONCLUSIVE
+        ]
+        failed = next((execution for execution in unsuccessful if execution not in unknown), None)
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
         reason: str | None = None
-        gaps = mapping_gaps(unit.tasks.list(assessment_id), assessment_id)
-        if failed is None and gaps is not None:
+        gaps = [mapping_gaps(unit.tasks.list(assessment_id), assessment_id)]
+        if unknown:
+            gaps.insert(
+                0,
+                f"{len(unknown)} form action(s) were sent once, but their result is unknown "
+                "and they were not sent again",
+            )
+        limits = "; ".join(gap for gap in gaps if gap)
+        if failed is None and limits:
             new_state = AssessmentState.COMPLETED_WITH_LIMITATIONS
-            reason = gaps if len(gaps) <= 500 else f"{gaps[:497]}..."
+            reason = limits if len(limits) <= 500 else f"{limits[:497]}..."
         if failed is not None:
             reason = (
                 failed.error_code.value

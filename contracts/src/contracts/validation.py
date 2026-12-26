@@ -33,6 +33,10 @@ NUMERIC_LABEL_PATTERN = re.compile(r"^(?:\d+|0x[0-9a-f]*)$")
 ALLOWED_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 
+# Name endings that nobody can register on the internet (RFC 2606, RFC 6762,
+# RFC 8375 and ICANN's ``.internal``).
+PRIVATE_NAME_SUFFIXES = ("test", "local", "internal", "home.arpa")
+
 
 def validate_id(value: str) -> str:
     if not ID_PATTERN.fullmatch(value):
@@ -194,6 +198,22 @@ def host_in_domain(hostname: str, domain: str) -> bool:
     """
 
     return hostname == domain or hostname.endswith(f".{domain}")
+
+
+def is_private_hostname(host: str) -> bool:
+    """True for a name that only a private network can answer.
+
+    That is a single label such as a Docker service, or a reserved ending. A
+    name proves nothing about its address: policy checks that separately.
+    """
+
+    name = host.lower().removesuffix(".")
+    wildcard = name.startswith("*.")
+    name = name.removeprefix("*.")
+    if any(host_in_domain(name, suffix) for suffix in PRIVATE_NAME_SUFFIXES):
+        return True
+    # ``*.com`` is one label after the wildcard, but it covers public names.
+    return bool(name) and "." not in name and "*" not in name and not wildcard
 
 
 def validate_path(value: str) -> str:

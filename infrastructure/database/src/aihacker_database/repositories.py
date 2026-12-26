@@ -336,6 +336,12 @@ class AssessmentRepository:
             or 0
         )
 
+    def count_active(self) -> int:
+        """How many assessments have not reached a final state."""
+
+        statement = select(func.count()).where(models.Assessment.state.in_(_ACTIVE_STATES))
+        return int(self._session.scalar(statement) or 0)
+
     def list_active(self, *, limit: int = 100) -> builtins.list[AssessmentRow]:
         """Return non-terminal assessments ordered for deterministic processing."""
 
@@ -441,6 +447,28 @@ class AssessmentRepository:
             .returning(models.Assessment.requests_used)
         )
         return result.scalar_one_or_none()
+
+    def claim_send(self, assessment_id: str, action_id: str) -> bool | None:
+        """Allow one state-changing action to be sent, once.
+
+        False means that it was already sent; None means that nobody recorded it.
+        The update is atomic, so two senders can never both get True.
+        """
+
+        recorded = (
+            models.ActionIntent.assessment_id == assessment_id,
+            models.ActionIntent.action_id == action_id,
+        )
+        claimed = self._session.execute(
+            update(models.ActionIntent)
+            .where(*recorded, models.ActionIntent.sent_at.is_(None))
+            .values(sent_at=func.now())
+            .returning(models.ActionIntent.action_id)
+        ).scalar_one_or_none()
+        if claimed is not None:
+            return True
+        known = self._session.execute(select(models.ActionIntent.action_id).where(*recorded))
+        return None if known.scalar_one_or_none() is None else False
 
 
 class ScopeRepository:

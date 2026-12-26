@@ -9,14 +9,21 @@ gets a vote here.
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
 from contracts.action import ActionIntent
 from contracts.assessment import EngagementRules
-from contracts.enums import RISK_RANK, ErrorCode, RiskLevel, ScanProfile
-from contracts.validation import host_in_domain, normalize_hostname, origin_matches
+from contracts.authorization_proof import proof_problems
+from contracts.enums import RISK_RANK, EngagementType, ErrorCode, RiskLevel, ScanProfile
+from contracts.validation import (
+    host_in_domain,
+    is_private_hostname,
+    normalize_hostname,
+    origin_matches,
+)
 
 READ_ONLY_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 
@@ -72,9 +79,10 @@ def is_non_public_address(
 def _is_always_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     # Always deny loopback/link-local/multicast/unspecified/reserved.
     # Also inspect IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) by its mapped v4.
-    candidates = [address]
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        candidates.append(address.ipv4_mapped)
+        candidates = [address.ipv4_mapped]
+    else:
+        candidates = [address]
     return any(
         candidate.is_loopback
         or candidate.is_link_local
@@ -88,7 +96,8 @@ def _is_always_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Ad
 def address_allowed(rules: EngagementRules, address: str) -> bool:
     """Check a literal or resolved address against the engagement allow-list.
 
-    Public/global addresses are allowed when in scope. Non-public addresses are
+    A public address belongs to somebody, so only a REAL_WORLD engagement, which
+    records that owner's permission, may reach it. Non-public addresses are
     denied unless they are explicitly approved private-range addresses in a
     configured CIDR. Loopback/link-local/multicast/unspecified/reserved are
     always denied.
@@ -100,7 +109,7 @@ def address_allowed(rules: EngagementRules, address: str) -> bool:
     if _is_always_blocked_address(parsed):
         return False
     if not is_non_public_address(parsed):
-        return True
+        return rules.engagement_type is EngagementType.REAL_WORLD
     # Non-public but not "always blocked" (e.g. RFC1918/ULA): require explicit CIDR.
     if not rules.allow_private_ranges or not rules.allowed_private_cidrs:
         return False
@@ -161,14 +170,82 @@ def _path_matches(rule: str, path: str) -> bool:
     return path == base or path.startswith(base + "/")
 
 
+def mode_violations(rules: EngagementRules) -> tuple[Violation, ...]:
+    """Check that the engagement's mode fits what it targets.
+
+    LAB needs no written permission, so it may only name lab targets. REAL_WORLD
+    may name anything, so it needs usable proof of permission.
+    """
+
+    if rules.engagement_type is EngagementType.REAL_WORLD:
+        return tuple(
+            _unauthorized(f"REAL_WORLD engagement: {problem}")
+            for problem in proof_problems(
+                program_name=rules.program_name,
+                authorization_source=rules.authorization_source,
+                evidence_of_authorization=rules.evidence_of_authorization,
+                program_policy_reference=rules.program_policy_reference,
+            )
+        )
+    hint = "use REAL_WORLD mode with proof of permission for a public target"
+    violations: list[Violation] = []
+    for origin in rules.target.origins:
+        host = _origin_host(origin) or ""
+        address = _literal_ip(host)
+        is_lab = is_private_hostname(host) if address is None else is_non_public_address(address)
+        if not is_lab:
+            violations.append(_scope(f"LAB mode only accepts lab targets, not {host!r}; {hint}"))
+    for root in rules.discovery.root_domains if rules.discovery is not None else ():
+        if not is_private_hostname(root):
+            violations.append(_scope(f"LAB mode cannot map public domain {root!r}; {hint}"))
+    return tuple(violations)
+
+
+def lab_network_violations(
+    rules: EngagementRules, lab_networks: Sequence[str]
+) -> tuple[Violation, ...]:
+    """Keep a LAB engagement inside the lab networks this installation has.
+
+    Without this, a LAB engagement could name the operator's own office or home
+    network as its private range and scan it without written permission.
+    """
+
+    if rules.engagement_type is not EngagementType.LAB:
+        return ()
+    if not lab_networks:
+        return (_scope("this installation has no lab network; use REAL_WORLD mode with proof"),)
+    allowed = [ipaddress.ip_network(network) for network in lab_networks]
+    return tuple(
+        _scope(
+            f"private range {cidr!r} is outside the lab network; use {' or '.join(lab_networks)}"
+        )
+        for cidr in rules.allowed_private_cidrs
+        if not _inside_any(ipaddress.ip_network(cidr, strict=False), allowed)
+    )
+
+
+def _inside_any(
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network,
+    allowed: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    for candidate in allowed:
+        if isinstance(network, ipaddress.IPv4Network):
+            if isinstance(candidate, ipaddress.IPv4Network) and network.subnet_of(candidate):
+                return True
+        elif isinstance(candidate, ipaddress.IPv6Network) and network.subnet_of(candidate):
+            return True
+    return False
+
+
 def engagement_violations(rules: EngagementRules, *, now: datetime) -> tuple[Violation, ...]:
-    """Validate authorization, expiry and origin patterns before any action."""
+    """Validate authorization, expiry, mode and origin patterns before any action."""
 
     violations: list[Violation] = []
     if not rules.authorization.approved:
         violations.append(_unauthorized("engagement authorization is not approved"))
     if rules.authorization.expires_at <= now:
         violations.append(_unauthorized("engagement authorization has expired"))
+    violations.extend(mode_violations(rules))
     for origin in rules.target.origins:
         if "*" in origin and not rules.allow_wildcard_origins:
             violations.append(

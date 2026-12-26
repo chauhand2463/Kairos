@@ -25,6 +25,7 @@ from evidence.object_store import LocalContentObjectStore
 from fastapi.testclient import TestClient
 from policy_engine.secrets import EncryptedLocalSecretStore
 from sqlalchemy import Engine
+from starlette.websockets import WebSocketDisconnect
 
 from aihacker_database import UnitOfWorkFactory, make_session_factory
 from contracts.api_models import OutboxMessage
@@ -440,13 +441,57 @@ def test_websocket_replays_ordered_events(
     assert hub.started is True
 
     with client.websocket_connect(
-        f"/assessments/{assessment_id}/events?since_seq=1&token=test-token"
+        f"/assessments/{assessment_id}/events?since_seq=1", headers=auth
     ) as websocket:
         first = OutboxMessage.model_validate(websocket.receive_json())
         second = OutboxMessage.model_validate(websocket.receive_json())
     assert [first.seq, second.seq] == [2, 3]
     assert first.event_type == "ASSESSMENT_STATE_CHANGED"
     assert second.event_type == "ASSESSMENT_PAUSED"
+
+
+@pytest.mark.parametrize(
+    ("query", "headers"),
+    [
+        ("?token=test-token", {}),
+        ("", {}),
+        ("", {"Authorization": "Bearer wrong"}),
+        ("?token=test-token", {"Authorization": "Bearer wrong"}),
+    ],
+)
+def test_websocket_takes_its_token_only_from_the_header(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], query: str, headers: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    with (
+        pytest.raises(WebSocketDisconnect) as refused,
+        client.websocket_connect(f"/assessments/asmt_1/events{query}", headers=headers),
+    ):
+        pass
+    assert refused.value.code == 1008
+
+
+def test_only_liveness_is_public(
+    api_client: tuple[TestClient, Settings, _FakeEventHub], auth: dict[str, str]
+) -> None:
+    client, _, _ = api_client
+    _create(client, auth)
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/health").status_code == 401
+    assert client.get("/readyz").status_code == 401
+
+    health = client.get("/health", headers=auth).json()
+    assert (health["status"], health["database_ok"]) == ("ok", True)
+    assert health["active_assessments"] == 1
+    assert health["audit_event_count"] == 1
+    assert health["audit_chain_valid"] is None, "an unchecked chain is not called valid"
+    ready = client.get("/readyz", headers=auth)
+    assert ready.status_code == 503
+    assert ready.json()["checks"] == {
+        "database": True,
+        "object_store": True,
+        "egress_proxy": False,
+    }
 
 
 def test_generate_list_and_fetch_report_artifact(

@@ -50,6 +50,7 @@ from contracts.enums import (
     AssessmentState,
     Decision,
     ErrorCode,
+    RiskLevel,
 )
 from contracts.policy import PolicyDecision
 from workers.models import ForwardRequest, ForwardResponse, PreflightRequest
@@ -63,6 +64,9 @@ from workers.token import TokenError, verify_token
 
 Resolver = Callable[[str, int], list[str]]
 
+# Failures that happen before a request can reach the target.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 # Control-plane addresses the proxy is never allowed to connect to, even if an
 # engagement rule lists them in scope. This is defense in depth on top of the
 # engagement-rules allowlist.
@@ -75,10 +79,24 @@ CONTROL_PLANE_DENY_CIDRS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = 
 ]
 
 
-def default_resolver(host: str, port: int) -> list[str]:
-    """Resolve a hostname to unique numeric addresses in deterministic order."""
+_UNKNOWN_NAME = {
+    getattr(socket, name) for name in ("EAI_NONAME", "EAI_NODATA") if hasattr(socket, name)
+}
 
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+
+def default_resolver(host: str, port: int) -> list[str]:
+    """Resolve a hostname to unique numeric addresses in deterministic order.
+
+    A name that does not exist has none. Other failures are raised, because the
+    name server may answer a later attempt.
+    """
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        if exc.errno in _UNKNOWN_NAME:
+            return []
+        raise
     addresses = dict.fromkeys(str(info[4][0]) for info in infos)
     return sorted(addresses)
 
@@ -258,25 +276,14 @@ class EgressProxy:
     # ------------------------------------------------------------------ destination checks
 
     def _check_destination_deny_list(self, host: str, resolved_ips: list[str]) -> list[str]:
-        """Return the subset of resolved IPs that are NOT in the deny list.
+        """Return the resolved IPs that are NOT in the deny list.
 
-        Raises HTTPException(403) if *all* resolved IPs are denied or if the
-        hostname itself resolves to a denied address.
+        An empty result is an ordinary refusal by the caller. Raising an error here
+        would look like a broken proxy, and the runner would try again forever.
         """
         if _address_in_deny_list(host, self._deny_cidrs):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"destination {host} is in the control-plane deny list",
-            )
-        if not resolved_ips:
-            return []  # No addresses to resolve; origin check already failed
-        permitted = [ip for ip in resolved_ips if not _address_in_deny_list(ip, self._deny_cidrs)]
-        if not permitted:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="all resolved addresses are in the control-plane deny list",
-            )
-        return permitted
+            return []
+        return [ip for ip in resolved_ips if not _address_in_deny_list(ip, self._deny_cidrs)]
 
     # ------------------------------------------------------------------ API event forwarding
 
@@ -363,11 +370,14 @@ class EgressProxy:
         assessment_id: str,
         action_id: str,
         max_total: int,
+        *,
+        single_use: bool,
     ) -> tuple[bool, ErrorCode, str]:
         """Atomically consume one request budget slot from the control-plane API.
 
         Fails closed on any error, timeout, malformed response, or HTTP >= 400.
         Never retries an uncertain POST to avoid accidental double-counting.
+        A ``single_use`` action is also refused once it was sent before.
         """
 
         url = f"{self._settings.api_url.rstrip('/')}/proxy/assessments/{assessment_id}/requests"
@@ -375,7 +385,11 @@ class EgressProxy:
         try:
             resp = self._api_client.post(
                 url,
-                json={"action_id": action_id, "max_total": max_total},
+                json={
+                    "action_id": action_id,
+                    "max_total": max_total,
+                    "single_use": single_use,
+                },
                 headers=headers,
             )
         except httpx.TimeoutException:
@@ -389,6 +403,12 @@ class EgressProxy:
 
         if resp.status_code == 429:
             return False, ErrorCode.RESOURCE_LIMIT_EXCEEDED, "request budget exhausted"
+        if single_use and resp.status_code == 409:
+            return (
+                False,
+                ErrorCode.VALIDATION_INCONCLUSIVE,
+                "this action was already sent once and its result is unknown; not sent again",
+            )
         if resp.status_code != 200:
             return (
                 False,
@@ -502,7 +522,9 @@ class EgressProxy:
                 detail=(
                     f"resolved {len(allowed)} permitted address(es): {', '.join(allowed)}"
                     if addresses and len(allowed) == len(addresses)
-                    else f"unpermitted or missing addresses: {', '.join(addresses)}"
+                    else f"addresses that are not permitted: {', '.join(addresses)}"
+                    if addresses
+                    else f"no address was found for {host}"
                 ),
                 error_code=ErrorCode.SCOPE_VIOLATION
                 if not addresses or len(allowed) != len(addresses)
@@ -593,7 +615,7 @@ class EgressProxy:
                 raise KeyError(f"assessment {intent.assessment_id!r} does not exist")
             if state["paused"] or AssessmentState(state["state"]) in TERMINAL_ASSESSMENT_STATES:
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{ErrorCode.ASSESSMENT_INTERRUPTED.value}: assessment is not active",
                     now,
                 )
@@ -604,7 +626,7 @@ class EgressProxy:
                 started_at = started_at.replace(tzinfo=UTC)
             if (now - started_at).total_seconds() >= rules.constraints.max_total_duration_seconds:
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: total duration exceeded",
                     now,
                 )
@@ -614,7 +636,7 @@ class EgressProxy:
             origin = intent.target.origin
             if origin not in rules.target.origins:
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{ErrorCode.SCOPE_VIOLATION.value}: origin {origin} not in allowed origins",
                     now,
                 )
@@ -648,7 +670,7 @@ class EgressProxy:
             permitted = [a for a in permitted_ips if address_allowed(rules, a)]
             if not permitted:
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{ErrorCode.SCOPE_VIOLATION.value}: no permitted resolved address",
                     now,
                 )
@@ -665,7 +687,7 @@ class EgressProxy:
                 )
             except RateLimitExceeded as exc:
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: {exc}",
                     now,
                 )
@@ -676,6 +698,7 @@ class EgressProxy:
                 intent.assessment_id,
                 intent.action_id,
                 rules.constraints.max_total_requests,
+                single_use=intent.risk_level is RiskLevel.STATE_CHANGING,
             )
             if not ok:
                 if release_limit is not None:
@@ -683,7 +706,7 @@ class EgressProxy:
                         release_limit()
                     release_limit = None
                 denied = self._make_decision(
-                    intent.assessment_id,
+                    intent,
                     f"{err_code.value}: {err_reason}",
                     now,
                 )
@@ -776,19 +799,28 @@ class EgressProxy:
                 chunks: list[bytes] = []
                 received = 0
                 for chunk in http_response.iter_bytes():
+                    if time.monotonic() - start_time > self._settings.timeout_seconds:
+                        # The client's own timeout only limits one read, so a target
+                        # that drips bytes could otherwise hold the request open.
+                        raise httpx.ReadTimeout("response took too long")
                     if received + len(chunk) > self._settings.max_response_bytes:
                         response_exceeded = True
                         break
                     received += len(chunk)
                     chunks.append(chunk)
                 response_content = b"".join(chunks)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             response_time_ms = int((time.monotonic() - start_time) * 1000)
+            # A form whose answer was lost may still have changed the target.
+            unknown = intent.risk_level is RiskLevel.STATE_CHANGING and not isinstance(
+                exc, _NEVER_SENT
+            )
+            failure = ErrorCode.VALIDATION_INCONCLUSIVE if unknown else ErrorCode.NETWORK_FAILURE
             forward_resp = ForwardResponse(
                 decision=resolved,
                 request_b64=_encoded({"bytes": request_bytes.decode("utf-8")}),
                 resolved_ips=addresses,
-                error_code=ErrorCode.NETWORK_FAILURE.value,
+                error_code=failure.value,
             )
             traffic_payload = dict(traffic_payload)
             traffic_payload["status_code"] = None
@@ -796,7 +828,7 @@ class EgressProxy:
             traffic_payload["response_headers"] = {}
             traffic_payload["response_body_b64"] = None
             traffic_payload["decision"] = resolved.decision.value
-            traffic_payload["error_code"] = ErrorCode.NETWORK_FAILURE.value
+            traffic_payload["error_code"] = failure.value
             self._persist_traffic(**traffic_payload)
             return forward_resp
         finally:
@@ -807,7 +839,7 @@ class EgressProxy:
         response_time_ms = int((time.monotonic() - start_time) * 1000)
         if response_exceeded:
             denied = self._make_decision(
-                intent.assessment_id,
+                intent,
                 f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: response exceeds "
                 f"{self._settings.max_response_bytes} bytes",
                 now,
@@ -955,13 +987,14 @@ class EgressProxy:
         return response
 
     @staticmethod
-    def _make_decision(assessment_id: str, reason: str, now: datetime) -> PolicyDecision:
+    def _make_decision(intent: ActionIntent, reason: str, now: datetime) -> PolicyDecision:
         from policy_engine.evaluator import POLICY_VERSION
 
+        # The runner only accepts a decision that names the action it asked about.
         return PolicyDecision(
-            decision_id=(f"dec_{sha256_hex(canonical_json_bytes([assessment_id, reason]))[:16]}"),
-            intent_id="phase1_intent",
-            assessment_id=assessment_id,
+            decision_id=f"dec_{sha256_hex(canonical_json_bytes([intent.action_id, reason]))[:16]}",
+            intent_id=intent.action_id,
+            assessment_id=intent.assessment_id,
             decision=Decision.DENY,
             reasons=[reason],
             policy_version=POLICY_VERSION,
