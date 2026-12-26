@@ -14,10 +14,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from contracts.action import ActionIntent
-from contracts.assessment import EngagementRules
+from contracts.action import ActionIntent, Target
+from contracts.assessment import AuthProfile, EngagementRules
 from contracts.authorization_proof import proof_problems
-from contracts.enums import RISK_RANK, EngagementType, ErrorCode, RiskLevel, ScanProfile
+from contracts.enums import (
+    RISK_RANK,
+    ActionType,
+    EngagementType,
+    ErrorCode,
+    RiskLevel,
+    ScanProfile,
+)
 from contracts.validation import (
     host_in_domain,
     is_private_hostname,
@@ -289,6 +296,43 @@ def discovery_host_violations(
     return tuple(violations)
 
 
+def login_target(profile: AuthProfile) -> Target:
+    """The one request target the operator recorded as this profile's login."""
+
+    parts = urlsplit(profile.login_url or "")
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    path = parts.path or "/"
+    if parts.query:
+        path = f"{path}?{parts.query}"
+    return Target(origin=f"{parts.scheme}://{host}:{port}", path=path, method=profile.login_method)
+
+
+def is_declared_login(intent: ActionIntent, profile: AuthProfile | None) -> bool:
+    """True only for the exact login that the operator recorded for this profile.
+
+    ``profile`` must come from the control plane, never from the caller of the
+    proxy. Any other site, page, method, account or field is an ordinary form.
+    """
+
+    return (
+        profile is not None
+        and profile.login_url is not None
+        and intent.action_type is ActionType.HTTP_REQUEST
+        and intent.risk_level is RiskLevel.LOW
+        and intent.assessment_id == profile.assessment_id
+        and intent.auth_profile == profile.profile_id
+        and intent.target == login_target(profile)
+        and intent.body_secret_refs
+        == {
+            profile.username_field: profile.username_secret_ref,
+            profile.password_field: profile.password_secret_ref,
+        }
+    )
+
+
 def intent_violations(
     rules: EngagementRules,
     intent: ActionIntent,
@@ -296,14 +340,20 @@ def intent_violations(
     now: datetime,
     resolved_address: str | None = None,
     requests_used: int = 0,
+    login: AuthProfile | None = None,
 ) -> tuple[Violation, ...]:
-    """Validate one proposed action against the engagement. Pure and deterministic."""
+    """Validate one proposed action against the engagement. Pure and deterministic.
 
+    The operator's own login may be sent in every scan profile, because recording
+    it is the permission to use it. Scope, address, budget and expiry still apply.
+    """
+
+    declared_login = is_declared_login(intent, login)
     violations = list(engagement_violations(rules, now=now))
     if intent.action_type not in rules.allowed_action_types:
         violations.append(_scope(f"action type {intent.action_type.value} is not allowed"))
     profile_limit = SCAN_PROFILE_MAX_RISK[rules.scan_profile]
-    if RISK_RANK[intent.risk_level] > RISK_RANK[profile_limit]:
+    if RISK_RANK[intent.risk_level] > RISK_RANK[profile_limit] and not declared_login:
         violations.append(
             _unauthorized(
                 f"risk level {intent.risk_level.value} exceeds scan profile "
@@ -327,7 +377,11 @@ def intent_violations(
     if intent.risk_level is RiskLevel.STATE_CHANGING and not rules.constraints.state_modification:
         violations.append(_unauthorized("STATE_CHANGING actions require state_modification=true"))
     method = intent.target.method.upper()
-    if method not in READ_ONLY_METHODS and intent.risk_level is not RiskLevel.STATE_CHANGING:
+    if (
+        method not in READ_ONLY_METHODS
+        and intent.risk_level is not RiskLevel.STATE_CHANGING
+        and not declared_login
+    ):
         violations.append(
             _unauthorized(f"method {method} can change state; it requires STATE_CHANGING risk")
         )

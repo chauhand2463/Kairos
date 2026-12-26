@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import datetime
 from typing import Self
@@ -37,6 +38,13 @@ def session_secret_ref(assessment_id: str, profile_id: str) -> str:
     """Deterministic reference for one established, encrypted session."""
 
     return credential_secret_ref(assessment_id, profile_id, "session")
+
+
+def login_task_id(assessment_id: str, profile_id: str) -> str:
+    """The task that one profile's login belongs to, the same for runner and worker."""
+
+    digest = hashlib.sha256(f"{assessment_id}\n{profile_id}".encode()).hexdigest()
+    return f"tsk_login_{digest[:20]}"
 
 
 class AuthenticationResult(ContractModel):

@@ -14,18 +14,19 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Protocol
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.object_store import LocalContentObjectStore
-from policy_engine.redaction import REDACTED, redact_headers, redact_text
+from policy_engine.redaction import REDACTED, hide_values, redact_headers, redact_text
+from policy_engine.validators import login_target
 
 from contracts.action import ActionIntent, Target
 from contracts.assessment import AuthProfile
-from contracts.auth import AuthenticationResult
+from contracts.auth import AuthenticationResult, login_task_id
 from contracts.enums import (
     ActionType,
     AuthenticationStatus,
@@ -78,18 +79,6 @@ def _run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def _origin_and_path(url: str) -> tuple[str, str]:
-    """Split a validated absolute login URL into an explicit origin and path."""
-
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    path = parts.path or "/"
-    return f"{parts.scheme}://{host}:{port}", path
-
-
 def _header(headers: dict[str, str], name: str) -> str | None:
     lowered = name.lower()
     for key, value in headers.items():
@@ -106,6 +95,12 @@ def _cookie_value(set_cookie: str, name: str) -> str | None:
     )
     match = pattern.search(set_cookie)
     return match.group(1).strip() if match else None
+
+
+def _exchange_hash(profile: AuthProfile, purpose: str) -> str:
+    """Two assessments may both have a ``user_a``; their logins are different actions."""
+
+    return sha256_hex(canonical_json_bytes([profile.assessment_id, profile.profile_id, purpose]))
 
 
 def _json_path(payload: Any, path: str | None) -> Any:
@@ -164,6 +159,18 @@ def resolve_headers(
     return headers
 
 
+def secret_values(secrets: SecretStore, intent: ActionIntent) -> list[str]:
+    """Every secret this intent sends, so that saved copies can hide them by value."""
+
+    values: list[str] = []
+    for ref in (*intent.header_secret_refs.values(), *intent.body_secret_refs.values()):
+        try:
+            values.append(_run(secrets.resolve(ref)))
+        except KeyError:
+            continue
+    return values
+
+
 def _decode_envelope(raw: bytes) -> dict[str, Any] | None:
     try:
         outer = json.loads(raw.decode("utf-8"))
@@ -179,7 +186,9 @@ def _encode_envelope(inner: dict[str, Any]) -> bytes:
     return canonical_json_bytes({"bytes": canonical_json_bytes(inner).decode("utf-8")})
 
 
-def sanitize_request_bytes(raw: bytes, intent: ActionIntent, secrets: SecretStore) -> bytes:
+def sanitize_request_bytes(
+    raw: bytes, intent: ActionIntent, secrets: SecretStore, hide: Iterable[str] = ()
+) -> bytes:
     """Return an evidence-safe copy of a captured request envelope.
 
     Known sensitive headers are masked, every secret-sourced header is masked
@@ -202,34 +211,32 @@ def sanitize_request_bytes(raw: bytes, intent: ActionIntent, secrets: SecretStor
             body = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error):  # pragma: no cover - defensive
             body = b""
-        for ref in intent.body_secret_refs.values():
-            try:
-                secret_value = _run(secrets.resolve(ref))
-            except KeyError:
-                continue
-            if secret_value:
-                body = body.replace(secret_value.encode("utf-8"), REDACTED.encode("utf-8"))
+        body = hide_values(body, [*secret_values(secrets, intent), *hide])
         inner["body_b64"] = base64.b64encode(
             redact_text(body.decode("utf-8", errors="replace")).encode("utf-8")
         ).decode("ascii")
     return _encode_envelope(inner)
 
 
-def sanitize_response_bytes(raw: bytes) -> bytes:
-    """Mask sensitive response headers and secret-like JSON fields."""
+def sanitize_response_bytes(raw: bytes, hide: Iterable[str] = ()) -> bytes:
+    """Mask sensitive headers, secret-like JSON fields and every value in ``hide``."""
 
+    hidden = list(hide)
     inner = _decode_envelope(raw)
     if inner is None:
-        return redact_bytes_text(raw)
+        return redact_bytes_text(hide_values(raw, hidden))
     headers = {str(key): str(value) for key, value in (inner.get("headers") or {}).items()}
-    inner["headers"] = redact_headers(headers)
+    inner["headers"] = {
+        name: hide_values(value.encode("utf-8"), hidden).decode("utf-8")
+        for name, value in redact_headers(headers).items()
+    }
     encoded = inner.get("body_b64")
     if isinstance(encoded, str) and encoded:
         try:
             body = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error):  # pragma: no cover - defensive
             body = b""
-        cleaned = redact_text(body.decode("utf-8", errors="replace"))
+        cleaned = redact_text(hide_values(body, hidden).decode("utf-8", errors="replace"))
         inner["body_b64"] = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
     return _encode_envelope(inner)
 
@@ -285,14 +292,14 @@ class AuthenticationService:
         except KeyError:
             return self._failed(profile, now, ErrorCode.AUTHENTICATION_FAILURE), []
 
-        login_origin, login_path = _origin_and_path(str(profile.login_url))
+        target = login_target(profile)
         body, content_type = _login_body(profile, username, password)
         login_intent = ActionIntent(
-            action_id=f"act_auth_login_{sha256_hex(canonical_json_bytes([profile.profile_id, 'login']))[:12]}",
+            action_id=f"act_auth_login_{_exchange_hash(profile, 'login')[:12]}",
             assessment_id=profile.assessment_id,
-            task_id=f"tsk_auth_{profile.profile_id}",
+            task_id=login_task_id(profile.assessment_id, profile.profile_id),
             action_type=ActionType.HTTP_REQUEST,
-            target=Target(origin=login_origin, path=login_path, method=profile.login_method),
+            target=target,
             auth_profile=profile.profile_id,
             risk_level=RiskLevel.LOW,
             purpose=f"Declarative login for profile {profile.profile_id}",
@@ -315,12 +322,15 @@ class AuthenticationService:
             },
             proxy_token=self._proxy_token,
         )
+        token = self._extract_token(profile, login_response)
+        hidden = [password, token or ""]
         login_evidence = self._capture(
             profile,
             login_intent,
             login_response,
             "login",
             now,
+            hidden,
         )
         if login_evidence is not None:
             evidence.append(login_evidence)
@@ -333,21 +343,19 @@ class AuthenticationService:
             result = self._failed(profile, now, ErrorCode.AUTHENTICATION_FAILURE)
             return self._with_evidence(result, evidence), evidence
 
-        token = self._extract_token(profile, login_response)
         if not token:
             result = self._failed(profile, now, ErrorCode.AUTHENTICATION_FAILURE)
             return self._with_evidence(result, evidence), evidence
 
         _run(self._secrets.put(str(profile.session_secret_ref), token))
 
-        probe_origin, _probe_path = _origin_and_path(str(profile.login_url))
         probe_intent = ActionIntent(
-            action_id=f"act_auth_probe_{sha256_hex(canonical_json_bytes([profile.profile_id, 'probe']))[:12]}",
+            action_id=f"act_auth_probe_{_exchange_hash(profile, 'probe')[:12]}",
             assessment_id=profile.assessment_id,
-            task_id=f"tsk_auth_{profile.profile_id}",
+            task_id=login_task_id(profile.assessment_id, profile.profile_id),
             action_type=ActionType.HTTP_REQUEST,
             target=Target(
-                origin=probe_origin,
+                origin=target.origin,
                 path=str(profile.session_probe_path),
                 method=profile.probe_method,
             ),
@@ -380,6 +388,7 @@ class AuthenticationService:
             probe_response,
             "probe",
             now,
+            hidden,
         )
         if probe_evidence is not None:
             evidence.append(probe_evidence)
@@ -466,21 +475,20 @@ class AuthenticationService:
         response: ForwardResponse,
         purpose: str,
         now: datetime,
+        hidden: list[str],
     ) -> Evidence | None:
         if response.request_b64 is None or response.response_b64 is None:
             return None
         raw_request = base64.b64decode(response.request_b64, validate=True)
         raw_response = base64.b64decode(response.response_b64, validate=True)
-        safe_request = sanitize_request_bytes(raw_request, intent, self._secrets)
-        safe_response = sanitize_response_bytes(raw_response)
+        safe_request = sanitize_request_bytes(raw_request, intent, self._secrets, hidden)
+        safe_response = sanitize_response_bytes(raw_response, hidden)
         prefix = f"raw/{profile.assessment_id}/{profile.profile_id}/{purpose}"
         request_key = f"{prefix}/{sha256_hex(safe_request)[:16]}/request.json"
         response_key = f"{prefix}/{sha256_hex(safe_response)[:16]}/response.json"
         _run(self._objects.put(request_key, safe_request, "application/json"))
         _run(self._objects.put(response_key, safe_response, "application/json"))
-        evidence_id = (
-            f"evd_auth_{sha256_hex(canonical_json_bytes([profile.profile_id, purpose]))[:16]}"
-        )
+        evidence_id = f"evd_auth_{_exchange_hash(profile, purpose)[:16]}"
         return Evidence(
             evidence_id=evidence_id,
             assessment_id=profile.assessment_id,

@@ -322,7 +322,12 @@ def extract_candidate_urls(artifact_bytes: bytes) -> tuple[str, ...]:
         links.extend(parser.links)
     if "json" in content_type or "javascript" in content_type or not links:
         with suppress(json.JSONDecodeError):
-            links.extend(_json_strings(json.loads(text)))
+            # Most JSON text is data. A name such as "alice" is not the page /alice.
+            links.extend(
+                value
+                for value in _json_strings(json.loads(text))
+                if value.strip().startswith(("/", "http://", "https://"))
+            )
     if "javascript" in content_type or not links:
         links.extend(match.group(1) for match in _JS_URL_RE.finditer(text))
 

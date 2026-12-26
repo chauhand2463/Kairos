@@ -204,6 +204,13 @@ Every stored credential is a `secret://` reference. The write-only seed fields
 on `AuthProfileDraft` are the only place a literal credential is accepted, and
 they are immediately replaced with references; read models never echo them.
 
+The login is sent once per assessment, also in a `PASSIVE` scan; no other form is. The
+login page and the session check page must be inside the scope, otherwise the profile is
+refused. For a cookie session, `session_header_template` defaults to
+`<session_token_name>={value}`. If a login fails, the assessment ends as
+`COMPLETED_WITH_LIMITATIONS` and names the user. Pages that need a hidden form token, a
+second factor or single sign-on are not supported (ADR 023).
+
 ## 5. Evidence, audit and events
 
 ```bash

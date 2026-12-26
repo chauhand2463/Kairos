@@ -179,6 +179,9 @@ POST /forward
   Exhaustion returns `RESOURCE_LIMIT_EXCEEDED`.
 - TCP is pinned to the approved resolved address for HTTP and HTTPS while
   preserving the original `Host` header, TLS SNI and certificate validation.
+- A request that carries credentials is sent only if it equals the login recorded for
+  that profile, which the proxy reads from
+  `GET /proxy/assessments/{assessment_id}/auth-profiles/{profile_id}` (ADR 023).
 - The proxy writes `POLICY_DECISION` audit events via `POST /proxy/audit`, outbox
   events via `POST /proxy/outbox`, and each exchange via `POST /proxy/traffic`.
   The API persists them; traffic history is exposed through `GET /proxy/traffic`,
