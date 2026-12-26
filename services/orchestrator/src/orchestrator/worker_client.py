@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 import httpx
 
 WORKER_AUTH_HEADER = "X-Kairos-Worker-Token"
+# Shorter than the runner's claim grace, so nobody repeats a task still being waited for.
+ANSWER_MARGIN_SECONDS = 25.0
 
 
 class WorkerUnavailable(RuntimeError):
@@ -103,6 +105,7 @@ class WorkerClient:
                 "intent": intent,
                 "proxy_token": self._proxy_token(str(intent.get("assessment_id", "")), scope),
             },
+            timeout=max(self._timeout, intent.get("timeout_seconds", 0) + ANSWER_MARGIN_SECONDS),
         )
 
     def _request(
@@ -112,6 +115,7 @@ class WorkerClient:
         *,
         expect: set[int],
         json: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         headers = {WORKER_AUTH_HEADER: self._token or ""}
         try:
@@ -120,14 +124,14 @@ class WorkerClient:
                     method,
                     f"{self._base_url}{path}",
                     headers=headers,
-                    timeout=self._timeout,
+                    timeout=timeout or self._timeout,
                     json=json,
                 )
             else:
                 with httpx.Client(
                     base_url=self._base_url,
                     transport=self._transport,
-                    timeout=self._timeout,
+                    timeout=timeout or self._timeout,
                 ) as client:
                     response = client.request(method, path, headers=headers, json=json)
         except httpx.HTTPError as exc:

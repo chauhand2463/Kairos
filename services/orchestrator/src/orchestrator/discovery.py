@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
-from evidence.http_artifact import decode_http_artifact
+from evidence.http_artifact import browser_requests, decode_http_artifact
 from policy_engine.validators import intent_violations, origin_violations, path_allowed
 
 from contracts.action import ActionIntent, Target
@@ -286,11 +286,18 @@ def _content_type(headers: dict[str, str]) -> str:
 
 
 def _extract_form_specs(artifact_bytes: bytes) -> tuple[_FormSpec, ...]:
+    # A script's POST is a form without a <form>: the browser saw it, nobody sent it.
+    scripted = [
+        _FormSpec(item["url"], item["method"], tuple((name, "") for name in item["fields"]))
+        for item in browser_requests(artifact_bytes)
+        if item["method"] in ALLOWED_HTTP_METHODS - {"GET", "HEAD", "OPTIONS"}
+    ]
     body, headers = _artifact_parts(artifact_bytes)
     text = body.decode("utf-8", errors="replace")
-    if "html" not in _content_type(headers) and not text.lstrip().startswith("<"):
-        return ()
-    return tuple(_parse_html(text).forms[:MAX_INVENTORY_FORMS])
+    forms = scripted
+    if "html" in _content_type(headers) or text.lstrip().startswith("<"):
+        forms = scripted + _parse_html(text).forms
+    return tuple(forms[:MAX_INVENTORY_FORMS])
 
 
 def _artifact_parts(artifact_bytes: bytes) -> tuple[bytes, dict[str, str]]:
@@ -332,7 +339,9 @@ def extract_candidate_urls(artifact_bytes: bytes) -> tuple[str, ...]:
         links.extend(match.group(1) for match in _JS_URL_RE.finditer(text))
 
     unique = sorted({value.strip() for value in links if value and value.strip()})
-    return tuple(unique[:MAX_EXTRACTED_LINKS])
+    # First what the page really asked for, so that a page full of links cannot hide it.
+    asked = [item["url"] for item in browser_requests(artifact_bytes) if item["method"] == "GET"]
+    return tuple(dict.fromkeys([*asked, *unique]))[:MAX_EXTRACTED_LINKS]
 
 
 def _resolve_candidate(base_url: str, raw: str) -> tuple[str, str] | None:

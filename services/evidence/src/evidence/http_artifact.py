@@ -12,6 +12,7 @@ import base64
 import binascii
 import json
 from contextlib import suppress
+from typing import Any
 
 MAX_ARTIFACT_BYTES = 8_000_000
 
@@ -47,3 +48,16 @@ def decode_http_artifact(artifact_bytes: bytes) -> tuple[int | None, dict[str, s
         return status, headers, base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):
         return status, headers, b""
+
+
+def browser_requests(artifact_bytes: bytes) -> list[dict[str, Any]]:
+    """What the page itself asked for; empty for an artifact without a browser visit.
+
+    A target cannot add these: the proxy and the worker write the envelope, and a
+    target's own answer only ever appears inside ``body_b64``.
+    """
+
+    with suppress(ValueError, KeyError, TypeError):
+        requests = json.loads(json.loads(artifact_bytes)["bytes"])["requests"]
+        return list(requests)
+    return []

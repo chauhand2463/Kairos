@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from contracts.fakes import InMemorySecretStore
 from contracts.interfaces import StoredObject
 from contracts.policy import PolicyDecision
 from tests.unit.phase1_fakes import UNIT_TEST_NOW, InMemoryObjectStore, RecordingTransport
+from workers.browser import Visit
 from workers.control import ProxyClient, Worker, create_worker_app
 from workers.models import ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
@@ -367,3 +369,25 @@ def test_worker_preflight_exposes_exactly_one_report_wrapper() -> None:
 
     assert response.status_code == 200
     assert PreflightReport.model_validate(response.json()["report"]) == report
+
+
+@pytest.mark.parametrize(
+    ("error_code", "incomplete"),
+    [(ErrorCode.TARGET_UNAVAILABLE, True), (ErrorCode.SCOPE_VIOLATION, False)],
+)
+def test_a_page_whose_script_could_not_be_fetched_is_not_complete(
+    monkeypatch: pytest.MonkeyPatch, error_code: ErrorCode, incomplete: bool
+) -> None:
+    def browse(_browser: str, url: str, first: Any, fetch: Any, *, deadline: float) -> Visit:
+        assert fetch("/app.js") is None
+        return Visit(url, fetch, deadline, {"/": first})
+
+    monkeypatch.setattr("workers.control.browse", browse)
+    refused, _, _ = _response_payload(status=None, error_code=error_code.value)
+    page, _, _ = _response_payload()
+    page = page.model_copy(update={"body_b64": base64.b64encode(b"<script>").decode()})
+    settings = replace(_settings(), browser_url="ws://browser.invalid:3000/")
+    worker = Worker(_proxy_client(refused)[0], InMemoryObjectStore(), settings)
+    captured, stopped_early = worker._browse(_intent(), page, {}, None, 0.0)
+    assert captured is not None
+    assert stopped_early is incomplete

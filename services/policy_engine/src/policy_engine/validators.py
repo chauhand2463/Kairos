@@ -9,6 +9,7 @@ gets a vote here.
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -294,6 +295,15 @@ def discovery_host_violations(
     elif not any(host_in_domain(host, root) for root in rules.discovery.root_domains):
         violations.append(_scope(f"host {host!r} is not inside an authorized root domain"))
     return tuple(violations)
+
+
+_ENDS_SESSION_RE = re.compile(r"(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
+
+
+def ends_session(path: str) -> bool:
+    """A page that would log the scan out, after which nothing is tested as that user."""
+
+    return _ENDS_SESSION_RE.search(path) is not None
 
 
 def login_target(profile: AuthProfile) -> Target:

@@ -27,7 +27,12 @@ from contracts.fakes import InMemorySecretStore
 from contracts.policy import PolicyDecision
 from tests.fixtures.samples import sample_auth_profile
 from tests.unit.phase1_fakes import UNIT_TEST_NOW, InMemoryObjectStore
-from workers.authentication import AuthenticationService, _cookie_value, _json_path
+from workers.authentication import (
+    AuthenticationService,
+    _cookie_value,
+    _json_path,
+    sanitize_response_bytes,
+)
 from workers.models import ForwardResponse
 
 ASSESSMENT_ID = "asmt_001"
@@ -325,3 +330,11 @@ def test_missing_credentials_fail_before_any_proxy_call() -> None:
     assert result.error_code is ErrorCode.AUTHENTICATION_FAILURE
     assert evidence == []
     assert forwarder.payloads == []
+
+
+def test_a_session_inside_a_requested_address_is_hidden() -> None:
+    inner = {"requests": [{"method": "GET", "url": "http://s.test/a?ref=S3CRET", "fields": []}]}
+    raw = canonical_json_bytes({"bytes": canonical_json_bytes(inner).decode()})
+    cleaned = sanitize_response_bytes(raw, ["S3CRET"])
+    assert b"S3CRET" not in cleaned
+    assert b"http://s.test/a?ref=" in cleaned

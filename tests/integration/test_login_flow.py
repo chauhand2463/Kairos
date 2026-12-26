@@ -34,6 +34,7 @@ from sqlalchemy import Engine, func, select, table, text
 
 from aihacker_database import UnitOfWorkFactory, make_session_factory
 from contracts.enums import AssessmentState
+from tests.fixtures.browser import browser_server  # noqa: F401
 from tests.fixtures.samples import REAL_WORLD_PROOF
 from workers.control import ProxyClient, create_worker_app
 from workers.egress_proxy import create_proxy_app
@@ -46,12 +47,30 @@ ORIGIN = "http://shop.example.test:8000"
 PASSWORDS = {"alice": "p@ss w0rd&1", "bob": "b0b/secret+2"}
 SESSIONS = {"alice": "sess.alice-7f3e91", "bob": "sess.bob-2c8d44"}
 ORDERS = {"alice": "1001", "bob": "2001"}
+# No link and no form: the orders exist only once the page's script has run.
+SCRIPTED_PAGE = """<html><body><script>
+fetch("/api/orders").then(answer => answer.json()).then(orders => {
+  for (const order of orders) {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.textContent = "Order " + order;
+    button.onclick = () => fetch("/api/orders/" + order);
+  }
+});
+document.cookie = "seen=1";
+fetch("/api/basket", {method: "POST", body: JSON.stringify({sku: "x"})});
+</script></body></html>"""
+# Each order has one owner, also after Kairos itself has read it as the other user.
+SHARED_ORDERS = {
+    f"Object '{order}' owned by 'user_{owner}' is readable under identity 'user_{other}'"
+    for (owner, order), other in zip(ORDERS.items(), reversed(ORDERS), strict=True)
+}
 
 
 class Shop:
     """Every logged-in user can read every order: the flaw the scan must find."""
 
     def __init__(self) -> None:
+        self.scripted = False
         self.logins: list[str] = []
         self.posts: list[str] = []
 
@@ -63,6 +82,8 @@ class Shop:
             return self._login(request)
         cookie = request.headers.get("cookie", "")
         user = next((u for u, t in SESSIONS.items() if cookie == f"shop_session={t}"), None)
+        if path == "/" and self.scripted:
+            return httpx.Response(200, html=SCRIPTED_PAGE)
         if path == "/":
             link = f'<a href="/api/orders/{ORDERS[user]}">order</a>' if user else "welcome"
             return httpx.Response(200, html=f"<html>{link}</html>")
@@ -70,6 +91,8 @@ class Shop:
             return httpx.Response(401, json={"detail": "log in first"})
         if path == "/api/me":
             return httpx.Response(200, json={"user": user, "ref": SESSIONS[user]})
+        if path == "/api/orders":
+            return httpx.Response(200, json=[ORDERS[user]])
         if path.startswith("/api/orders/"):
             number = path.rsplit("/", 1)[1]
             owner = next((u for u, order in ORDERS.items() if order == number), None)
@@ -111,7 +134,9 @@ class InMemory(httpx.BaseTransport):
 
 
 class Platform:
-    def __init__(self, engine: Engine, root: Path, portal: BlockingPortal) -> None:
+    def __init__(
+        self, engine: Engine, root: Path, portal: BlockingPortal, browser_url: str | None = None
+    ) -> None:
         self.engine = engine
         self.objects = root / "objects"
         self.shop = Shop()
@@ -144,6 +169,7 @@ class Platform:
             proxy_url="http://proxy.invalid",
             object_root=self.objects,
             timeout_seconds=5.0,
+            browser_url=browser_url,
         )
         proxy = create_proxy_app(
             settings,
@@ -273,7 +299,7 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
             for event in unit.audit.list(assessment_id=assessment_id, limit=500)
             for reason in event.payload.get("reasons", [])
         ]
-    assert any("readable under identity" in title for title in findings), findings
+    assert {title for title in findings if title.startswith("Object")} == SHARED_ORDERS
     assert sum(reason.startswith("DECLARED_LOGIN") for reason in decisions) == 2
 
     saved = platform.saved_text()
@@ -282,6 +308,40 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
     for secret in (*PASSWORDS.values(), *SESSIONS.values()):
         assert secret not in saved
         assert quote_plus(secret) not in saved
+
+
+def test_the_shared_order_is_found_in_a_page_made_of_scripts(
+    migrated_engine: Engine,
+    tmp_path: Path,
+    browser_server: str,  # noqa: F811
+) -> None:
+    with start_blocking_portal() as portal:
+        platform = Platform(migrated_engine, tmp_path, portal, browser_server)
+        platform.shop.scripted = True
+        assessment_id = platform.scan(PASSWORDS)
+
+    assert platform.shop.posts == ["/account", "/account"], "the script's POST must not be sent"
+    with platform.factory() as unit:
+        row = unit.assessments.get(assessment_id)
+        assert row is not None
+        assert row.assessment.state is AssessmentState.COMPLETED, row.assessment.terminal_reason
+        findings = [item.title for item in unit.findings.list(assessment_id)]
+        forms = [(item.method, item.action_url) for item in unit.forms.list(assessment_id)]
+    assert {title for title in findings if title.startswith("Object")} == SHARED_ORDERS
+    assert ("POST", f"{ORIGIN}/api/basket") in forms
+    saved = platform.saved_text()
+    for secret in (*PASSWORDS.values(), *SESSIONS.values()):
+        assert secret not in saved
+
+
+def test_without_a_browser_a_page_made_of_scripts_is_a_named_gap(platform: Platform) -> None:
+    platform.shop.scripted = True
+    assessment_id = platform.scan(PASSWORDS)
+    with platform.factory() as unit:
+        row = unit.assessments.get(assessment_id)
+    assert row is not None
+    assert row.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+    assert "3 page(s) with scripts could not be opened" in str(row.assessment.terminal_reason)
 
 
 def test_a_failed_login_is_never_reported_as_a_clean_scan(platform: Platform) -> None:

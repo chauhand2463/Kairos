@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -14,12 +16,13 @@ import httpx
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.object_store import LocalContentObjectStore
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
+from playwright.sync_api import Error as BrowserError
 from policy_engine.redaction import redact_bytes
 from policy_engine.secrets import EncryptedLocalSecretStore
 
-from contracts.action import ActionIntent
+from contracts.action import ActionIntent, Target
 from contracts.assessment import AuthProfile
-from contracts.enums import ErrorCode, EvidenceType, ExecutionStatus
+from contracts.enums import ActionType, ErrorCode, EvidenceType, ExecutionStatus
 from contracts.evidence import (
     Evidence,
     EvidenceArtifacts,
@@ -37,12 +40,15 @@ from workers.authentication import (
     sanitize_response_bytes,
     secret_values,
 )
+from workers.browser import VISIT_SECONDS, Answer, browse
 from workers.models import AuthenticateRequest, ExecuteRequest, ForwardResponse, PreflightRequest
 from workers.settings import WorkerSettings
 from workers.token import sign_token
 
 PROXY_AUTH_HEADER = "Proxy-Authorization"
 WORKER_AUTH_HEADER = "X-Kairos-Worker-Token"
+
+logger = logging.getLogger(__name__)
 
 
 class ProxyClient:
@@ -190,6 +196,8 @@ class Worker:
 
     def execute(self, intent: ActionIntent, *, proxy_token: str | None = None) -> dict[str, Any]:
         now = self._clock or datetime.now(UTC)
+        deadline = time.monotonic() + VISIT_SECONDS
+        opens_browser = intent.action_type is ActionType.BROWSER_NAVIGATE
         headers = resolve_headers(
             self._secrets,
             intent,
@@ -232,10 +240,16 @@ class Worker:
 
         response_ref: str | None = None
         evidence: Evidence | None = None
+        captured: bytes | None = None
+        stopped_early = False
         if payload.response_b64 is not None and decision.decision.value == "ALLOW":
-            response_bytes = sanitize_response_bytes(
-                self._decode(payload.response_b64), secret_values(self._secrets, intent)
-            )
+            captured = self._decode(payload.response_b64)
+            if opens_browser:
+                captured, stopped_early = self._browse(
+                    intent, payload, headers, proxy_token, deadline
+                )
+        if captured is not None:
+            response_bytes = sanitize_response_bytes(captured, secret_values(self._secrets, intent))
             response_key = (
                 f"raw/{intent.assessment_id}/{intent.action_id}/"
                 f"{sha256_hex(response_bytes)[:16]}/response.json"
@@ -246,7 +260,7 @@ class Worker:
                 evidence_id=evidence_id,
                 assessment_id=intent.assessment_id,
                 task_id=intent.task_id,
-                type=EvidenceType.HTTP_EXCHANGE,
+                type=(EvidenceType.BROWSER_TRACE if opens_browser else EvidenceType.HTTP_EXCHANGE),
                 target=EvidenceTarget(
                     url=f"{intent.target.origin}{intent.target.path}",
                     method=intent.target.method,
@@ -284,7 +298,7 @@ class Worker:
         if decision.decision.value != "ALLOW":
             status = ExecutionStatus.BLOCKED
             error = self._error_code(payload.error_code)
-        elif payload.error_code is not None:
+        elif payload.error_code is not None or captured is None:
             status = ExecutionStatus.FAILED
             error = self._error_code(payload.error_code)
 
@@ -308,6 +322,7 @@ class Worker:
                 "decision": decision.decision.value,
                 "policy_version": decision.policy_version,
                 "resolved_ips": list(payload.resolved_ips),
+                **({"stopped_early": True} if stopped_early else {}),
             },
         )
         return {
@@ -315,6 +330,82 @@ class Worker:
             "evidence": None if evidence is None else evidence.model_dump(mode="json"),
             "decision": decision.model_dump(mode="json"),
         }
+
+    def _browse(
+        self,
+        intent: ActionIntent,
+        page: ForwardResponse,
+        headers: dict[str, str],
+        proxy_token: str | None,
+        deadline: float,
+    ) -> tuple[bytes | None, bool]:
+        """Open the page that was just fetched. Returns None if no browser could do it."""
+
+        if self._settings.browser_url is None:
+            logger.warning("KAIROS_BROWSER_URL is not set; %s was not opened", intent.target.path)
+            return None, False
+
+        missed = False
+
+        def fetch(path: str) -> Answer | None:
+            nonlocal missed
+            digest = sha256_hex(canonical_json_bytes([intent.action_id, path]))[:20]
+            try:
+                target = Target(origin=intent.target.origin, path=path, method="GET")
+                step = intent.model_copy(update={"action_id": f"act_{digest}", "target": target})
+                answer = self._proxy.forward(
+                    {
+                        "assessment_id": intent.assessment_id,
+                        "intent": step.model_dump(mode="json"),
+                        "headers": headers,
+                        "body_b64": None,
+                    },
+                    proxy_token=proxy_token,
+                )
+            except ValueError:
+                return None
+            except RuntimeError:
+                missed = True
+                return None
+            found = self._answer(answer)
+            # Out of scope is the operator's choice; anything else leaves a hole in the page.
+            if found is None and answer.error_code != ErrorCode.SCOPE_VIOLATION.value:
+                missed = True
+            return found
+
+        first = self._answer(page)
+        if first is None:
+            return None, False
+        try:
+            visit = browse(
+                self._settings.browser_url,
+                f"{intent.target.origin}{intent.target.path}",
+                first,
+                fetch,
+                deadline=deadline,
+            )
+        except BrowserError as exc:
+            logger.warning("the browser could not open %s: %s", intent.target.path, exc)
+            return None, False
+        inner = {
+            "status": first.status,
+            "headers": {"content-type": "text/html; charset=utf-8"},
+            "body_b64": base64.b64encode(visit.page_html.encode("utf-8", "replace")).decode(),
+            "requests": visit.requests,
+        }
+        envelope = {"bytes": canonical_json_bytes(inner).decode("utf-8")}
+        return canonical_json_bytes(envelope), visit.stopped_early or missed
+
+    @staticmethod
+    def _answer(response: ForwardResponse) -> Answer | None:
+        if (
+            response.decision.decision.value != "ALLOW"
+            or response.status is None
+            or response.body_b64 is None
+        ):
+            return None
+        headers = {name.lower(): value for name, value in response.headers.items()}
+        return Answer(response.status, headers, base64.b64decode(response.body_b64))
 
     def _store(self, key: str, data: bytes, content_type: str) -> str:
         """Store bytes and return their ref only if the store wrote exactly these bytes."""

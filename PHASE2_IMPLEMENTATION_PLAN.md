@@ -10,13 +10,11 @@
 - [x] Existing EngagementRules/intent_violations scope enforcement is robust (authorization, expiry, origins, paths, private ranges, budgets, state modification)
 - [x] Route observation + recall contracts added (workers/src/workers/route_recall.py + tests/unit/test_route_recall.py)
 
-## Stage 3: Browser infrastructure (DONE code, BLOCKED live)
-- [x] Browser worker (Obscura CDP + Playwright fallback) - workers/src/workers/browser.py
-- [x] Obscura CDP client
-- [x] Playwright fallback backend
-- [x] Session isolation (independent contexts per role)
-- [ ] Execute Obscura smoke test (BLOCKED: Playwright/Obscura not installed offline)
-- [x] Browser worker CLI entry point - workers/src/workers/cli.py
+## Stage 3: Browser infrastructure (DONE in the dev stack, ADR 024)
+- [x] Browser in its own container, fetched for by the worker - workers/src/workers/browser.py
+- [x] One new browser per visit, one visit per user and page
+- [x] Tested with a real browser - tests/e2e/test_browser.py
+- [ ] Browser in the production stack
 
 ## Stage 4: ZAP (DONE code, BLOCKED live)
 - [x] ZAP Automation Framework report parser - workers/src/workers/zap_adapter.py
@@ -30,7 +28,7 @@
 
 ## Stage 6: Route recall (DONE code)
 - [x] Route oracle + canonicalization + recall calculation (pure, testable)
-- [ ] Two-role recall benchmark (tests/benchmark/)
+- [ ] Two-role recall benchmark
 - [ ] Execute recall against live target (BLOCKED: no live authorized target)
 
 ## Stage 7: E2E and benchmarks (PENDING)

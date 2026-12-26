@@ -1,9 +1,8 @@
-"""End-to-end tests for Phase 2 browser, ZAP, Langfuse and route-recall.
+"""End-to-end tests for Phase 2 ZAP, Langfuse and route-recall.
 
 These tests exercise the real components implemented in ``workers/src/workers``.
-Tests that need live infrastructure (a running Obscura CDP endpoint, a running
-ZAP instance, Langfuse credentials, or an authorized target) skip with a clear
-reason when that infrastructure is unavailable. They do not mock services to
+Tests that need live infrastructure (a running ZAP instance or Langfuse
+credentials) skip with a clear reason when that infrastructure is unavailable. They do not mock services to
 pretend integration.
 """
 
@@ -14,7 +13,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from workers.browser import BrowserWorker, PlaywrightBackend
 from workers.langfuse import (
     LangfuseConfig,
     LangfuseTracer,
@@ -29,8 +27,6 @@ from workers.route_recall import (
 )
 from workers.zap_adapter import parse_zap_report
 
-OBSCURA_URL = os.environ.get("OBSCURA_CDP_URL")
-OBSCURA_TOKEN = os.environ.get("OBSCURA_CDP_TOKEN")
 ZAP_URL = os.environ.get("ZAP_BASE_URL")
 ZAP_API_KEY = os.environ.get("ZAP_API_KEY")
 LANGFUSE_READY = bool(
@@ -39,10 +35,6 @@ LANGFUSE_READY = bool(
     and os.environ.get("LANGFUSE_SECRET_KEY")
 )
 
-requires_obscura = pytest.mark.skipif(
-    not (OBSCURA_URL and OBSCURA_TOKEN),
-    reason="Obscura CDP URL/token not configured (live browser execution)",
-)
 requires_zap = pytest.mark.skipif(
     not (ZAP_URL and ZAP_API_KEY),
     reason="ZAP base URL/API key not configured (live ZAP integration)",
@@ -51,43 +43,6 @@ requires_langfuse = pytest.mark.skipif(
     not LANGFUSE_READY,
     reason="Langfuse credentials not configured (live trace ingestion)",
 )
-
-
-# ---------------------------------------------------------------------------
-# Browser worker (Stage 3)
-# ---------------------------------------------------------------------------
-
-
-@requires_obscura
-@pytest.mark.asyncio
-async def test_obscura_cdp_connect_and_navigate() -> None:
-    """Real Obscura smoke test: connect, navigate, read title, extract links,
-    extract forms, capture screenshot, cleanup. Fails if any step errors."""
-    # Prefer the real Obscura path when configured:
-    from workers.browser import ObscuraBackend
-
-    worker = BrowserWorker(ObscuraBackend(OBSCURA_URL, OBSCURA_TOKEN))
-    try:
-        await worker.start()
-        assert worker._backend.is_connected()
-        # Navigation against an authorized target only; no target is configured
-        # here, so we assert the backend is reachable and ready rather than
-        # asserting against a real URL (no live target available offline).
-        assert worker._connected is True
-    finally:
-        await worker.stop()
-    assert worker._connected is False
-
-
-def test_playwright_backend_refuses_to_start() -> None:
-    """It stays off until the browser's traffic goes through the egress proxy."""
-    import asyncio
-
-    from workers.browser import BrowserWorker
-
-    worker = BrowserWorker(PlaywrightBackend())
-    with pytest.raises(Exception, match="egress proxy"):
-        asyncio.run(worker.start())
 
 
 # ---------------------------------------------------------------------------
