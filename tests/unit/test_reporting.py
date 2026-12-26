@@ -19,6 +19,7 @@ from contracts.enums import (
     ReportFormat,
     TaskStatus,
 )
+from contracts.evidence import EvidenceArtifacts
 from contracts.reporting import ReportBundle
 from reporting import (
     PdfRenderError,
@@ -247,6 +248,66 @@ def test_finding_replay_records_missing_provenance_without_inventing_it() -> Non
     assert "AGENT_PROVENANCE_NOT_RECORDED" in codes
     assert "MODEL_PROVENANCE_NOT_RECORDED" in codes
     assert "FINDING_NOT_CONFIRMED" in codes
+
+
+def test_finding_replay_marks_the_first_proof_reference_as_deciding() -> None:
+    path = "/api/orders/ord_001"
+    profiles = {
+        "ev_owner": "user_a",
+        "ev_anonymous": "anonymous",
+        "ev_viewer_first": "user_b",
+        "ev_viewer_repeat": "user_b",
+    }
+    evidence = []
+    objects: dict[str, bytes] = {}
+    for ref, profile in profiles.items():
+        request = f"GET {path} as {profile}".encode()
+        status = 403 if profile == "anonymous" else 200
+        response = f"HTTP/1.1 {status} OK\r\n\r\n{{}}".encode()
+        base = sample_evidence()
+        record = base.model_copy(
+            update={
+                "evidence_id": ref,
+                "context": base.context.model_copy(update={"auth_profile": profile}),
+                "artifacts": EvidenceArtifacts(
+                    request_ref=f"object://replay/{ref}/request",
+                    response_ref=f"object://replay/{ref}/response",
+                ),
+                "integrity": build_integrity(request, response),
+            }
+        )
+        evidence.append(record)
+        objects[record.artifacts.request_ref] = request
+        objects[record.artifacts.response_ref] = response
+
+    finding = sample_finding().model_copy(
+        update={
+            "proof": sample_finding().proof.model_copy(
+                update={
+                    "evidence_refs": [
+                        "ev_viewer_repeat",
+                        "ev_owner",
+                        "ev_anonymous",
+                        "ev_viewer_first",
+                    ]
+                }
+            )
+        }
+    )
+    replay = build_finding_replay(
+        finding=finding,
+        assessment=sample_assessment(),
+        generated_at=NOW,
+        tasks=[sample_task()],
+        hypotheses=[sample_hypothesis()],
+        evidence=evidence,
+        audit_events=[],
+        objects=objects,
+    )
+
+    assert replay.exchanges[0].evidence.evidence_id == "ev_viewer_repeat"
+    assert replay.exchanges[0].deciding_response is True
+    assert not any(item.deciding_response for item in replay.exchanges[1:])
 
 
 def test_replay_prefers_persisted_validations_and_provenance() -> None:

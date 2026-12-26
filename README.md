@@ -193,6 +193,13 @@ The first download takes about 15 minutes, because NVD limits how fast it may be
 - Credential values are never printed, logged, committed, or placed in API payloads.
 - `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
 
+### Cross-profile checks
+
+Object-access findings require a verified owner response, an anonymous non-exposure
+baseline, and two successful reads of the same URL under another established profile.
+Form probes are tracked per field, and proxy-token issuance remains in the runner rather
+than the public assessment API.
+
 ## Development
 
 ### Quality checks

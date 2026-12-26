@@ -131,6 +131,25 @@ def test_post_form_candidates_plan_body_probes_with_controls() -> None:
         assert probe_signal(control) is None
 
 
+def test_same_route_form_fields_each_receive_body_probes() -> None:
+    rules = _rules(ScanProfile.WEAPONIZED, allow_weaponized=True, state_modification=True)
+    candidates = [
+        _form_candidate(),
+        _candidate(
+            name="email",
+            location=ParameterLocation.FORM,
+            method="POST",
+            observed_url=f"{ORIGIN}/api/search",
+        ),
+    ]
+
+    intents = plan_active_probes("asmt_001", rules, candidates, now=NOW)
+
+    assert len(intents) == 4
+    assert {next(iter(intent.body_values)) for intent in intents} == {"display_name", "email"}
+    assert len({intent.action_id for intent in intents}) == len(intents)
+
+
 def test_query_candidates_stay_get_and_non_get_query_routes_are_not_probed() -> None:
     intents = plan_active_probes(
         "asmt_001",

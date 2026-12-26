@@ -108,6 +108,9 @@ class SecurityIssue:
     # validator requires it in the test artifact and its absence in the
     # control artifact before it can confirm the finding.
     marker: str | None = None
+    evidence_refs: tuple[str, ...] = ()
+    reproducible: bool = False
+    reproduction_steps: tuple[str, ...] = ()
 
 
 def _fingerprint(*parts: str) -> str:
@@ -353,46 +356,120 @@ def detect_object_access_issues(
 ) -> list[SecurityIssue]:
     """Execute the object-access skill deterministically over stored evidence.
 
-    For every inventory object with a non-anonymous owning profile, a response
-    captured under a *different* identity that still contains the object value
-    is a cross-identity access candidate (REPLAY_AS + COMPARE semantics). The
-    verdict is capped at PROBABLE: confirmation requires the operator's
-    explicitly controlled test object, never this heuristic alone.
+    A candidate needs a successful owner baseline, an anonymous response that
+    does not expose the object, and two successful responses under another
+    authenticated profile for the same request. The verdict is capped at
+    PROBABLE; confirmation remains a separate validation step.
     """
 
     issues: list[SecurityIssue] = []
-    seen: set[tuple[str, str]] = set()
+    seen_objects: set[tuple[str, str, str, str]] = set()
+    evidence_by_id = {item.evidence_id: item for item in evidence_items}
+    by_target: dict[tuple[str, str], list[Evidence]] = {}
     for evidence in evidence_items:
         if evidence.artifacts.response_ref is None:
             continue
-        viewer = evidence.context.auth_profile
-        if not viewer:
+        target_key = (evidence.target.method.upper(), evidence.target.url)
+        by_target.setdefault(target_key, []).append(evidence)
+
+    response_cache: dict[str, tuple[int | None, bytes] | None] = {}
+
+    def response_parts(evidence: Evidence) -> tuple[int | None, bytes] | None:
+        if evidence.evidence_id not in response_cache:
+            response = read_response(evidence)
+            if response is None:
+                response_cache[evidence.evidence_id] = None
+            else:
+                status, _headers, body = decode_http_artifact(response)
+                response_cache[evidence.evidence_id] = (status, body)
+        return response_cache[evidence.evidence_id]
+
+    for obj in objects:
+        # Repositories may return records or dictionaries.
+        owner = obj.owning_profile if hasattr(obj, "owning_profile") else obj.get("owning_profile")
+        value = obj.object_value if hasattr(obj, "object_value") else obj.get("object_value")
+        evidence_ref = obj.evidence_ref if hasattr(obj, "evidence_ref") else obj.get("evidence_ref")
+        if not isinstance(owner, str) or owner == "anonymous" or not evidence_ref:
             continue
-        response = read_response(evidence)
-        if response is None:
+        if not isinstance(value, str) or len(value) < MIN_OBJECT_VALUE_LENGTH:
             continue
-        status, _headers, body = decode_http_artifact(response)
-        if status is None or not 200 <= status < 300:
+
+        owner_evidence = evidence_by_id.get(evidence_ref)
+        if (
+            owner_evidence is None
+            or owner_evidence.context.auth_profile != owner
+            or owner_evidence.target.method.upper() != "GET"
+        ):
             continue
-        for obj in objects:
-            # Repos return records or dicts depending on the implementation.
-            owner = (
-                obj.owning_profile if hasattr(obj, "owning_profile") else obj.get("owning_profile")
+        owner_response = response_parts(owner_evidence)
+        if owner_response is None:
+            continue
+        owner_status, _owner_body = owner_response
+        if owner_status is None or not 200 <= owner_status < 300:
+            continue
+
+        matching = by_target.get(
+            (owner_evidence.target.method.upper(), owner_evidence.target.url), []
+        )
+        anonymous_responses: list[tuple[Evidence, tuple[int | None, bytes]]] = []
+        for item in matching:
+            if item.context.auth_profile != "anonymous":
+                continue
+            parts = response_parts(item)
+            if parts is not None:
+                anonymous_responses.append((item, parts))
+        if not anonymous_responses:
+            continue
+        if any(
+            status is not None and 200 <= status < 300 and _object_visible(value, body)
+            for _item, (status, body) in anonymous_responses
+        ):
+            continue
+        if any(
+            status is None or not (200 <= status < 300 or status in {401, 403, 404})
+            for _item, (status, _body) in anonymous_responses
+        ):
+            continue
+
+        by_viewer: dict[str, list[Evidence]] = {}
+        for evidence in matching:
+            viewer = evidence.context.auth_profile
+            if viewer in {"anonymous", owner}:
+                continue
+            response = response_parts(evidence)
+            if response is None:
+                continue
+            status, body = response
+            if status is not None and 200 <= status < 300 and _object_visible(value, body):
+                by_viewer.setdefault(viewer, []).append(evidence)
+
+        anonymous_evidence = sorted(
+            (item for item, _parts in anonymous_responses),
+            key=lambda item: (item.observed_at, item.evidence_id),
+        )[0]
+        for viewer, responses in sorted(by_viewer.items()):
+            repeated = sorted(
+                {item.evidence_id: item for item in responses}.values(),
+                key=lambda item: (item.observed_at, item.evidence_id),
             )
-            value = obj.object_value if hasattr(obj, "object_value") else obj.get("object_value")
-            if owner is None or owner == viewer:
-                # Anonymous-owned or own-object content is not a violation.
+            if len(repeated) < 2:
                 continue
-            value = value or ""
-            if len(value) < MIN_OBJECT_VALUE_LENGTH:
-                # Too generic to attribute (e.g. "1", "true").
+            object_key = (owner_evidence.target.url, value, owner, viewer)
+            if object_key in seen_objects:
                 continue
-            if value.encode("utf-8") not in body:
-                continue
-            key = (evidence.evidence_id, value)
-            if key in seen:
-                continue
-            seen.add(key)
+            seen_objects.add(object_key)
+            first, second = repeated[:2]
+            # Report replay treats the first proof reference as the deciding response.
+            references = tuple(
+                dict.fromkeys(
+                    (
+                        second.evidence_id,
+                        owner_evidence.evidence_id,
+                        anonymous_evidence.evidence_id,
+                        first.evidence_id,
+                    )
+                )
+            )
             issues.append(
                 SecurityIssue(
                     check_id=CHECK_OBJECT_ACCESS,
@@ -404,26 +481,40 @@ def detect_object_access_issues(
                     severity=SeverityRating.HIGH,
                     confidence=ConfidenceStatus.PROBABLE,
                     rationale=(
-                        f"Response captured under {viewer!r} contains the object value "
-                        f"{value!r} recorded as owned by {owner!r}."
+                        f"The owner response succeeded, the anonymous response did not expose "
+                        f"object {value!r}, and two responses under {viewer!r} did."
                     ),
                     remediation=(
                         "Enforce object-level authorization: reject requests for objects "
                         "the authenticated identity does not own."
                     ),
-                    affected_url=evidence.target.url,
-                    affected_method=evidence.target.method,
-                    evidence_ref=evidence.evidence_id,
-                    parameter=None,
+                    affected_url=owner_evidence.target.url,
+                    affected_method=owner_evidence.target.method,
+                    evidence_ref=second.evidence_id,
                     category="access_control",
                     fingerprint=_fingerprint(
                         CHECK_OBJECT_ACCESS,
-                        evidence.target.url,
+                        owner_evidence.target.url,
                         value,
+                        owner,
+                        viewer,
+                    ),
+                    evidence_refs=references,
+                    reproducible=True,
+                    reproduction_steps=(
+                        f"Replay owner evidence {owner_evidence.evidence_id}.",
+                        f"Replay anonymous evidence {anonymous_evidence.evidence_id} as the "
+                        "negative control.",
+                        f"Replay evidence {first.evidence_id} and {second.evidence_id} under "
+                        f"identity {viewer!r}; compare the object-specific response.",
                     ),
                 )
             )
     return issues
+
+
+def _object_visible(value: str, body: bytes) -> bool:
+    return value.encode("utf-8") in body
 
 
 def detect_passive_issues(evidence: Evidence, artifact_bytes: bytes) -> tuple[SecurityIssue, ...]:
@@ -456,7 +547,7 @@ def detect_active_issue(
 
     _, headers, body = decode_http_artifact(artifact_bytes)
     text = body[:MAX_BODY_SCAN_BYTES].decode("utf-8", errors="replace")
-    common = {
+    common: dict[str, Any] = {
         "affected_url": evidence.target.url,
         "affected_method": evidence.target.method,
         "evidence_ref": evidence.evidence_id,
@@ -568,22 +659,15 @@ def finding_id_for(
     check_id: str,
     affected_url: str,
     parameter: str | None,
+    *,
+    discriminator: str = "",
 ) -> str:
     """Stable finding id shared by recording and later confirmation."""
 
-    return (
-        "fnd_"
-        + sha256_hex(
-            canonical_json_bytes(
-                [
-                    assessment_id,
-                    check_id,
-                    affected_url,
-                    parameter or "",
-                ]
-            )
-        )[:20]
-    )
+    identity = [assessment_id, check_id, affected_url, parameter or ""]
+    if discriminator:
+        identity.append(discriminator)
+    return "fnd_" + sha256_hex(canonical_json_bytes(identity))[:20]
 
 
 def issues_to_findings(
@@ -607,6 +691,7 @@ def issues_to_findings(
             issue.check_id,
             issue.affected_url,
             issue.parameter,
+            discriminator=issue.fingerprint if issue.check_id == CHECK_OBJECT_ACCESS else "",
         )
         if finding_id in seen:
             continue
@@ -617,13 +702,12 @@ def issues_to_findings(
             raise ValueError("deterministic analysis cannot mint CONFIRMED findings")
         entry = classify(issue.check_id)
         cvss = compute_cvss(issue.check_id)
-        # One integrity-verified exchange exists (the caller verified it);
-        # there is no differential control yet, so the engine caps at PROBABLE.
+        evidence_refs = list(issue.evidence_refs) or [issue.evidence_ref]
         confidence = assess_confidence(
             ConfidenceInputs(
-                evidence_refs=1,
+                evidence_refs=len(evidence_refs),
                 evidence_verified=True,
-                reproducible=False,
+                reproducible=issue.reproducible,
                 differential_proven=False,
                 scope_certainty=scope_certainty,
             )
@@ -652,8 +736,9 @@ def issues_to_findings(
                     parameter=issue.parameter,
                 ),
                 proof=FindingProof(
-                    evidence_refs=[issue.evidence_ref],
-                    reproduction_steps=[
+                    evidence_refs=evidence_refs,
+                    reproduction_steps=list(issue.reproduction_steps)
+                    or [
                         f"Replay the stored {issue.affected_method} request for "
                         f"{issue.affected_url} through the scope-aware proxy.",
                         f"Re-verify the captured response hash for evidence {issue.evidence_ref}.",
