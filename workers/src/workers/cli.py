@@ -27,3 +27,31 @@ def proxy_main() -> None:
         port=settings.proxy_port,
         log_level="info",
     )
+
+
+def browser_worker_main() -> None:
+    """Run the browser worker.
+
+    Requires the ``browser`` optional dependency (playwright) and a configured
+    browser backend (Obscura CDP or Playwright Chromium). Without a backend the
+    worker cannot connect and exits with an error rather than faking results.
+    """
+
+    import logging
+
+    import anyio
+
+    from workers.browser import BackendUnavailable, BrowserWorker
+
+    logging.basicConfig(level=logging.INFO)
+
+    async def run() -> None:
+        worker = BrowserWorker()
+        try:
+            await worker.start()
+        except BackendUnavailable as exc:
+            raise SystemExit(f"browser worker cannot start: {exc}") from exc
+        finally:
+            await worker.stop()
+
+    anyio.run(run)

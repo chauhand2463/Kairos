@@ -7,7 +7,7 @@ operators can inspect request and response details just like a real proxy.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Self
+from typing import Any, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -63,4 +63,30 @@ class ProxyTrafficList(ContractModel):
         return self
 
 
-__all__ = ["ProxyExchange", "ProxyTrafficList"]
+class ProxyAuditEvent(ContractModel):
+    """One audit event sent by the egress proxy to the control-plane API.
+
+    Validated before it is written to the append-only audit table so a
+    compromised proxy cannot forge control-plane events.
+    """
+
+    timestamp: datetime
+    event_type: str
+    actor: str
+    action: str
+    assessment_id: str | None = None
+    decision: str | None = None
+    policy_version: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProxyOutboxEvent(ContractModel):
+    """One outbox event sent by the egress proxy to the control-plane API."""
+
+    created_at: datetime
+    assessment_id: str
+    event_type: str
+    payload: dict[str, Any]
+
+
+__all__ = ["ProxyAuditEvent", "ProxyExchange", "ProxyOutboxEvent", "ProxyTrafficList"]

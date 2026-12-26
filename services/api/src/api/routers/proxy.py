@@ -9,6 +9,7 @@ via the Application API. All endpoints use the standard bearer API token.
 from __future__ import annotations
 
 import base64
+import binascii
 import gzip
 import json
 from datetime import UTC, datetime
@@ -16,13 +17,18 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from policy_engine.redaction import redact_headers
+from policy_engine.redaction import redact_bytes, redact_headers
 
 from aihacker_database import UnitOfWorkFactory
 from api.auth import require_api_token
 from api.deps import get_uow_factory
 from contracts.enums import Decision
-from contracts.proxy import ProxyExchange, ProxyTrafficList
+from contracts.proxy import (
+    ProxyAuditEvent,
+    ProxyExchange,
+    ProxyOutboxEvent,
+    ProxyTrafficList,
+)
 
 router = APIRouter(
     prefix="/proxy",
@@ -109,6 +115,26 @@ def _har_entry(exchange: ProxyExchange) -> dict[str, Any]:
         "_kp_error": exchange.error_code or "",
         "_kp_resolved_ips": exchange.resolved_ips,
     }
+
+
+def _redact_body(body_b64: str | None) -> str | None:
+    """Redact secrets from a base64-encoded request/response body before storage.
+
+    Stored traffic is read by operators through this same API, so bodies must
+    never carry plaintext credentials, tokens or PII.
+    """
+
+    if body_b64 is None:
+        return None
+    try:
+        raw = base64.b64decode(body_b64)
+    except (binascii.Error, ValueError):
+        return body_b64
+    try:
+        redacted = redact_bytes(raw)
+    except Exception:
+        return body_b64
+    return base64.b64encode(redacted).decode("ascii")
 
 
 # ------------------------------------------------------------------ operator reads
@@ -202,33 +228,31 @@ def get_proxy_traffic(exchange_id: str, uow: UowDep) -> ProxyExchange:
 
 
 @router.post("/audit")
-def proxy_audit(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
+def proxy_audit(event: ProxyAuditEvent, uow: UowDep) -> dict[str, str]:
     """Receive an audit event from the egress proxy."""
-    timestamp = datetime.fromisoformat(event["timestamp"])
     with uow() as unit:
         unit.audit.append(
-            event_type=event["event_type"],
-            actor=event["actor"],
-            action=event["action"],
-            timestamp=timestamp,
-            assessment_id=event.get("assessment_id"),
-            decision=event.get("decision"),
-            policy_version=event.get("policy_version"),
-            payload=event.get("payload", {}),
+            event_type=event.event_type,
+            actor=event.actor,
+            action=event.action,
+            timestamp=event.timestamp,
+            assessment_id=event.assessment_id,
+            decision=event.decision,
+            policy_version=event.policy_version,
+            payload=event.payload,
         )
     return {"status": "accepted"}
 
 
 @router.post("/outbox")
-def proxy_outbox(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
+def proxy_outbox(event: ProxyOutboxEvent, uow: UowDep) -> dict[str, str]:
     """Receive an outbox event from the egress proxy."""
-    created_at = datetime.fromisoformat(event["created_at"])
     with uow() as unit:
         unit.outbox.append(
-            assessment_id=event["assessment_id"],
-            event_type=event["event_type"],
-            payload=event["payload"],
-            created_at=created_at,
+            assessment_id=event.assessment_id,
+            event_type=event.event_type,
+            payload=event.payload,
+            created_at=event.created_at,
         )
     return {"status": "accepted"}
 
@@ -247,9 +271,9 @@ def proxy_traffic(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
             status_code=event.get("status_code"),
             response_time_ms=event.get("response_time_ms"),
             request_headers=redact_headers(event.get("request_headers", {})),
-            request_body_b64=event.get("request_body_b64"),
+            request_body_b64=_redact_body(event.get("request_body_b64")),
             response_headers=redact_headers(event.get("response_headers", {})),
-            response_body_b64=event.get("response_body_b64"),
+            response_body_b64=_redact_body(event.get("response_body_b64")),
             resolved_ips=event.get("resolved_ips", []),
             decision=event["decision"],
             error_code=event.get("error_code"),

@@ -165,6 +165,8 @@ class ReportService:
         except (KeyError, OSError, ValueError) as exc:
             raise RecordNotFound(f"report object for {report_id!r} is unavailable") from exc
         verified = sha256_hex(data) == artifact.sha256
+        if not verified:
+            raise ValueError(f"report {report_id!r} failed integrity verification")
         if artifact.format is ReportFormat.PDF:
             content = base64.b64encode(data).decode("ascii")
             encoding: Literal["utf-8", "base64"] = "base64"

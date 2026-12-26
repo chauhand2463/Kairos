@@ -178,7 +178,14 @@ class SecurityHeadersMiddleware:
 
 
 class TokenBucketLimiter:
-    """A thread-safe token bucket keyed by client identity."""
+    """A thread-safe token bucket keyed by client identity.
+
+    Identities that stop sending requests are evicted after a TTL so the bucket
+    tables cannot grow without bound under many distinct client addresses.
+    """
+
+    _TTL_SECONDS = 3_600  # drop identities unseen for an hour
+    _SWEEP_INTERVAL = 60  # seconds between full sweeps of stale identities
 
     def __init__(self, *, per_minute: int, burst: int) -> None:
         if per_minute <= 0:
@@ -188,11 +195,13 @@ class TokenBucketLimiter:
         self._tokens: dict[str, float] = {}
         self._updated: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._last_sweep: float = 0.0
 
     def check(self, key: str, now: float) -> float | None:
         """Consume one token. Return a Retry-After delay, or None when allowed."""
 
         with self._lock:
+            self._maybe_sweep(now)
             tokens = self._tokens.get(key, self._capacity)
             updated = self._updated.get(key, now)
             elapsed = max(0.0, now - updated)
@@ -205,6 +214,16 @@ class TokenBucketLimiter:
             self._tokens[key] = tokens - 1.0
             self._updated[key] = now
             return None
+
+    def _maybe_sweep(self, now: float) -> None:
+        if now - self._last_sweep < self._SWEEP_INTERVAL:
+            return
+        self._last_sweep = now
+        cutoff = now - self._TTL_SECONDS
+        stale = [k for k, v in self._updated.items() if v < cutoff]
+        for key in stale:
+            self._tokens.pop(key, None)
+            self._updated.pop(key, None)
 
 
 def client_identity(scope: Scope, settings: Settings) -> str:

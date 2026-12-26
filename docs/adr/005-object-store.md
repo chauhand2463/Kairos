@@ -60,3 +60,20 @@ The architecture decision is unchanged: the platform speaks the S3 API and treat
 - Phase 3: store signed skill packages immutably and verify hash and signature on every load.
 - Phase 7: run backup and restore drills for object storage, define retention and legal-hold behavior, rotate encryption keys, scan uploads for size and content limits, and implement the orphan reaper with audit.
 - Do not claim that a stored hash proves an observation occurred. Integrity verification and evidence validation are separate controls.
+
+## Implementation status (2026-12-26)
+
+**Partially implemented.** MinIO is configured in `docker-compose.dev.yml` (via the
+`pgsty/silo` fork, per the 2026-11-29 implementation note) and the `ObjectStore` protocol with
+an in-memory fake exists in `contracts.interfaces.ObjectStore`. The local content-addressed store
+(`evidence.object_store.LocalContentObjectStore`) is used for evidence bytes in production-like
+local runs; MinIO remains the development S3 target.
+
+**Not completed:**
+- Phase 2 follow-up: the temporary-write → hash → promote → verify → transactional-commit
+  capture path, and the crash test proving no half-committed evidence, are not implemented.
+- Redacted derivatives are stored under separate keys, but the object store's `ObjectStore`
+  protocol is not yet wired end-to-end through the browser worker evidence path.
+
+**Current replacement decision:** MinIO remains the development object store behind the S3 API.
+Production uses the S3-compatible interface; no code change is required to swap the backend.

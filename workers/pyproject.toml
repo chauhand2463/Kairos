@@ -13,9 +13,18 @@ dependencies = [
     "uvicorn[standard]>=0.32",
 ]
 
+# Browser execution requires the ``browser`` extra (playwright) and a configured
+# browser backend (Obscura CDP URL/token or Playwright Chromium). These are not
+# workspace dependencies because they are unavailable offline; install them in
+# the browser worker image before running ``kairos-browser-worker``.
+#
+#   pip install "playwright>=1.50"   # browser backend
+#   pip install "langfuse>=3.0"      # observability (optional, degrades gracefully)
+
 [project.scripts]
 kairos-worker = "workers.cli:worker_main"
 kairos-egress-proxy = "workers.cli:proxy_main"
+kairos-browser-worker = "workers.cli:browser_worker_main"
 
 [build-system]
 requires = ["hatchling"]

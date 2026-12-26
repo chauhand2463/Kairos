@@ -224,7 +224,10 @@ services:
       # /health reports egress_proxy_ok; the proxy health route is open on control-net.
       KAIROS_WORKER_URL: http://egress-proxy:8118
       KAIROS_OBJECT_ROOT: /app/.kairos/objects
-      KAIROS_WORKFLOW_ENGINE: temporal
+      # Temporal remains the target architecture (ADR 002), but it is not deployed
+      # or verified in this increment. Report local-durable-runner until Temporal
+      # is actually running (ADR 010).
+      KAIROS_WORKFLOW_ENGINE: local-durable-runner
       KAIROS_TEMPORAL_ADDRESS: temporal:7233
       KAIROS_TEMPORAL_NAMESPACE: default
       KAIROS_TEMPORAL_TASK_QUEUE: kairos-assessments
@@ -467,6 +470,135 @@ services:
       timeout: 5s
       retries: 60
       start_period: 300s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Phase 2B: Browser worker and Obscura headless browser (CDP).
+  #
+  # The browser worker runs in worker-net and reaches targets ONLY through the
+  # egress proxy. Obscura exposes Chrome DevTools Protocol; Playwright connects
+  # to it over CDP with a bearer token. No stealth/anti-detection, no proxy
+  # rotation, no bot-protection bypass.
+  #
+  # OBSCURA_CDP_URL and OBSCURA_CDP_TOKEN must be set in .env (never committed).
+  # Obscura is NOT exposed to the host or to public networks.
+  # ---------------------------------------------------------------------------
+  obscura:
+    # Obscura (github.com/h4ckf0r0day/obscura) does not publish a stable,
+    # pinned container image in this repository's offline cache. Build the
+    # Obscura container from the official release and pin the image here before
+    # starting this service. Until then, browser execution is BLOCKED.
+    #
+    # image: obscura/obscura:<pinned-version>
+    #   environment:
+    #     OBSCURA_CDP_TOKEN: ${OBSCURA_CDP_TOKEN}
+    #   networks:
+    #     - worker-net
+    #   healthcheck:
+    #     test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
+    #   restart: unless-stopped
+    profiles: ["browser"]
+    image: obscura/obscura:unpinned-do-not-use
+    environment:
+      OBSCURA_CDP_TOKEN: ${OBSCURA_CDP_TOKEN:-}
+    networks:
+      - worker-net
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$OBSCURA_CDP_TOKEN\""]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+  # OWASP ZAP - official Docker distribution. Passive scanning only by default
+  # (ZAP_ACTIVE_SCAN_ENABLED=false). Reached through the egress proxy; the ZAP
+  # API is never published to the host.
+  zap:
+    profiles: ["browser"]
+    image: ghcr.io/zaproxy/zaproxy:stable
+    command: >
+      zap-x.sh -daemon -host 0.0.0.0 -port 8080
+      -config api.key=${ZAP_API_KEY:-change-me-zap-api-key}
+      -config api.disablekey=false
+    environment:
+      ZAP_API_KEY: ${ZAP_API_KEY:-change-me-zap-api-key}
+    networks:
+      - worker-net
+      - lab-net
+    ports:
+      - "127.0.0.1:8080:8080"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: "1.0"
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "bash", "-c", "curl -sf http://127.0.0.1:8080/JSON/core/view/version/?apikey=${ZAP_API_KEY:-change-me-zap-api-key}"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+
+  # Phase 2B browser worker: navigates targets through the egress proxy, using
+  # Obscura CDP (preferred) or Playwright Chromium (fallback). Independent
+  # browser contexts per authenticated role.
+  browser-worker:
+    profiles: ["browser"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: []
+    working_dir: /app
+    user: "1000:1000"
+    command:
+      - kairos-browser-worker
+    environment:
+      OBSCURA_CDP_URL: http://obscura:9222
+      OBSCURA_CDP_TOKEN: ${OBSCURA_CDP_TOKEN:-}
+      OBSCURA_CDP_CONNECT_TIMEOUT_SECONDS: 30
+      BROWSER_DEFAULT_TIMEOUT_MS: 30000
+      BROWSER_MAX_NAVIGATION_DEPTH: 5
+      KAIROS_PROXY_URL: http://egress-proxy:8118
+      KAIROS_OBJECT_ROOT: /app/.kairos/objects
+      KAIROS_VAULT_PATH: /app/.kairos/vault/secrets.bin
+      KAIROS_VAULT_KEY_PATH: /app/.kairos/vault/secrets.key
+      # Langfuse (optional; degrades gracefully when unset)
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+      LANGFUSE_ENVIRONMENT: ${LANGFUSE_ENVIRONMENT:-development}
+      LANGFUSE_RELEASE: ${LANGFUSE_RELEASE:-0.1.0}
+      LANGFUSE_SAMPLE_RATE: ${LANGFUSE_SAMPLE_RATE:-1.0}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 200
+    volumes:
+      - .:/app:ro
+      - kairos_objects:/app/.kairos/objects:rw
+      - kairos_vault:/app/.kairos/vault:rw
+    networks:
+      - worker-net
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test -n \"$OBSCURA_CDP_URL\" && test -n \"$OBSCURA_CDP_TOKEN\""]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
     restart: unless-stopped
 
   # Needed only for assessments with domains to map (ADR 019):

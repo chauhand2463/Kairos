@@ -27,6 +27,11 @@ class EncryptedLocalSecretStore:
     serialized both in-process and across processes with an atomic lock file.
     Secret values never leave via ``repr`` or error messages; references must
     always conform to ``secret://...``.
+
+    By default the encryption key is created next to the vault. For production
+    deployments set ``KAIROS_VAULT_KEY`` so the key is not stored beside the
+    ciphertext it protects; on Windows the key file's permissions are limited by
+    the OS and cannot be tightened with ``chmod``.
     """
 
     def __init__(self, vault_path: Path, key_path: Path | None = None) -> None:

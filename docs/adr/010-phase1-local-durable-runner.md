@@ -57,3 +57,17 @@ The Phase 1 walking skeleton uses a **local durable runner** (`services/orchestr
 - Test pause mid-run, kill/restart recovery, and no duplicated committed actions against the real workflow runtime.
 - Keep workflow code free of I/O, clock calls and randomness.
 - Update `STATUS.md`, API health and the TUI only when Temporal is actually running.
+
+## Implementation status (2026-12-26)
+
+**Partially reconciled.** ADR 010 requires the API health response to report
+`workflow_engine: "local-durable-runner"` until Temporal is actually running.
+The settings default is `local-durable-runner`, but `docker-compose.dev.yml`
+overrides it with `KAIROS_WORKFLOW_ENGINE: temporal`, so the dev stack reports
+`temporal` while no Temporal workflow capability exists. This is the drift ADR
+010 warned against.
+
+**Resolution:** Either (a) remove the `KAIROS_WORKFLOW_ENGINE: temporal` override
+from `docker-compose.dev.yml` so the dev stack honestly reports
+`local-durable-runner`, or (b) deploy Temporal and update this ADR. Until Temporal
+is live, the health response must not overstate a workflow capability.

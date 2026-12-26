@@ -401,8 +401,10 @@ class AssessmentService:
         with self._uow_factory() as unit:
             unit.assessments.create(assessment, rules)
             self._replace_scope(unit, assessment_id, rules.target, now)
+            credential_pairs: list[tuple[str, str]] = []
             for profile in request.auth_profiles:
-                self._create_profile(unit, assessment_id, profile, now)
+                _created_profile, pairs = self._create_profile(unit, assessment_id, profile, now)
+                credential_pairs.extend(pairs)
             unit.audit.append(
                 event_type="ASSESSMENT_CREATED",
                 actor="operator",
@@ -428,7 +430,17 @@ class AssessmentService:
                 },
                 created_at=now,
             )
-            return self._detail(unit, assessment_id)
+            detail = self._detail(unit, assessment_id)
+        # Store credentials only after the profile rows commit, so a failed
+        # transaction never leaves an orphaned secret bound to no profile.
+        for ref, value in credential_pairs:
+            try:
+                asyncio.run(self._secrets.put(ref, value))
+            except Exception:  # pragma: no cover - vault write is best effort post-commit
+                logger.warning(
+                    "failed to store credential %s for assessment %s", ref, assessment_id
+                )
+        return detail
 
     def _require_valid_mode(self, rules: EngagementRules) -> None:
         violations = (*mode_violations(rules), *lab_network_violations(rules, self._lab_networks))
@@ -494,7 +506,9 @@ class AssessmentService:
             if row.assessment.state is not AssessmentState.CREATED:
                 raise InvalidTransition("auth profiles can only be added while CREATED")
             rules = self._rules(unit, assessment_id)
-            self._create_profile(unit, assessment_id, request, now)
+            _created_profile, credential_pairs = self._create_profile(
+                unit, assessment_id, request, now
+            )
             permitted = list(dict.fromkeys([*rules.permitted_profiles, request.profile_id]))
             unit.assessments.set_rules(
                 assessment_id, rules.model_copy(update={"permitted_profiles": permitted})
@@ -513,7 +527,16 @@ class AssessmentService:
                 payload={"profile_id": request.profile_id, "role": request.role},
                 created_at=now,
             )
-            return self._detail(unit, assessment_id)
+            detail = self._detail(unit, assessment_id)
+        # Store credentials only after the profile row commits.
+        for ref, value in credential_pairs:
+            try:
+                asyncio.run(self._secrets.put(ref, value))
+            except Exception:  # pragma: no cover - vault write is best effort post-commit
+                logger.warning(
+                    "failed to store credential %s for assessment %s", ref, assessment_id
+                )
+        return detail
 
     def start(self, assessment_id: str) -> AssessmentDetail:
         now = self._clock()
@@ -909,7 +932,7 @@ class AssessmentService:
 
     def _create_profile(
         self, unit: Any, assessment_id: str, draft: AuthProfileDraft, now: datetime
-    ) -> AuthProfile:
+    ) -> tuple[AuthProfile, list[tuple[str, str]]]:
         username_ref: str | None = None
         password_ref: str | None = None
         header_template = draft.session_header_template
@@ -963,11 +986,15 @@ class AssessmentService:
                 raise ValueError(
                     f"the session check page of {profile.profile_id!r} is outside the allowed scope"
                 )
-        # Only an accepted profile puts its credentials in the vault.
-        for ref, value in ((username_ref, draft.username), (password_ref, draft.password)):
-            if ref is not None and value is not None:
-                asyncio.run(self._secrets.put(ref, value))
-        return cast("AuthProfile", unit.auth_profiles.create(profile))
+        # Credential values are stored in the vault only after the profile row
+        # commits, so a failed transaction never leaves an orphaned secret
+        # bound to a profile that does not exist.
+        credential_pairs = [
+            (ref, value)
+            for ref, value in ((username_ref, draft.username), (password_ref, draft.password))
+            if ref is not None and value is not None
+        ]
+        return cast("AuthProfile", unit.auth_profiles.create(profile)), credential_pairs
 
     def _record(
         self,
