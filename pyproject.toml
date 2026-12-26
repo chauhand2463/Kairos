@@ -43,6 +43,8 @@ dev = [
     "pip-audit>=2.7",
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
+    # Not imported by us: starlette.testclient needs it, so the tests do too.
+    "httpx2>=2.16.2",
     "jsonschema>=4.23",
 ]
 
