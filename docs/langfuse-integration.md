@@ -52,9 +52,6 @@ LANGFUSE_RELEASE=0.1.0
 LANGFUSE_SAMPLE_RATE=1.0
 ```
 
-Secrets may also be provided via files using the `*_FILE` convention already
-used elsewhere in the repo (`LANGFUSE_SECRET_KEY_FILE=/path/to/secret`).
-
 ## How it is wired into live execution
 
 `BrowserWorker.execute` in `workers/src/workers/browser.py` already wraps every
@@ -116,5 +113,6 @@ tracer.close()
   bodies.
 - [ ] Only send the allowlisted metadata keys above; all other keys are
   passed through `_sanitize_value` which bounds strings to 500 chars and
-  redacts sensitive keys.
+  redacts sensitive keys. In web addresses every query value is hidden,
+  whatever the field is called.
 - [ ] `LANGFUSE_ENABLED=false` (default) sends nothing.

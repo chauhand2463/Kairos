@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
 from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
 from tui.client import FakeKairosClient, KairosClientError
-from tui.screens import ProxyTrafficScreen
+from tui.screens import ProxyTrafficScreen, _animate_shake
 from tui.theme import (
     bar_meter,
     block_markup,
@@ -78,6 +78,21 @@ async def test_responsive_breakpoint_classes_on_resize() -> None:
         await pilot.pause()
         assert app.screen.has_class("-wide")
         assert not app.screen.has_class("-normal")
+
+
+def test_the_shake_never_starts_a_timer_without_a_delay() -> None:
+    """Textual divides by the delay when the computer is slow, so 0 crashes the app."""
+
+    delays: list[float] = []
+
+    class Dialog:
+        def set_timer(self, delay: float, _callback: Callable[[], None]) -> None:
+            delays.append(delay)
+
+    _animate_shake(Dialog())  # type: ignore[arg-type]
+    assert len(delays) == 5
+    assert min(delays) > 0
+    assert delays == sorted(delays)
 
 
 @pytest.mark.asyncio

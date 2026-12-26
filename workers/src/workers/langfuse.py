@@ -24,11 +24,14 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any
+
+from policy_engine.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,18 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "csrf_token",
     }
 )
+
+
+# Names of query fields are useful; their values belong to the target, whatever they are called.
+_QUERY_VALUE_RE = re.compile(r"([?&;][^=&;#\s]+=)[^&;#\s]+")
+_URL_LOGIN_RE = re.compile(r"(://)[^/?#\s@]+@")
+
+
+def _clean_text(value: str) -> str:
+    """Hide every value inside a web address, then the usual secrets, then shorten."""
+
+    without_login = _URL_LOGIN_RE.sub(r"\1[REDACTED]@", value)
+    return redact_text(_QUERY_VALUE_RE.sub(r"\1[REDACTED]", without_login))[:500]
 
 
 def _is_enabled() -> bool:
@@ -103,14 +118,14 @@ def _sanitize_value(key: str, value: Any) -> Any:
     if any(marker in lowered for marker in _SENSITIVE_KEYS):
         return "[REDACTED]"
     if isinstance(value, str):
-        return value[:500]
+        return _clean_text(value)
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     if isinstance(value, Mapping):
         return {str(k): _sanitize_value(k, v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize_value("item", item) for item in value][:50]
-    return str(value)[:500]
+    return _clean_text(str(value))
 
 
 def sanitize_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -124,6 +139,19 @@ class _NoopObservation:
 
     def update(self, **kwargs: Any) -> None:
         return None
+
+
+class _CleanObservation:
+    """Give callers an observation that cannot send anything uncleaned."""
+
+    def __init__(self, observation: Any) -> None:
+        self._observation = observation
+
+    def update(self, **kwargs: Any) -> None:
+        try:
+            self._observation.update(**sanitize_metadata(kwargs))
+        except Exception as exc:
+            logger.warning("Langfuse update failed: %s", exc)
 
 
 @contextlib.contextmanager
@@ -142,7 +170,7 @@ def _safe_observation(
         return
 
     try:
-        yield observation
+        yield _CleanObservation(observation)
     except BaseException:
         exc_info = sys.exc_info()
         try:
@@ -267,7 +295,7 @@ class LangfuseTracer:
                 client.start_as_current_observation(
                     as_type="span",
                     name=f"engagement-{engagement_id}",
-                    input={"target_url": target_url},
+                    input=sanitize_metadata({"target_url": target_url}),
                     metadata=sanitize_metadata(metadata or {}),
                 ) as observation,
                 propagate_attributes(
