@@ -24,7 +24,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast, runtime_checkable
 from urllib.parse import urlsplit
@@ -76,7 +76,7 @@ class NavigationEvent:
     evidence_ref: str | None
     observed_at: datetime
     role: str
-    details: Mapping[str, Any] = {}
+    details: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
