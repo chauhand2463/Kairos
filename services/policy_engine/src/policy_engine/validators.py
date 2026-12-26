@@ -79,6 +79,7 @@ def is_non_public_address(
 def _is_always_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     # Always deny loopback/link-local/multicast/unspecified/reserved.
     # Also inspect IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) by its mapped v4.
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address]
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         candidates = [address.ipv4_mapped]
     else:
