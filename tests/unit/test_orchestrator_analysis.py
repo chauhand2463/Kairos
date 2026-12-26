@@ -242,49 +242,181 @@ def test_artifact_accepts_plain_body_bytes_for_direct_parsing() -> None:
 
 
 class _Obj:
-    def __init__(self, object_value: str, owning_profile: str | None) -> None:
+    def __init__(
+        self,
+        object_value: str,
+        owning_profile: str | None,
+        evidence_ref: str | None = None,
+    ) -> None:
         self.object_value = object_value
         self.owning_profile = owning_profile
+        self.evidence_ref = evidence_ref
 
 
-def _viewer_evidence(viewer: str, suffix: str):  # type: ignore[no-untyped-def]
+def _viewer_evidence(
+    viewer: str,
+    suffix: str,
+    *,
+    url: str | None = None,
+    method: str = "GET",
+):  # type: ignore[no-untyped-def]
     base = sample_evidence()
     return base.model_copy(
         update={
             "evidence_id": f"ev_{suffix}",
             "context": EvidenceContext(auth_profile=viewer),
+            "target": base.target.model_copy(
+                update={"url": url or base.target.url, "method": method}
+            ),
         }
     )
 
 
 def test_object_owned_by_another_identity_is_a_probable_access_candidate() -> None:
-    body = _artifact(b'{"order":"ord_0001","owner":"alice"}', content_type="application/json")
+    owner = _viewer_evidence("user_a", "owner")
+    anonymous = _viewer_evidence("anonymous", "anonymous")
+    viewer = _viewer_evidence("user_b", "viewer")
+    repeated_viewer = _viewer_evidence("user_b", "viewer_repeat")
+    responses = {
+        owner.evidence_id: _artifact(
+            b'{"order":"ord_0001","owner":"alice"}',
+            content_type="application/json",
+        ),
+        anonymous.evidence_id: _artifact(
+            b'{"error":"unauthorized"}',
+            status=403,
+            content_type="application/json",
+        ),
+        viewer.evidence_id: _artifact(
+            b'{"order":"ord_0001","owner":"alice","status":"delivered"}',
+            content_type="application/json",
+        ),
+        repeated_viewer.evidence_id: _artifact(
+            b'{"order":"ord_0001","owner":"alice","status":"delivered"}',
+            content_type="application/json",
+        ),
+    }
     issues = detect_object_access_issues(
-        [_Obj("ord_0001", "user_a")],
-        [_viewer_evidence("user_b", "b")],
-        read_response=lambda _evidence: body,
+        [_Obj("ord_0001", "user_a", owner.evidence_id)],
+        [owner, anonymous, viewer, repeated_viewer],
+        read_response=lambda evidence: responses[evidence.evidence_id],
     )
     assert [issue.check_id for issue in issues] == [CHECK_OBJECT_ACCESS]
     assert issues[0].confidence is ConfidenceStatus.PROBABLE
+    assert issues[0].reproducible is True
+    assert set(issues[0].evidence_refs) == {
+        owner.evidence_id,
+        anonymous.evidence_id,
+        viewer.evidence_id,
+        repeated_viewer.evidence_id,
+    }
     assert issues[0].cwe == "CWE-639"
     # The recorded object value is shown; no credential or session value is.
     assert "ord_0001" in issues[0].title
 
 
-def test_objects_viewed_by_their_owner_or_anonymous_owners_are_not_violations() -> None:
+def test_findings_for_different_viewer_profiles_remain_distinct() -> None:
+    owner = _viewer_evidence("user_a", "owner")
+    anonymous = _viewer_evidence("anonymous", "anonymous")
+    viewers = [
+        _viewer_evidence(profile, suffix)
+        for profile, suffix in (
+            ("user_b", "b1"),
+            ("user_b", "b2"),
+            ("user_c", "c1"),
+            ("user_c", "c2"),
+        )
+    ]
+    responses = {
+        evidence.evidence_id: _artifact(
+            b'{"order":"ord_0001","status":"dynamic"}',
+            content_type="application/json",
+        )
+        for evidence in [owner, *viewers]
+    }
+    responses[anonymous.evidence_id] = _artifact(
+        b'{"error":"unauthorized"}',
+        status=403,
+        content_type="application/json",
+    )
+    issues = detect_object_access_issues(
+        [_Obj("ord_0001", "user_a", owner.evidence_id)],
+        [owner, anonymous, *viewers],
+        read_response=lambda evidence: responses[evidence.evidence_id],
+    )
+
+    findings = issues_to_findings(issues, assessment_id="asmt_001")
+
+    assert len(findings) == 2
+    assert len({finding.finding_id for finding in findings}) == 2
+
+
+def test_public_or_non_repeated_access_is_not_reported() -> None:
+    owner = _viewer_evidence("user_a", "owner")
+    anonymous = _viewer_evidence("anonymous", "anonymous")
+    viewer = _viewer_evidence("user_b", "viewer")
+    repeated_viewer = _viewer_evidence("user_b", "viewer_repeat")
+    object_record = _Obj("ord_0001", "user_a", owner.evidence_id)
     body = _artifact(b'{"order":"ord_0001"}', content_type="application/json")
-    own = detect_object_access_issues(
-        [_Obj("ord_0001", "user_a")],
-        [_viewer_evidence("user_a", "a")],
-        read_response=lambda _evidence: body,
+
+    public_responses = {
+        owner.evidence_id: body,
+        anonymous.evidence_id: body,
+        viewer.evidence_id: body,
+        repeated_viewer.evidence_id: body,
+    }
+    assert (
+        detect_object_access_issues(
+            [object_record],
+            [owner, anonymous, viewer, repeated_viewer],
+            read_response=lambda evidence: public_responses[evidence.evidence_id],
+        )
+        == []
     )
-    anonymous_owned = detect_object_access_issues(
-        [_Obj("ord_0001", None)],
-        [_viewer_evidence("user_b", "b")],
-        read_response=lambda _evidence: body,
+
+    private_responses = {
+        owner.evidence_id: body,
+        anonymous.evidence_id: _artifact(b'{"error":"unauthorized"}', status=403),
+        viewer.evidence_id: body,
+    }
+    assert (
+        detect_object_access_issues(
+            [object_record],
+            [owner, anonymous, viewer],
+            read_response=lambda evidence: private_responses[evidence.evidence_id],
+        )
+        == []
     )
-    assert own == []
-    assert anonymous_owned == []
+
+
+def test_other_identity_must_request_the_owners_exact_get_url() -> None:
+    owner = _viewer_evidence("user_a", "owner")
+    anonymous = _viewer_evidence("anonymous", "anonymous")
+    first = _viewer_evidence("user_b", "viewer", url=f"{owner.target.url}?other=1")
+    second = _viewer_evidence("user_b", "viewer_repeat", url=f"{owner.target.url}?other=1")
+    body = _artifact(b'{"order":"ord_0001"}', content_type="application/json")
+    evidence = [owner, anonymous, first, second]
+    assert (
+        detect_object_access_issues(
+            [_Obj("ord_0001", "user_a", owner.evidence_id)],
+            evidence,
+            read_response=lambda _evidence: body,
+        )
+        == []
+    )
+
+
+def test_owners_own_responses_are_not_cross_profile_access() -> None:
+    owner = _viewer_evidence("user_a", "owner")
+    body = _artifact(b'{"order":"ord_0001"}', content_type="application/json")
+    assert (
+        detect_object_access_issues(
+            [_Obj("ord_0001", "user_a", owner.evidence_id)],
+            [owner],
+            read_response=lambda _evidence: body,
+        )
+        == []
+    )
 
 
 def test_generic_short_values_and_error_pages_never_become_candidates() -> None:

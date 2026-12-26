@@ -427,7 +427,9 @@ def _object_type(segments: list[str], index: int) -> str:
     return "object"
 
 
-def _objects_from_url(url: str, evidence: Evidence) -> Iterator[InventoryObject]:
+def observed_objects_from_url(url: str, evidence: Evidence) -> Iterator[InventoryObject]:
+    """Extract object observations from one evidence-backed URL."""
+
     parts = urlsplit(url)
     segments = parts.path.strip("/").split("/") if parts.path.strip("/") else []
     for index, segment in enumerate(segments):
@@ -685,7 +687,7 @@ def build_inventory(
 
     objects: dict[tuple[str, str, str], InventoryObject] = {}
     for url in dict.fromkeys(route_urls):
-        for observed in _objects_from_url(url, evidence):
+        for observed in observed_objects_from_url(url, evidence):
             objects[(observed.object_type, observed.object_value, observed.owning_profile)] = (
                 observed
             )

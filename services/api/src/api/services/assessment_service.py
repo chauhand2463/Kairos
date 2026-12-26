@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
-import json
 import logging
 import uuid
 from collections.abc import Callable
@@ -54,7 +50,6 @@ from contracts.api_models import (
     RevokeAssessmentRequest,
     ScopeUpdateRequest,
     TaskListResponse,
-    WorkerTokenResponse,
 )
 from contracts.assessment import (
     ACTIVE_CHECK_CATEGORIES,
@@ -96,37 +91,6 @@ def _object_key(ref: str) -> str:
     return ref[len(prefix) :]
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def sign_worker_token(
-    *,
-    signing_key: str,
-    job_id: str,
-    scope: str,
-    ttl_seconds: float = 300.0,
-    now: float | None = None,
-) -> str:
-    """Sign a short-lived worker token (HMAC-SHA256, same format as workers.token)."""
-    import time
-
-    issued_at = int(now if now is not None else time.time())
-    header = {"alg": "HS256", "typ": "JWT"}
-    payload = {
-        "job_id": job_id,
-        "scope": scope,
-        "iat": issued_at,
-        "exp": issued_at + int(ttl_seconds),
-    }
-    header_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
-    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode())
-    signing_input = f"{header_b64}.{payload_b64}".encode()
-    signature = hmac.new(signing_key.encode(), signing_input, hashlib.sha256).digest()
-    signature_b64 = _b64url_encode(signature)
-    return f"{header_b64}.{payload_b64}.{signature_b64}"
-
-
 def _mapping_status(state: AssessmentState, stages: list[MappingStage]) -> MappingStatus:
     if not stages:
         return MappingStatus.NOT_REQUESTED
@@ -160,14 +124,12 @@ class AssessmentService:
         *,
         clock: Clock | None = None,
         workflow_engine: WorkflowEngine | None = None,
-        settings: Any = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._secrets = secret_store
         self._objects = object_store
         self._clock = clock or (lambda: datetime.now(UTC))
         self._workflow_engine = workflow_engine
-        self._settings = settings
 
     # ------------------------------------------------------------------ reads
     def list_assessments(self, *, limit: int = 50, offset: int = 0) -> AssessmentListResponse:
@@ -689,79 +651,6 @@ class AssessmentService:
             lambda engine: engine.signal_cancel(assessment_id, request.reason),
         )
         return detail
-
-    def issue_worker_token(
-        self,
-        assessment_id: str,
-        scope: str,
-        ttl_seconds: int,
-    ) -> WorkerTokenResponse:
-        """Issue a short-lived signed worker token for the egress proxy.
-
-        The token is scoped to a single destination origin and expires after
-        ``ttl_seconds`` (bounded by the engagement authorization expiry). The
-        proxy verifies it independently using the same signing key.
-        """
-        now = self._clock()
-        with self._uow_factory() as unit:
-            row = self._require(unit, assessment_id)
-            rules = self._rules(unit, assessment_id)
-            if row.assessment.state in TERMINAL_ASSESSMENT_STATES:
-                raise InvalidTransition(
-                    f"cannot issue worker token for assessment in {row.assessment.state.value}"
-                )
-            violations = engagement_violations(rules, now=now)
-            if violations:
-                raise ValueError("; ".join(item.message for item in violations))
-            # Scope must match one of the engagement's explicit origins.
-            if not any(
-                scope == origin or scope.startswith(origin.rstrip("/") + "/")
-                for origin in rules.target.origins
-                if "*" not in origin
-            ):
-                raise ValueError(f"scope {scope!r} is not an explicit engagement origin")
-            # Token never outlives the engagement authorization.
-            max_ttl = int((rules.authorization.expires_at - now).total_seconds())
-            if max_ttl <= 0:
-                raise ValueError("engagement authorization has expired")
-            effective_ttl = min(ttl_seconds, max_ttl)
-            if effective_ttl < 60:
-                raise ValueError("engagement expires too soon for a worker token")
-
-        signing_key = self._settings.token_signing_key
-        if not signing_key:
-            raise ValueError("worker token signing key is not configured")
-        token = sign_worker_token(
-            signing_key=signing_key,
-            job_id=assessment_id,
-            scope=scope,
-            ttl_seconds=float(effective_ttl),
-            now=now.timestamp(),
-        )
-        import time as _time
-
-        expires_at = datetime.fromtimestamp(_time.time() + effective_ttl, tz=UTC)
-        grant_id = f"wtok_{uuid.uuid4().hex[:16]}"
-        with self._uow_factory() as unit:
-            self._record(
-                unit,
-                assessment_id,
-                now,
-                "WORKER_TOKEN_ISSUED",
-                "issue_worker_token",
-                {
-                    "grant_id": grant_id,
-                    "scope": scope,
-                    "expires_at": expires_at.isoformat(),
-                    "ttl_seconds": effective_ttl,
-                },
-            )
-        return WorkerTokenResponse(
-            token=token,
-            grant_id=grant_id,
-            scope=scope,
-            expires_at=expires_at.isoformat(),
-        )
 
     def policy_check(self, assessment_id: str, request: ProbeActionRequest) -> ProbeResponse:
         now = self._clock()
