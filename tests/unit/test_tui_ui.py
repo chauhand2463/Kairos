@@ -1137,6 +1137,57 @@ async def test_create_form_rejects_invalid_input_before_calling_the_api() -> Non
 
 
 @pytest.mark.asyncio
+async def test_create_form_accepts_a_url_in_domains_with_deep_real_world_target() -> None:
+    from contracts.enums import ScanProfile
+
+    client = FakeKairosClient()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60), notifications=True) as pilot:
+        await pilot.press("9")
+        await pilot.pause(0.1)
+        app.query_one("#create-name", Input).value = "Myntra test"
+        app.query_one("#create-origin", Input).value = "https://myntra.com"
+        app.query_one("#create-approver", Input).value = "owner"
+        await pilot.click("#create-mode-real_world")
+        await pilot.click("#create-prof-deep")
+        app.query_one("#create-program-name", Input).value = "Myntra BBP"
+        app.query_one("#create-auth-source", Input).value = "HackerOne"
+        app.query_one("#create-auth-evidence", Input).value = "ticket-123"
+
+        app.query_one("#create-domains", Input).value = "not_a_domain"
+        await pilot.pause(0.1)
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        assert "at least two labels" in str(app.query_one("#create-note", Static).content)
+        assert client.list_assessments().total == 0
+
+        app.query_one("#create-domains", Input).value = "https://myntra.com, https://www.myntra.com"
+        app.query_one("#create-excluded", Input).value = "https://pay.myntra.com"
+        await pilot.pause(0.1)
+        preview = str(app.query_one("#create-preview", Static).content)
+        assert "myntra.com, www.myntra.com" in preview
+        assert "except pay.myntra.com" in preview
+        assert "ready to create" in preview
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.2)
+        created = [
+            item
+            for item in client.list_assessments().items
+            if item.assessment.name == "Myntra test"
+        ]
+        assert len(created) == 1
+        detail = client.get_assessment(created[0].assessment.assessment_id)
+        assert detail.rules is not None
+        assert detail.rules.target.origins == ["https://myntra.com:443"]
+        assert detail.rules.discovery is not None
+        assert detail.rules.discovery.root_domains == ["myntra.com", "www.myntra.com"]
+        assert detail.rules.discovery.excluded_hosts == ["pay.myntra.com"]
+        assert detail.rules.scan_profile is ScanProfile.DEEP
+        assert "injection" in detail.rules.constraints.allowed_categories
+        assert "access_control" in detail.rules.constraints.allowed_categories
+
+
+@pytest.mark.asyncio
 async def test_codex_splash_animation_stages_and_compact_responsiveness() -> None:
     from tui.theme import (
         render_codex_boot_steps,

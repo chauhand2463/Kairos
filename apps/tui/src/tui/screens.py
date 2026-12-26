@@ -91,6 +91,25 @@ def normalize_origin(value: str) -> str:
     return f"{scheme}://{host}:{port}"
 
 
+def normalize_domain_input(value: str) -> str:
+    """Turn a typed host or pasted http(s) URL into the hostname used for mapping."""
+
+    text = value.strip()
+    if not text:
+        return ""
+    candidate = text if "://" in text else f"https://{text}"
+    try:
+        parts = urlsplit(candidate)
+        _ = parts.port
+    except ValueError:
+        return text
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        return text
+    if parts.username is not None or parts.password is not None:
+        return text
+    return parts.hostname.lower().removesuffix(".")
+
+
 # ``lab-net`` in docker-compose.dev.yml; the API refuses a LAB range outside it.
 LAB_NETWORK = "172.23.0.0/16"
 

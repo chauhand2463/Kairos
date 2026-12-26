@@ -76,8 +76,9 @@ from contracts.enums import (
 )
 from contracts.finding import Finding
 from contracts.proxy import ProxyExchange
+from contracts.public_suffixes import refuse_shared_root_domains
 from contracts.reporting import FindingReplay, ReportArtifact
-from contracts.validation import validate_path
+from contracts.validation import normalize_hostname, validate_path, validate_root_domain
 from tui.client import (
     FakeKairosClient,
     HttpKairosClient,
@@ -95,6 +96,7 @@ from tui.screens import (
     classify_target_origin,
     expected_hostname,
     lab_mode_problem,
+    normalize_domain_input,
     normalize_origin,
 )
 from tui.theme import (
@@ -1115,7 +1117,7 @@ class KairosApp(App[None]):
                         yield Label("Name", classes="field-label")
                         yield Input(id="create-name", placeholder="Aegis Shop baseline")
                         yield Label("Target origin", classes="field-label")
-                        yield Input(id="create-origin", placeholder="https://target.example:443")
+                        yield Input(id="create-origin", placeholder="https://target.example")
                         yield Label("Allowed path", classes="field-label")
                         yield Input(id="create-path", value="/", placeholder="/")
                         yield Label("Assessment profile", classes="field-label")
@@ -1132,10 +1134,11 @@ class KairosApp(App[None]):
                                     prof_label, id=f"create-prof-{prof_id}", classes=prof_cls
                                 )
                         yield Static(
-                            f"[{TEXT_MUTED}]Distinct from the KAIROS API URL. "
+                            f"[{TEXT_MUTED}]Distinct from the KAIROS API URL; port 80/443 is "
+                            f"filled in automatically. "
                             f"Docker labs: http://crapi-web:80, http://juice-shop:3000, "
                             f"http://aegis-shop:8000 (enable private range). "
-                            f"External: https://example.com:443.[/]",
+                            f"External: https://example.com.[/]",
                             classes="form-hint",
                         )
                     with Vertical(classes="form-col"):
@@ -1190,8 +1193,8 @@ class KairosApp(App[None]):
                         yield Input(id="create-excluded", placeholder="pay.example.com")
                         yield Static(
                             f"[{TEXT_MUTED}]Looks for names below these domains before the scan. "
-                            f"Only the target origin above is visited; other hosts are listed, "
-                            f"not scanned.[/]",
+                            f"Pasted URLs are reduced to their hostname. Only the target origin "
+                            f"above is visited; other hosts are listed, not scanned.[/]",
                             classes="form-hint",
                         )
                 yield Static(id="create-preview", classes="preview-card")
@@ -2284,10 +2287,44 @@ class KairosApp(App[None]):
             problem := lab_mode_problem(origin, target_kind)
         ):
             return problem, "#create-origin"
-        domains = self._create_list("#create-domains")
-        excluded = self._create_list("#create-excluded")
+        raw_domains = self._create_list("#create-domains")
+        raw_excluded = self._create_list("#create-excluded")
+        domains = [normalize_domain_input(item) for item in raw_domains]
+        excluded = [normalize_domain_input(item) for item in raw_excluded]
+        for raw, domain in zip(raw_domains, domains, strict=True):
+            try:
+                validate_root_domain(domain)
+            except ValueError as exc:
+                return f"domains to map: {raw!r} is not a valid domain ({exc})", "#create-domains"
+        for raw, host in zip(raw_excluded, excluded, strict=True):
+            try:
+                normalize_hostname(host)
+            except ValueError as exc:
+                return (
+                    f"hosts to leave alone: {raw!r} is not a valid host ({exc})",
+                    "#create-excluded",
+                )
         if excluded and not domains:
             return "hosts to leave alone need a domain to map", "#create-domains"
+        if domains:
+            try:
+                refuse_shared_root_domains(
+                    DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
+                )
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                message = str(first.get("msg", "invalid domain mapping")).removeprefix(
+                    "Value error, "
+                )
+                location = ".".join(str(part) for part in first.get("loc", ()))
+                selector = (
+                    "#create-excluded"
+                    if "excluded" in location or "excluded" in message
+                    else "#create-domains"
+                )
+                return message, selector
+            except ValueError as exc:
+                return str(exc), "#create-domains"
         if self._create_engagement_type is EngagementType.REAL_WORLD:
             missing = proof_problems(
                 program_name=self.query_one("#create-program-name", Input).value,
@@ -2341,8 +2378,8 @@ class KairosApp(App[None]):
         allow_private = self.query_one("#create-private", Checkbox).value
         cidr_raw = self.query_one("#create-cidr", Input).value.strip()
         cidrs = [cidr_raw] if allow_private else []
-        domains = self._create_list("#create-domains")
-        excluded = self._create_list("#create-excluded")
+        domains = [normalize_domain_input(item) for item in self._create_list("#create-domains")]
+        excluded = [normalize_domain_input(item) for item in self._create_list("#create-excluded")]
         categories = list(DEFAULT_ALLOWED_CATEGORIES)
         if self._create_scan_profile is not ScanProfile.PASSIVE:
             for cat in ("injection", "access_control"):
@@ -2454,8 +2491,8 @@ class KairosApp(App[None]):
                 if missing
                 else f"[{COLOR_SUCCESS}]✓ permission recorded[/]"
             )
-        domains = self._create_list("#create-domains")
-        excluded = self._create_list("#create-excluded")
+        domains = [normalize_domain_input(item) for item in self._create_list("#create-domains")]
+        excluded = [normalize_domain_input(item) for item in self._create_list("#create-excluded")]
         mapping = f"[{TEXT_MUTED}]off[/]"
         warning = None
         if domains:
