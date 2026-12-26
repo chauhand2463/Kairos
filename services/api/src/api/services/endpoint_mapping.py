@@ -64,7 +64,7 @@ def plan_endpoints(
         if page is None:
             continue
         status = answers.get((page.origin, page.method, page.path), page.status_code)
-        for method, path, source, linked_from, names, code in _addresses(page, status, rules):
+        for method, path, source, linked_from, names, code in _addresses(page, status):
             endpoint_id = endpoint_id_for(assessment_id, page.origin, method, path)
             known = endpoints.get(endpoint_id)
             if known is not None:
@@ -98,15 +98,9 @@ def plan_endpoints(
 
 
 def _addresses(
-    page: PageAnswer, status: int | None, rules: EngagementRules
+    page: PageAnswer, status: int | None
 ) -> Iterator[tuple[str, str, EndpointSource, str | None, list[str], int | None]]:
-    """The page itself, then the targets of its forms whose origin is in scope.
-
-    Same-origin and cross-origin form actions are both recorded when the form's
-    origin is inside the engagement; a form whose origin is out of scope is left
-    out entirely. Path exclusion is reflected in the endpoint's scope_status by
-    the caller, not by dropping the form here.
-    """
+    """The page itself, then the targets of its forms on the same origin."""
 
     source = EndpointSource.LINK if page.linked_from else EndpointSource.START
     yield page.method, page.path, source, page.linked_from, page.parameters, status
@@ -114,7 +108,7 @@ def _addresses(
         return  # these forms belong to the page that the redirect led to
     here = f"{page.origin}{page.path}"
     for form in page.forms:
-        if not origin_violations(rules, form.origin):
+        if form.origin == page.origin:
             yield form.method, form.path, EndpointSource.FORM, here, form.fields, None
 
 

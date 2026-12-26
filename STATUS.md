@@ -34,13 +34,14 @@ stacks, lab targets (Juice Shop, crAPI, Aegis Shop), skill lint pipeline.
 **Phase 2 (in progress):**
 - 2A egress proxy — done (default-deny, DNS pinning, range blocking, budgets,
   rate limits, full request logging)
-- 2B browser worker — built (Obscura CDP + Playwright Chromium fallback,
+- 2B browser worker — switched off: its traffic does not go through the egress proxy
+  yet, so it refuses to start. The code exists (Obscura CDP + Playwright Chromium fallback,
   independent contexts per role, scope enforcement, screenshot evidence); live
   execution BLOCKED offline (playwright/Obscura not installed, no live target)
 - 2C authentication manager — done (profiles, login recipes, session probes,
   expiry detection, isolated contexts)
 - 2D discovery — partial (passive discovery, route/form/parameter/object
-  inventory work incl. cross-origin form recording; browser/JS route extraction
+  inventory work; forms that send to another origin are not listed; browser/JS route extraction
   not demonstrated live)
 - 2E evidence capture — done (content-addressed store, atomic commit, redaction,
   evidence viewer); transactional capture crash test not yet implemented
@@ -63,8 +64,8 @@ credentials/endpoint configured offline).
 
 ## Known gaps (tracked as findings)
 
-- `services/api/src/api/services/assessment_service.py` — credentials now stored
-  post-commit (fixed).
+- `services/api/src/api/services/assessment_service.py` — credentials are saved
+  together with the profile; an error saves neither (fixed).
 - `services/api/src/api/routers/proxy.py` — captured bodies redacted before
   storage (fixed).
 - `services/api/src/api/services/report_service.py` — report bytes refused on
@@ -81,7 +82,7 @@ credentials/endpoint configured offline).
 | Suite | Directory | Status |
 |---|---|---|
 | Unit | `tests/unit` | 1017 passed, 1 skipped |
-| Security | `tests/security` | 5 passed |
+| Security | `tests/security` | 6 passed |
 | Integration | `tests/integration` | requires Postgres + `AIHACKER_TEST_DATABASE_URL` |
 | Benchmark | `tests/benchmark` | empty |
 | E2E | `tests/e2e` | empty |

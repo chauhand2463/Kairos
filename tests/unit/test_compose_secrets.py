@@ -63,6 +63,24 @@ def test_lab_mode_covers_the_lab_network_only() -> None:
     assert (LAB_NETWORK,) == DEFAULT_LAB_NETWORKS == tuple(item["subnet"] for item in subnets)
 
 
+def test_only_the_two_checked_ways_lead_to_the_lab() -> None:
+    services = _compose(DEV)["services"]
+    lab = {"juice-shop", "crapi-web", "mailhog", "aegis-shop", "aegis-shop-fixed"}
+    inside = {
+        name
+        for name, item in services.items()
+        if "lab-net" in (item.get("networks") or []) and not name.startswith("crapi-")
+    }
+    assert inside - lab == {"egress-proxy", "tool-gateway"}
+
+
+def test_zap_has_no_known_key_and_no_open_port() -> None:
+    zap = _compose(DEV)["services"]["zap"]
+    assert "ports" not in zap
+    assert "change-me" not in str(zap)
+    assert "ZAP_API_KEY=\n" in Path(".env.example").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("name", [DEV, PROD])
 def test_the_api_probe_uses_the_public_page(name: str) -> None:
     probe = _compose(name)["services"]["api"]["healthcheck"]["test"][-1]

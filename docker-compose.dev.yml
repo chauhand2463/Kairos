@@ -498,7 +498,9 @@ services:
     #     test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
     #   restart: unless-stopped
     profiles: ["browser"]
+    # Not a real image, and never fetched: anybody could publish one under this name.
     image: obscura/obscura:unpinned-do-not-use
+    pull_policy: never
     environment:
       OBSCURA_CDP_TOKEN: ${OBSCURA_CDP_TOKEN:-}
     networks:
@@ -512,22 +514,20 @@ services:
     restart: unless-stopped
 
   # OWASP ZAP - official Docker distribution. Passive scanning only by default
-  # (ZAP_ACTIVE_SCAN_ENABLED=false). Reached through the egress proxy; the ZAP
-  # API is never published to the host.
+  # (ZAP_ACTIVE_SCAN_ENABLED=false). It must not join lab-net: only the egress proxy
+  # and the tool gateway may reach a target. Nothing uses ZAP yet, and its API is
+  # not published to the host. Without ZAP_API_KEY the API answers nobody.
   zap:
     profiles: ["browser"]
     image: ghcr.io/zaproxy/zaproxy:stable
     command: >
       zap-x.sh -daemon -host 0.0.0.0 -port 8080
-      -config api.key=${ZAP_API_KEY:-change-me-zap-api-key}
+      -config api.key=${ZAP_API_KEY:-}
       -config api.disablekey=false
     environment:
-      ZAP_API_KEY: ${ZAP_API_KEY:-change-me-zap-api-key}
+      ZAP_API_KEY: ${ZAP_API_KEY:-}
     networks:
       - worker-net
-      - lab-net
-    ports:
-      - "127.0.0.1:8080:8080"
     cap_drop:
       - ALL
     security_opt:
@@ -536,16 +536,15 @@ services:
     cpus: "1.0"
     pids_limit: 512
     healthcheck:
-      test: ["CMD", "bash", "-c", "curl -sf http://127.0.0.1:8080/JSON/core/view/version/?apikey=${ZAP_API_KEY:-change-me-zap-api-key}"]
+      test: ["CMD", "bash", "-c", "curl -sf http://127.0.0.1:8080/JSON/core/view/version/?apikey=${ZAP_API_KEY:-}"]
       interval: 10s
       timeout: 5s
       retries: 60
       start_period: 30s
     restart: unless-stopped
 
-  # Phase 2B browser worker: navigates targets through the egress proxy, using
-  # Obscura CDP (preferred) or Playwright Chromium (fallback). Independent
-  # browser contexts per authenticated role.
+  # Phase 2B browser worker. It refuses to start until its traffic goes through the
+  # egress proxy (workers/browser.py, require_safe_egress).
   browser-worker:
     profiles: ["browser"]
     build:
@@ -599,7 +598,7 @@ services:
       timeout: 5s
       retries: 60
       start_period: 5s
-    restart: unless-stopped
+    restart: "no"
 
   # Needed only for assessments with domains to map (ADR 019):
   #   docker compose -f docker-compose.dev.yml --profile asm up -d --build

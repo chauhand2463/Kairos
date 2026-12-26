@@ -51,6 +51,16 @@ def test_redact_body_leaves_safe_body_intact() -> None:
     assert _redact_body(encoded) == encoded
 
 
+def test_redact_body_keeps_binary_files_and_still_hides_secrets() -> None:
+    """An image is still the same image; a password between raw bytes is not kept."""
+
+    image = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\xed\xa0\x80"
+    assert _redact_body(base64.b64encode(image).decode("ascii")) == base64.b64encode(image).decode()
+
+    mixed = base64.b64encode(b'\xff\xfe{"password":"hunter2"}\xff').decode("ascii")
+    assert base64.b64decode(_redact_body(mixed) or "") == b'\xff\xfe{"password":"[REDACTED]"}\xff'
+
+
 def _artifact(report_id: str, data: bytes, matching: bool) -> ReportArtifact:
     return ReportArtifact(
         report_id=report_id,

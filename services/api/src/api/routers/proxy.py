@@ -17,7 +17,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from policy_engine.redaction import redact_bytes, redact_headers
+from policy_engine.redaction import redact_headers, redact_text
 
 from aihacker_database import UnitOfWorkFactory
 from api.auth import require_api_token
@@ -121,7 +121,8 @@ def _redact_body(body_b64: str | None) -> str | None:
     """Redact secrets from a base64-encoded request/response body before storage.
 
     Stored traffic is read by operators through this same API, so bodies must
-    never carry plaintext credentials, tokens or PII.
+    never carry plaintext credentials, tokens or PII. All other bytes stay as they
+    are, so an image is still the same image afterwards.
     """
 
     if body_b64 is None:
@@ -129,12 +130,9 @@ def _redact_body(body_b64: str | None) -> str | None:
     try:
         raw = base64.b64decode(body_b64)
     except (binascii.Error, ValueError):
-        return body_b64
-    try:
-        redacted = redact_bytes(raw)
-    except Exception:
-        return body_b64
-    return base64.b64encode(redacted).decode("ascii")
+        return None  # unreadable, so nobody can tell whether it holds a secret
+    text = redact_text(raw.decode("utf-8", errors="surrogateescape"))
+    return base64.b64encode(text.encode("utf-8", errors="surrogateescape")).decode("ascii")
 
 
 # ------------------------------------------------------------------ operator reads

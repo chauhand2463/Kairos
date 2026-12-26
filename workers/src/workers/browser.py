@@ -24,7 +24,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast, runtime_checkable
 from urllib.parse import urlsplit
@@ -60,6 +60,18 @@ class BackendUnavailable(RuntimeError):
     """Raised when no browser backend can be created."""
 
 
+def require_safe_egress() -> None:
+    """Keep the browser off until all of its traffic goes through the egress proxy.
+
+    A page loads scripts, follows redirects and sends requests by itself. Checking
+    only the first address leaves all of these outside the engagement's rules.
+    """
+
+    raise BackendUnavailable(
+        "the browser is switched off: its traffic does not go through the egress proxy yet"
+    )
+
+
 class ScopeViolation(RuntimeError):
     """Raised when a browser action would leave the engagement scope."""
 
@@ -76,7 +88,7 @@ class NavigationEvent:
     evidence_ref: str | None
     observed_at: datetime
     role: str
-    details: Mapping[str, Any] = {}
+    details: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +180,7 @@ class ObscuraBackend:
         self._playwright: Any = None
 
     async def connect(self) -> None:
+        require_safe_egress()
         from playwright.async_api import async_playwright
 
         self._playwright = await async_playwright().start()
@@ -261,6 +274,7 @@ class PlaywrightBackend:
         self._playwright: Any = None
 
     async def connect(self) -> None:
+        require_safe_egress()
         from playwright.async_api import async_playwright
 
         self._playwright = await async_playwright().start()

@@ -97,6 +97,21 @@ def test_forms_elsewhere_are_left_out_and_excluded_ones_are_marked() -> None:
     assert found == {"/": ScopeStatus.IN_SCOPE, "/admin/save": ScopeStatus.OUT_OF_SCOPE}
 
 
+def test_a_form_to_another_allowed_site_is_not_listed_under_this_one() -> None:
+    other = "http://pay.test:8000"
+    target = RULES.target.model_copy(update={"origins": [SITE, other]})
+    page = _page(forms=[PageForm(method="POST", origin=other, path="/pay", fields=["card"])])
+    found = plan_endpoints(
+        RULES.model_copy(update={"target": target}),
+        assessment_id="asmt_1",
+        tool_run_id="trn_1",
+        records=[ToolRecord(line=1, page=page)],
+        requests=[],
+        observed_at=NOW,
+    )
+    assert [endpoint.path for endpoint in found] == ["/"]
+
+
 def test_only_refusals_that_scope_explains_are_excused() -> None:
     asked = [
         _asked("/out", None, allowed=False, at="https://sso.test:443"),
