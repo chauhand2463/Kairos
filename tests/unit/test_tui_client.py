@@ -167,7 +167,7 @@ async def test_create_form_validation_errors_do_not_render_as_markup() -> None:
         assert app.query_one("#create-name", Input).value == ""
         notifications = list(app._notifications)
         assert notifications
-        assert any("validation error" in item.message for item in notifications)
+        assert any("name is required" in item.message for item in notifications)
         assert all(item.markup is False for item in notifications)
 
 

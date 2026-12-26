@@ -35,9 +35,22 @@ def install_error_handlers(app: FastAPI, *, logger: logging.Logger | None = None
         return error_response(exc.status_code, "HTTP_ERROR", str(detail))
 
     @app.exception_handler(RequestValidationError)
-    async def validation_handler(_request: Request, _exc: RequestValidationError) -> JSONResponse:
-        # Raw validation input may contain credentials; never echo it.
-        return error_response(422, "VALIDATION_ERROR", "request failed contract validation")
+    async def validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Raw validation input may contain credentials; report locations only.
+        fields: list[str] = []
+        for error in exc.errors():
+            location = [
+                str(part)
+                for part in error.get("loc", ())
+                if part not in {"body", "query", "path", "header"}
+            ]
+            name = ".".join(location)
+            if name and name not in fields:
+                fields.append(name)
+        suffix = f": {', '.join(fields[:8])}" if fields else ""
+        return error_response(
+            422, "VALIDATION_ERROR", f"request failed contract validation{suffix}"
+        )
 
     @app.exception_handler(RecordNotFound)
     async def not_found_handler(_request: Request, exc: RecordNotFound) -> JSONResponse:

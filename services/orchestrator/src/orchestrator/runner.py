@@ -232,6 +232,24 @@ def build_intents(
     return [_seed_intent(assessment_id, target) for target in targets]
 
 
+def _admit_planned_intents(
+    unit: Any, candidates: Sequence[ActionIntent], capacity: int
+) -> list[ActionIntent]:
+    """Keep tasks that already exist, then fill free slots in candidate order."""
+
+    admitted = [
+        intent for intent in candidates if unit.tasks.get_by_task_id(intent.task_id) is not None
+    ]
+    chosen = {intent.action_id for intent in admitted}
+    for intent in candidates:
+        if len(admitted) >= capacity:
+            break
+        if intent.action_id not in chosen:
+            admitted.append(intent)
+            chosen.add(intent.action_id)
+    return admitted
+
+
 class Phase1Runner:
     """Advance one non-terminal assessment per requested unit of work."""
 
@@ -362,7 +380,7 @@ class Phase1Runner:
                     item.target.path,
                 ),
             )
-        )[:MAX_OBSERVED_TARGETS]
+        )
 
     def _build_intents(
         self,
@@ -376,12 +394,26 @@ class Phase1Runner:
         total_limit = max(0, min(limit, MAX_PASSIVE_TARGETS))
         if total_limit < 1:
             return []
-        seeds = discover_passive_targets(rules, limit=min(total_limit, MAX_DISCOVERY_TARGETS))
-        observed = self._observed_targets(unit, assessment_id, rules, now)[
-            : total_limit - len(seeds)
-        ]
-        base = build_intents(assessment_id, rules, limit=total_limit, observed=observed)
-        intents = list(base)
+        seeds = discover_passive_targets(rules, limit=total_limit)
+        seed_intents = [_seed_intent(assessment_id, target) for target in seeds]
+        seen = {(intent.target.origin, intent.target.path) for intent in seed_intents}
+        observed_budget = min(MAX_OBSERVED_TARGETS, max(0, total_limit - len(seed_intents)))
+        observed_candidates: list[ActionIntent] = []
+        for item in self._observed_targets(unit, assessment_id, rules, now):
+            key = (item.target.origin, item.target.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            observed_candidates.append(_seed_intent(assessment_id, item.target))
+        # Once a target is planned its task must stay in the plan; otherwise a
+        # later response could displace a pending task and completion would
+        # leave it stranded.
+        base = _admit_planned_intents(
+            unit,
+            [*seed_intents, *observed_candidates],
+            len(seed_intents) + observed_budget,
+        )
+        candidates = list(base)
         # Every established session replays the same evidence-backed target
         # set under its own identity. Headers carry only secret references;
         # the worker resolves them locally at execution time.
@@ -391,12 +423,10 @@ class Phase1Runner:
             profile = unit.auth_profiles.get(session.assessment_id, session.profile_id)
             if profile is None or profile.login_type is LoginType.NONE:
                 continue
-            for intent in base:
-                if len(intents) >= total_limit:
-                    break
-                intents.append(_seed_intent(assessment_id, intent.target, profile))
-            if len(intents) >= total_limit:
-                break
+            candidates.extend(
+                _seed_intent(assessment_id, intent.target, profile) for intent in base
+            )
+        intents = _admit_planned_intents(unit, candidates, total_limit)
         intents.extend(self._active_intents(unit, assessment_id, rules, now))
         intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
         return intents
@@ -412,7 +442,16 @@ class Phase1Runner:
 
         routes = {route.route_id: route for route in unit.routes.list(assessment_id)}
         candidates: list[ProbeCandidate] = []
-        for parameter in unit.parameters.list(assessment_id):
+        for parameter in sorted(
+            unit.parameters.list(assessment_id),
+            key=lambda item: (
+                item.first_seen_at,
+                item.route_id,
+                item.location,
+                item.name,
+                item.owning_profile,
+            ),
+        ):
             route = routes.get(parameter.route_id)
             if route is None:
                 continue
@@ -519,7 +558,7 @@ class Phase1Runner:
                     break
             if len(observations) >= MAX_INVENTORY_OBJECTS:
                 break
-        return [observations[key] for key in sorted(observations)]
+        return list(observations.values())
 
     def _object_access_intents(
         self,
@@ -879,29 +918,7 @@ class Phase1Runner:
             current = unit.assessments.get_for_update(assessment_id)
             if current is None or current.paused or current.assessment.state is not state:
                 return False
-            for intent in intents:
-                if unit.tasks.get_by_task_id(intent.task_id) is not None:
-                    continue
-                task = Task(
-                    task_id=intent.task_id,
-                    assessment_id=assessment_id,
-                    status=TaskStatus.PENDING,
-                    objective=intent.purpose,
-                    auth_profile_id=intent.auth_profile,
-                    risk_level=intent.risk_level,
-                    expected_evidence=[EvidenceType.HTTP_EXCHANGE],
-                    created_at=now,
-                    updated_at=now,
-                )
-                unit.tasks.create(task)
-                record_intent(unit, intent, now=now)
-                self._event(
-                    unit,
-                    assessment_id,
-                    now,
-                    "TASK_STATUS_CHANGED",
-                    {"task_id": intent.task_id, "from": "NONE", "to": TaskStatus.PENDING.value},
-                )
+            self._ensure_intent_tasks(unit, assessment_id, intents, now)
             self._event(
                 unit,
                 assessment_id,
@@ -980,7 +997,9 @@ class Phase1Runner:
             self._run_model_pass(assessment_id)
             return True
         if pending is None:  # pragma: no cover - defensive, planning always leaves one
-            raise RunnerError("no pending action after planning")
+            raise RunnerError(
+                f"assessment {assessment_id!r} cannot complete with unfinished tasks outside its plan"
+            )
 
         try:
             response = self._worker.execute(intent=pending.model_dump(mode="json"))
@@ -1844,6 +1863,13 @@ class Phase1Runner:
         now: datetime,
     ) -> bool:
         if any(execution is None for execution in executions) or len(executions) != len(intents):
+            return False
+        unfinished = [
+            task.task_id
+            for task in unit.tasks.list(assessment_id)
+            if task.status not in TERMINAL_TASK_STATUSES
+        ]
+        if unfinished:
             return False
         self._confirm_findings(unit, assessment_id, intents, executions, rules, now)
         self._record_object_access(unit, assessment_id, rules, now)

@@ -227,14 +227,7 @@ class Worker:
             f"raw/{intent.assessment_id}/{intent.action_id}/"
             f"{sha256_hex(request_bytes)[:16]}/request.json"
         )
-        asyncio.run(
-            self._objects.put(
-                request_key,
-                request_bytes,
-                "application/json",
-            )
-        )
-        request_ref = f"object://{request_key}"
+        request_ref = self._store(request_key, request_bytes, "application/json")
 
         response_ref: str | None = None
         evidence: Evidence | None = None
@@ -244,8 +237,7 @@ class Worker:
                 f"raw/{intent.assessment_id}/{intent.action_id}/"
                 f"{sha256_hex(response_bytes)[:16]}/response.json"
             )
-            asyncio.run(self._objects.put(response_key, response_bytes, "application/json"))
-            response_ref = f"object://{response_key}"
+            response_ref = self._store(response_key, response_bytes, "application/json")
             evidence_id = f"evd_{sha256_hex(canonical_json_bytes([intent.action_id, 'http']))[:20]}"
             evidence = Evidence(
                 evidence_id=evidence_id,
@@ -281,8 +273,8 @@ class Worker:
                 f"raw/{intent.assessment_id}/{intent.action_id}/"
                 f"{sha256_hex(redacted)[:16]}/redacted.txt"
             )
-            asyncio.run(self._objects.put(redacted_key, redacted, "text/plain; charset=utf-8"))
-            evidence = evidence.model_copy(update={"redacted_ref": f"object://{redacted_key}"})
+            redacted_ref = self._store(redacted_key, redacted, "text/plain; charset=utf-8")
+            evidence = evidence.model_copy(update={"redacted_ref": redacted_ref})
 
         status = ExecutionStatus.SUCCEEDED
         error: ErrorCode | None = None
@@ -320,6 +312,13 @@ class Worker:
             "evidence": None if evidence is None else evidence.model_dump(mode="json"),
             "decision": decision.model_dump(mode="json"),
         }
+
+    def _store(self, key: str, data: bytes, content_type: str) -> str:
+        """Store bytes and return their ref only if the store wrote exactly these bytes."""
+        stored = asyncio.run(self._objects.put(key, data, content_type))
+        if stored.sha256 != sha256_hex(data):
+            raise RuntimeError(f"object store returned a different digest for {key}")
+        return f"object://{key}"
 
     @staticmethod
     def _decode(value: str) -> bytes:

@@ -43,8 +43,6 @@ dev = [
     "pip-audit>=2.7",
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
-    "pg8000>=1.31.6",
-    "httpx2>=2.16.2",
     "jsonschema>=4.23",
 ]
 

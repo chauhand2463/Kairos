@@ -7,6 +7,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from aihacker_database import database_url_from_env
+
 
 def _secret(name: str) -> str | None:
     """Read a credential from ``name`` or from the file named by ``name_FILE``."""
@@ -94,10 +96,7 @@ class Settings:
             if origin.strip()
         )
         return cls(
-            database_url=os.environ.get(
-                "AIHACKER_DATABASE_URL",
-                "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker",
-            ),
+            database_url=database_url_from_env(),
             api_token=api_token,
             token_file=token_file,
             vault_path=vault_path,

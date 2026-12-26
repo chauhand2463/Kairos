@@ -17,7 +17,7 @@ from aihacker_database.repositories import (
     ValidationRecord,
     record_intent,
 )
-from aihacker_database.session import make_engine, make_session_factory
+from aihacker_database.session import database_url_from_env, make_engine, make_session_factory
 
 __all__ = [
     "AgentRunRecord",
@@ -33,6 +33,7 @@ __all__ = [
     "UnitOfWork",
     "UnitOfWorkFactory",
     "ValidationRecord",
+    "database_url_from_env",
     "make_engine",
     "make_session_factory",
     "models",

@@ -421,6 +421,11 @@ Screen.-compact #create-grid {
     padding: 0 2 1 2;
     width: 1fr;
     margin-bottom: 1;
+    margin-right: 1;
+}
+
+.form-col:last-of-type {
+    margin-right: 0;
 }
 
 .form-col .field-label {
@@ -438,17 +443,10 @@ Screen.-compact #create-grid {
     margin-bottom: 0;
 }
 
-.form-col:first-of-type {
-    margin-right: 1;
-}
-
 Screen.-compact .form-col {
     height: auto;
     min-height: 0;
     padding: 0 1 1 1;
-}
-
-Screen.-compact .form-col:first-of-type {
     margin-right: 0;
 }
 

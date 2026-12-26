@@ -90,6 +90,7 @@ def test_runner_settings_read_control_token_and_object_root_from_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _clear_token_env(monkeypatch)
+    monkeypatch.setenv("AIHACKER_DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     token_file = tmp_path / "worker-token"
     token_file.write_text("runner-token\n", encoding="utf-8")
     monkeypatch.setenv("KAIROS_WORKER_TOKEN_FILE", str(token_file))
@@ -105,5 +106,32 @@ def test_runner_settings_without_any_token_file_are_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_token_env(monkeypatch)
+    monkeypatch.setenv("AIHACKER_DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
 
     assert RunnerSettings.from_env().worker_token is None
+
+
+def test_database_url_is_required_outside_dev(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIHACKER_DATABASE_URL", raising=False)
+    monkeypatch.delenv("KAIROS_ENV", raising=False)
+    with pytest.raises(ValueError, match="AIHACKER_DATABASE_URL is required"):
+        RunnerSettings.from_env()
+    monkeypatch.setenv("KAIROS_ENV", "dev")
+    assert RunnerSettings.from_env().database_url.endswith(
+        "aihacker_dev_only@localhost:5432/aihacker"
+    )
+
+
+def test_database_url_from_env_prefers_explicit_url_and_allows_dev_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aihacker_database.session import DEV_DATABASE_URL, database_url_from_env
+
+    monkeypatch.delenv("AIHACKER_DATABASE_URL", raising=False)
+    monkeypatch.delenv("KAIROS_ENV", raising=False)
+    with pytest.raises(ValueError, match="AIHACKER_DATABASE_URL is required"):
+        database_url_from_env()
+    monkeypatch.setenv("KAIROS_ENV", "dev")
+    assert database_url_from_env() == DEV_DATABASE_URL
+    monkeypatch.setenv("AIHACKER_DATABASE_URL", "postgresql+psycopg://u:p@db:5432/other")
+    assert database_url_from_env() == "postgresql+psycopg://u:p@db:5432/other"

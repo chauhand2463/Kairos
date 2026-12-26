@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from aihacker_database import database_url_from_env
+
 
 def _worker_token_from_env() -> str | None:
     """Read the worker control token from an env var or a mounted secret file."""
@@ -55,10 +57,7 @@ class RunnerSettings:
     @classmethod
     def from_env(cls) -> RunnerSettings:
         return cls(
-            database_url=os.environ.get(
-                "AIHACKER_DATABASE_URL",
-                "postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker",
-            ),
+            database_url=database_url_from_env(),
             worker_url=os.environ.get("KAIROS_WORKER_URL", "http://127.0.0.1:8120"),
             worker_token=_worker_token_from_env(),
             object_root=Path(os.environ.get("KAIROS_OBJECT_ROOT", ".kairos/objects")),

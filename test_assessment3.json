@@ -1,9 +1,0 @@
-{
-  "name": "Test Assessment 3",
-  "target_origins": ["http://aegis-shop:8000"],
-  "allowed_paths": ["/"],
-  "approved_by": "test",
-  "expires_at": "2026-12-19T10:00:00Z",
-  "allow_private_ranges": true,
-  "allowed_private_cidrs": ["172.16.0.0/12"]
-}

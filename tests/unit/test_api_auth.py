@@ -11,6 +11,12 @@ from api.errors import install_error_handlers
 from api.settings import Settings
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict
+
+
+class _ValidationPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
 
 
 def _settings(token: str | None = "unit-token") -> Settings:
@@ -84,3 +90,19 @@ def test_auth_error_uses_api_error_shape() -> None:
         body = client.get("/protected").json()
     assert body["code"] == "UNAUTHORIZED"
     assert body["message"] == "valid API token required"
+
+
+def test_validation_error_names_fields_without_echoing_input() -> None:
+    app = _app(_settings())
+
+    @app.post("/submit")
+    def submit(payload: _ValidationPayload) -> dict[str, str]:
+        return {"name": payload.name}
+
+    with TestClient(app) as client:
+        response = client.post("/submit", json={"name": "ok", "extra": "hunter2-token-value"})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert "extra" in body["message"]
+    assert "hunter2-token-value" not in body["message"]

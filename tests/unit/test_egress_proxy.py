@@ -394,6 +394,19 @@ def test_proxy_app_requires_worker_token_for_control_routes() -> None:
     assert transport.requests == []
 
 
+def test_token_scope_rejects_a_different_port_scheme_or_host() -> None:
+    assert EgressProxy._scope_matches_origin(ORIGIN, ORIGIN)
+    assert not EgressProxy._scope_matches_origin(
+        "http://shop.example.test:8000", "http://shop.example.test:8001"
+    )
+    assert not EgressProxy._scope_matches_origin(
+        "https://shop.example.test:8000", "http://shop.example.test:8000"
+    )
+    assert not EgressProxy._scope_matches_origin(
+        "http://shop.example.test:8000", "http://other.example.test:8000"
+    )
+
+
 def test_https_connection_uses_pinned_ip_after_dns_rebind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

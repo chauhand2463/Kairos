@@ -256,7 +256,9 @@ def test_bounded_discovery_creates_one_passive_task_per_allowed_path() -> None:
     assert worker.execute_calls == []
     assert store.event_types == [
         "TASK_STATUS_CHANGED",
+        "OBSERVED_TARGET_DISCOVERED",
         "TASK_STATUS_CHANGED",
+        "OBSERVED_TARGET_DISCOVERED",
         "PASSIVE_TARGETS_DISCOVERED",
         # The lifecycle chain: AUTHENTICATION -> CONTEXT_BUILD -> PLANNING -> EXECUTION.
         "ASSESSMENT_STATE_CHANGED",
@@ -598,6 +600,72 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
         candidate_intent.action_id,
     ]
     assert store.assessment.state is AssessmentState.COMPLETED
+
+
+def test_later_observations_cannot_strand_a_pending_task_past_the_cap() -> None:
+    rules = sample_engagement_rules().model_copy(
+        update={
+            "target": sample_engagement_rules().target.model_copy(update={"allowed_paths": ["/"]})
+        }
+    )
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    seed_intent = build_intents(ASSESSMENT_ID, rules)[0]
+    request = b'{"method":"GET"}'
+    seed_response = _response_artifact(
+        b'<html><a href="/b.js">b</a><a href="/z-search">z</a></html>'
+    )
+    seed_evidence = _evidence_for_artifacts(seed_intent, request, seed_response, suffix="seed")
+    seed_observed = observed_targets(seed_evidence, seed_response, rules, now=UNIT_TEST_NOW)
+    b_intent = next(
+        intent
+        for intent in build_intents(ASSESSMENT_ID, rules, observed=seed_observed)
+        if intent.target.path == "/b.js"
+    )
+    b_response = _response_artifact(
+        "".join(f'<a href="/a{index}">{index}</a>' for index in range(8)).encode()
+    )
+    b_evidence = _evidence_for_artifacts(b_intent, request, b_response, suffix="b")
+    b_observed = observed_targets(b_evidence, b_response, rules, now=UNIT_TEST_NOW)
+    intents = build_intents(ASSESSMENT_ID, rules, limit=16, observed=[*seed_observed, *b_observed])
+    by_path = {intent.target.path: intent for intent in intents}
+    assert "/z-search" in by_path
+    artifacts = {
+        "raw/seed/request.json": request,
+        "raw/seed/response.json": seed_response,
+        "raw/b/request.json": request,
+        "raw/b/response.json": b_response,
+    }
+    responses = {
+        seed_intent.action_id: _worker_response(seed_intent, evidence_override=seed_evidence),
+        by_path["/b.js"].action_id: _worker_response(b_intent, evidence_override=b_evidence),
+    }
+    for path, intent in by_path.items():
+        if path in {"/", "/b.js"}:
+            continue
+        suffix = path.strip("/")
+        response = _response_artifact(b"<html></html>")
+        evidence = _evidence_for_artifacts(intent, request, response, suffix=suffix)
+        artifacts[f"raw/{suffix}/request.json"] = request
+        artifacts[f"raw/{suffix}/response.json"] = response
+        responses[intent.action_id] = _worker_response(intent, evidence_override=evidence)
+    worker = FakeWorkerClient(responses=responses)
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        worker,
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+
+    for _ in range(20):
+        if store.assessment.state in TERMINAL_ASSESSMENT_STATES:
+            break
+        assert runner.run_once() == 1
+
+    assert store.assessment.state is AssessmentState.COMPLETED
+    assert store.tasks
+    assert all(task.status is TaskStatus.SUCCEEDED for task in store.tasks.values())
+    executed = {ActionIntent.model_validate(call).target.path for call in worker.execute_calls}
+    assert "/z-search" in executed
 
 
 def _established(profile_id: str = "user_a") -> dict[str, Any]:

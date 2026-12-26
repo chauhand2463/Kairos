@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import os
@@ -12,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import httpx
+from pydantic import ValidationError
 from rich.markup import escape
 from rich.text import Text
 from textual import on
@@ -75,6 +77,7 @@ from contracts.enums import (
 from contracts.finding import Finding
 from contracts.proxy import ProxyExchange
 from contracts.reporting import FindingReplay, ReportArtifact
+from contracts.validation import validate_path
 from tui.client import (
     FakeKairosClient,
     HttpKairosClient,
@@ -635,6 +638,9 @@ class KairosModernSplash(KairosSplash):
         self._safe_dismiss()
 
 
+MAX_AUTHORIZATION_HOURS = 876_000
+
+
 class KairosApp(App[None]):
     """A live client of the Application API; no target or repository access."""
 
@@ -1177,17 +1183,17 @@ class KairosApp(App[None]):
                             id="create-auth-evidence",
                             placeholder="https://... or a document, e.g. SEC-1042",
                         )
-                with Vertical(classes="form-col"):
-                    yield Label("Domains to map (optional)", classes="field-label")
-                    yield Input(id="create-domains", placeholder="example.com, example.org")
-                    yield Label("Never touch these hosts", classes="field-label")
-                    yield Input(id="create-excluded", placeholder="pay.example.com")
-                    yield Static(
-                        f"[{TEXT_MUTED}]Looks for names below these domains before the scan. "
-                        f"Only the target origin above is visited; other hosts are listed, "
-                        f"not scanned.[/]",
-                        classes="form-hint",
-                    )
+                    with Vertical(classes="form-col"):
+                        yield Label("Domains to map (optional)", classes="field-label")
+                        yield Input(id="create-domains", placeholder="example.com, example.org")
+                        yield Label("Never touch these hosts", classes="field-label")
+                        yield Input(id="create-excluded", placeholder="pay.example.com")
+                        yield Static(
+                            f"[{TEXT_MUTED}]Looks for names below these domains before the scan. "
+                            f"Only the target origin above is visited; other hosts are listed, "
+                            f"not scanned.[/]",
+                            classes="form-hint",
+                        )
                 yield Static(id="create-preview", classes="preview-card")
                 with Horizontal(id="create-actions"):
                     yield Button("Create assessment", id="create-submit", variant="primary")
@@ -2149,6 +2155,7 @@ class KairosApp(App[None]):
     def _on_private_changed(self, event: Checkbox.Changed) -> None:
         cidr_input = self.query_one("#create-cidr", Input)
         cidr_input.disabled = not event.value
+        self._clear_create_note()
         self._update_create_preview()
 
     @on(
@@ -2158,6 +2165,7 @@ class KairosApp(App[None]):
         "#create-program-name, #create-auth-source, #create-policy-ref, #create-auth-evidence",
     )
     def _on_create_input_changed(self, _event: Input.Changed) -> None:
+        self._clear_create_note()
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-prof-passive, #create-prof-active, #create-prof-deep")
@@ -2174,6 +2182,7 @@ class KairosApp(App[None]):
         self._create_scan_profile = selected
         for bid, prof in profile_map.items():
             self.query_one(f"#{bid}", Button).set_class(prof is selected, "-active")
+        self._clear_create_note()
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-mode-lab, #create-mode-real_world")
@@ -2189,6 +2198,7 @@ class KairosApp(App[None]):
         self._create_engagement_type = selected
         for bid, mode in mode_map.items():
             self.query_one(f"#{bid}", Button).set_class(mode is selected, "-active")
+        self._clear_create_note()
         self._update_create_preview()
 
     @on(Button.Pressed, "#create-reset")
@@ -2218,53 +2228,133 @@ class KairosApp(App[None]):
             self.query_one(f"#{bid}", Button).set_class(
                 mode is self._create_engagement_type, "-active"
             )
+        self._clear_create_note()
         self._update_create_preview()
+
+    def _create_form_problem(self) -> tuple[str, str] | None:
+        """Return the first invalid create field and its selector, if any."""
+
+        name = self.query_one("#create-name", Input).value.strip()
+        if not name:
+            return "name is required", "#create-name"
+        if len(name) > 200:
+            return "name must be at most 200 characters", "#create-name"
+        origin = normalize_origin(self.query_one("#create-origin", Input).value)
+        if "*" in origin:
+            return "wildcard origins are not supported by this form", "#create-origin"
+        path = self.query_one("#create-path", Input).value.strip() or "/"
+        try:
+            validate_path(path)
+        except ValueError as exc:
+            return str(exc), "#create-path"
+        approver = self.query_one("#create-approver", Input).value.strip()
+        if not approver:
+            return "approved by is required", "#create-approver"
+        if len(approver) > 200:
+            return "approved by must be at most 200 characters", "#create-approver"
+        hours_raw = self.query_one("#create-hours", Input).value.strip() or "24"
+        try:
+            hours = int(hours_raw)
+        except ValueError:
+            return "authorization hours must be a whole number", "#create-hours"
+        if not 1 <= hours <= MAX_AUTHORIZATION_HOURS:
+            return (
+                f"authorization hours must be between 1 and {MAX_AUTHORIZATION_HOURS}",
+                "#create-hours",
+            )
+        allow_private = self.query_one("#create-private", Checkbox).value
+        cidr_raw = self.query_one("#create-cidr", Input).value.strip()
+        cidrs: list[str] = []
+        if allow_private:
+            if not cidr_raw:
+                return "an allowed private CIDR is required", "#create-cidr"
+            try:
+                ipaddress.ip_network(cidr_raw, strict=False)
+            except ValueError:
+                return "allowed private CIDR is not a valid network range", "#create-cidr"
+            cidrs = [cidr_raw]
+        target_kind, target_msg = classify_target_origin(
+            origin,
+            allow_private_ranges=allow_private,
+            allowed_private_cidrs=cidrs,
+        )
+        if target_kind in {"EMPTY", "INVALID", "BLOCKED", "PRIVATE_NEEDS_OPT_IN"}:
+            return target_msg, "#create-origin"
+        if self._create_engagement_type is EngagementType.LAB and (
+            problem := lab_mode_problem(origin, target_kind)
+        ):
+            return problem, "#create-origin"
+        domains = self._create_list("#create-domains")
+        excluded = self._create_list("#create-excluded")
+        if excluded and not domains:
+            return "hosts to leave alone need a domain to map", "#create-domains"
+        if self._create_engagement_type is EngagementType.REAL_WORLD:
+            missing = proof_problems(
+                program_name=self.query_one("#create-program-name", Input).value,
+                authorization_source=self.query_one("#create-auth-source", Input).value,
+                evidence_of_authorization=self.query_one("#create-auth-evidence", Input).value,
+                program_policy_reference=self.query_one("#create-policy-ref", Input).value,
+            )
+            if missing:
+                field = missing[0].split(" ", 1)[0]
+                selector = {
+                    "program_name": "#create-program-name",
+                    "authorization_source": "#create-auth-source",
+                    "evidence_of_authorization": "#create-auth-evidence",
+                    "program_policy_reference": "#create-policy-ref",
+                }.get(field, "#create-program-name")
+                return f"REAL_WORLD needs proof of permission: {missing[0]}", selector
+        return None
+
+    def _set_create_note(self, message: str, *, error: bool = False) -> None:
+        note = self.query_one("#create-note", Static)
+        if not message:
+            note.update("")
+            return
+        color = COLOR_DANGER if error else COLOR_SUCCESS
+        note.update(f"[{color}]{markup(message)}[/]")
+
+    def _clear_create_note(self) -> None:
+        if not self.is_running:
+            return
+        with contextlib.suppress(NoMatches):
+            self._set_create_note("")
+
+    def _create_failed(self, message: str, selector: str | None) -> None:
+        self._set_create_note(message, error=True)
+        self.notify(message or "invalid assessment form", severity="error", markup=False)
+        if selector is not None:
+            with contextlib.suppress(NoMatches):
+                self.query_one(selector, Input).focus()
 
     @on(Button.Pressed, "#create-submit")
     def _create_from_form(self) -> None:
+        problem = self._create_form_problem()
+        if problem is not None:
+            self._create_failed(*problem)
+            return
         name = self.query_one("#create-name", Input).value.strip()
         origin = normalize_origin(self.query_one("#create-origin", Input).value)
         path = self.query_one("#create-path", Input).value.strip() or "/"
         approver = self.query_one("#create-approver", Input).value.strip()
-        hours_raw = self.query_one("#create-hours", Input).value.strip() or "24"
+        hours = int(self.query_one("#create-hours", Input).value.strip() or "24")
         allow_private = self.query_one("#create-private", Checkbox).value
         cidr_raw = self.query_one("#create-cidr", Input).value.strip()
-        cidrs: list[str] = []
+        cidrs = [cidr_raw] if allow_private else []
+        domains = self._create_list("#create-domains")
+        excluded = self._create_list("#create-excluded")
+        categories = list(DEFAULT_ALLOWED_CATEGORIES)
+        if self._create_scan_profile is not ScanProfile.PASSIVE:
+            for cat in ("injection", "access_control"):
+                if cat not in categories:
+                    categories.append(cat)
+        constraints = EngagementConstraints(
+            allowed_categories=categories,
+            prohibited_categories=["denial_of_service", "persistence"],
+            destructive_testing=False,
+            state_modification=False,
+        )
         try:
-            hours = int(hours_raw)
-            if hours <= 0:
-                raise ValueError("authorization hours must be a positive integer")
-            if allow_private:
-                if not cidr_raw:
-                    raise ValueError("an allowed private CIDR is required")
-                ipaddress.ip_network(cidr_raw, strict=False)
-                cidrs = [cidr_raw]
-            target_kind, target_msg = classify_target_origin(
-                origin,
-                allow_private_ranges=allow_private,
-                allowed_private_cidrs=cidrs,
-            )
-            if target_kind == "BLOCKED":
-                raise ValueError(target_msg)
-            if self._create_engagement_type is EngagementType.LAB and (
-                problem := lab_mode_problem(origin, target_kind)
-            ):
-                raise ValueError(problem)
-            domains = self._create_list("#create-domains")
-            excluded = self._create_list("#create-excluded")
-            if excluded and not domains:
-                raise ValueError("hosts to leave alone need a domain to map")
-            categories = list(DEFAULT_ALLOWED_CATEGORIES)
-            if self._create_scan_profile is not ScanProfile.PASSIVE:
-                for cat in ("injection", "access_control"):
-                    if cat not in categories:
-                        categories.append(cat)
-            constraints = EngagementConstraints(
-                allowed_categories=categories,
-                prohibited_categories=["denial_of_service", "persistence"],
-                destructive_testing=False,
-                state_modification=False,
-            )
             request = CreateAssessmentRequest(
                 name=name,
                 target_origins=[origin],
@@ -2289,9 +2379,15 @@ class KairosApp(App[None]):
                 else None,
             )
             detail = self._client.create_assessment(request)
-        except (ValueError, KairosClientError) as exc:
-            self.notify(str(exc) or "invalid assessment form", severity="error", markup=False)
+        except ValidationError as exc:
+            errors = exc.errors()
+            message = errors[0].get("msg", "invalid assessment form") if errors else ""
+            self._create_failed(str(message).removeprefix("Value error, "), None)
             return
+        except (ValueError, KairosClientError) as exc:
+            self._create_failed(str(exc) or "invalid assessment form", None)
+            return
+        self._clear_create_note()
         self._refresh_all()
         self._select_assessment(detail.assessment.assessment_id)
         self.action_show_tab("assessments")
@@ -2369,6 +2465,12 @@ class KairosApp(App[None]):
             mapping += f" [{COLOR_WARNING}]except {markup(', '.join(excluded))}[/]"
         if warning:
             mapping += f"\n{warning}"
+        form_problem = self._create_form_problem()
+        readiness = (
+            f"[{COLOR_DANGER}]✗ {markup(form_problem[0])}[/]"
+            if form_problem is not None
+            else f"[{COLOR_SUCCESS}]✓ ready to create[/]"
+        )
         self.query_one("#create-preview", Static).update(
             f"[bold {ACCENT_CYAN}]AUTHORIZATION PREVIEW[/]\n"
             f"[{TEXT_SECONDARY}]Name:[/] [bold]{markup(name)}[/]   "
@@ -2381,7 +2483,8 @@ class KairosApp(App[None]):
             f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
             f"[{TEXT_SECONDARY}]Target check:[/] [bold {kind_color}]{markup(target_kind)}[/] "
             f"[{TEXT_SECONDARY}]— {markup(target_msg)}[/]\n"
-            f"[{TEXT_SECONDARY}]Mapping:[/] {mapping}"
+            f"[{TEXT_SECONDARY}]Mapping:[/] {mapping}\n"
+            f"[{TEXT_SECONDARY}]Readiness:[/] {readiness}"
         )
 
     # ------------------------------------------------------------------ helpers

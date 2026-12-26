@@ -20,6 +20,7 @@ from contracts.enums import ActionType, Decision, ErrorCode, ExecutionStatus, Ri
 from contracts.evidence import Evidence
 from contracts.execution import ExecutionResult
 from contracts.fakes import InMemorySecretStore
+from contracts.interfaces import StoredObject
 from contracts.policy import PolicyDecision
 from tests.unit.phase1_fakes import UNIT_TEST_NOW, InMemoryObjectStore, RecordingTransport
 from workers.control import ProxyClient, Worker, create_worker_app
@@ -262,6 +263,23 @@ def test_denied_forward_stores_request_only_and_blocks_execution() -> None:
     assert list(store.objects) == [
         f"raw/{ASSESSMENT_ID}/action_001/{sha256_hex(request_bytes)[:16]}/request.json"
     ]
+
+
+def test_worker_refuses_to_reference_bytes_the_store_did_not_confirm() -> None:
+    class WrongDigestStore(InMemoryObjectStore):
+        async def put(self, key: str, data: bytes, content_type: str) -> StoredObject:
+            stored = await super().put(key, data, content_type)
+            return StoredObject(
+                object_ref=stored.object_ref,
+                sha256="0" * 64,
+                size_bytes=stored.size_bytes,
+                content_type=content_type,
+            )
+
+    proxy, _ = _proxy_client(_response_payload()[0])
+    worker = Worker(proxy, WrongDigestStore(), _settings(), clock=UNIT_TEST_NOW)
+    with pytest.raises(RuntimeError, match="different digest"):
+        worker._store("raw/asmt_001/action_001/deadbeef/request.json", b"{}", "application/json")
 
 
 def test_unknown_proxy_error_code_falls_back_to_worker_failure() -> None:

@@ -305,6 +305,7 @@ def test_a_dripping_target_cannot_hold_a_request_open(
 def test_each_caller_waits_longer_than_the_one_it_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("KAIROS_PROXY_TIMEOUT", "KAIROS_RUNNER_WORKER_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AIHACKER_DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     worker = WorkerSettings.from_env()
     lease = _form().timeout_seconds + DEFAULT_CLAIM_LEASE_GRACE_SECONDS
     assert (

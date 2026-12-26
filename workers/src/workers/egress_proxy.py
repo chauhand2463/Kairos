@@ -905,19 +905,19 @@ class EgressProxy:
 
     @staticmethod
     def _scope_matches_origin(token_scope: str, request_origin: str) -> bool:
-        """True if the token's scope authorizes the request origin.
-
-        Exact match, or the token scope is a scheme://host:port prefix and the
-        request origin shares the same scheme and host (port may differ).
-        """
+        """True only if the token's scope is exactly the request origin (scheme, host, port)."""
         if token_scope == request_origin:
             return True
         try:
             scope_parts = urlsplit(token_scope)
             req_parts = urlsplit(request_origin)
+            return (scope_parts.scheme, scope_parts.hostname, scope_parts.port) == (
+                req_parts.scheme,
+                req_parts.hostname,
+                req_parts.port,
+            )
         except ValueError:
             return False
-        return scope_parts.scheme == req_parts.scheme and scope_parts.hostname == req_parts.hostname
 
     @staticmethod
     def _request_url(intent: ActionIntent, ip: str, host: str, port: int) -> str:

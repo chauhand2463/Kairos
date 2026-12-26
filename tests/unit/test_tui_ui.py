@@ -1087,6 +1087,56 @@ async def test_create_form_profile_selection_classification_and_loopback_rejecti
 
 
 @pytest.mark.asyncio
+async def test_create_form_rejects_invalid_input_before_calling_the_api() -> None:
+    client = FakeKairosClient.demo()
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.press("9")
+        await pilot.pause(0.1)
+        before = client.list_assessments().total
+
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        assert app.focused is app.query_one("#create-name", Input)
+        assert "name is required" in str(app.query_one("#create-note", Static).content)
+
+        app.query_one("#create-name", Input).value = "Form check"
+        app.query_one("#create-approver", Input).value = "owner"
+        app.query_one("#create-origin", Input).value = "http://crapi-web"
+        await pilot.pause(0.1)
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        assert "Allow private lab ranges" in str(app.query_one("#create-note", Static).content)
+        assert app.focused is app.query_one("#create-origin", Input)
+
+        app.query_one("#create-private", Checkbox).value = True
+        app.query_one("#create-origin", Input).value = "http://172.23.0.5:8000"
+        app.query_one("#create-path", Input).value = "admin"
+        await pilot.pause(0.1)
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        assert "start with '/'" in str(app.query_one("#create-note", Static).content)
+        assert app.focused is app.query_one("#create-path", Input)
+
+        app.query_one("#create-path", Input).value = "/"
+        app.query_one("#create-hours", Input).value = "99999999"
+        await pilot.pause(0.1)
+        assert "ready to create" not in str(app.query_one("#create-preview", Static).content)
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.1)
+        assert "between 1 and" in str(app.query_one("#create-note", Static).content)
+        assert app.focused is app.query_one("#create-hours", Input)
+        assert client.list_assessments().total == before
+
+        app.query_one("#create-hours", Input).value = "24"
+        await pilot.pause(0.1)
+        assert "ready to create" in str(app.query_one("#create-preview", Static).content)
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.2)
+        assert client.list_assessments().total == before + 1
+
+
+@pytest.mark.asyncio
 async def test_codex_splash_animation_stages_and_compact_responsiveness() -> None:
     from tui.theme import (
         render_codex_boot_steps,
