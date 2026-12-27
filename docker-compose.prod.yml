@@ -14,7 +14,9 @@
 #   - the API publishes only on loopback (127.0.0.1) for the Cloudflare Tunnel
 #     or a host reverse proxy;
 #   - no lab network exists. The egress proxy still enforces the engagement
-#     scope for every target connection.
+#     scope for every target connection;
+#   - KAIROS_IMAGE is the platform image and KAIROS_BROWSER_IMAGE is the
+#     separate image built from the Dockerfile `browser` target (ADR 024).
 #
 # Required secret files (override KAIROS_SECRETS_DIR if not ./deploy/secrets):
 #   postgres_password  password for the `aihacker` database role
@@ -46,6 +48,10 @@ networks:
     ipam:
       config:
         - subnet: 172.25.0.0/16
+  # The browser and the worker, nothing else (ADR 024).
+  browser-net:
+    driver: bridge
+    internal: true
 
 volumes:
   postgres_data:
@@ -235,6 +241,7 @@ services:
       KAIROS_WORKER_ID: ${KAIROS_WORKER_ID:-worker-1}
       KAIROS_VAULT_PATH: /data/vault/secrets.bin
       KAIROS_VAULT_KEY_PATH: /run/secrets/vault_key
+      KAIROS_BROWSER_URL: ws://browser:3000/
     secrets:
       - worker_token
       - vault_key
@@ -243,6 +250,7 @@ services:
       - kairos_vault:/data/vault
     networks:
       - worker-net
+      - browser-net
     depends_on:
       egress-proxy:
         condition: service_healthy
@@ -307,6 +315,30 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
+
+  # Opens pages that are made of scripts (ADR 024). It shares a network only
+  # with the worker, so it cannot reach a target, the proxy or the control
+  # plane, and it holds no password, session or evidence.
+  browser:
+    <<: *hardening
+    image: ${KAIROS_BROWSER_IMAGE:?set KAIROS_BROWSER_IMAGE to the published browser image, e.g. ghcr.io/owner/kairos-browser@sha256:...}
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    shm_size: 256m
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 512
+    networks:
+      - browser-net
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
 
   # Optional outbound-only public edge. Enable with:
   #   docker compose -f docker-compose.prod.yml --profile tunnel up -d

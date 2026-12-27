@@ -14,12 +14,14 @@
 - [x] Browser in its own container, fetched for by the worker - workers/src/workers/browser.py
 - [x] One new browser per visit, one visit per user and page
 - [x] Tested with a real browser - tests/e2e/test_browser.py
-- [ ] Browser in the production stack
+- [x] Browser in the production compose stack (`browser` on `browser-net`,
+      `KAIROS_BROWSER_IMAGE`; deploy workflow pushes the `browser` target) -
+      not deployed or verified on a real host
 
 ## Stage 4: ZAP (DONE code, BLOCKED live)
 - [x] ZAP Automation Framework report parser - workers/src/workers/zap_adapter.py
-- [ ] Docker Compose ZAP service
-- [ ] Execute ZAP traffic capture test (BLOCKED: ZAP/Java not installed offline)
+- [x] Docker Compose ZAP service (dev profile `browser`; nothing calls it yet)
+- [ ] Execute ZAP traffic capture test (BLOCKED: live ZAP execution is not wired)
 
 ## Stage 5: Langfuse (DONE code, BLOCKED live)
 - [x] Langfuse SDK integration with sanitization - workers/src/workers/langfuse.py
@@ -36,8 +38,9 @@
 - [ ] Populate tests/benchmark/
 - [ ] Execute tests (BLOCKED: no live infra)
 
-## Stage 8: Documentation and final validation (PENDING)
-- [ ] Reconcile ADRs 004, 005, 010
-- [ ] Docker Compose updates
-- [ ] .env.example
-- [ ] Run complete test suite
+## Stage 8: Documentation and final validation (PARTIAL)
+- [x] Reconcile ADRs 004, 005, 010; pgvector migration and evidence crash tests added
+- [x] Docker Compose updates (production browser service/network)
+- [x] .env.example checked (no new dev keys required)
+- [ ] Run complete test suite including live infrastructure (host suite run; live
+      ZAP, Langfuse, and two-role route-recall exits remain BLOCKED)

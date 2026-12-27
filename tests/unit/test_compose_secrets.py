@@ -88,6 +88,24 @@ def test_the_api_probe_uses_the_public_page(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", [DEV, PROD])
+def test_the_browser_reaches_only_the_worker_and_holds_no_secrets(name: str) -> None:
+    compose = _compose(name)
+    browser = compose["services"]["browser"]
+    assert browser["networks"] == ["browser-net"]
+    assert compose["networks"]["browser-net"].get("internal") is True
+    assert not browser.get("secrets")
+    assert not browser.get("volumes")
+    assert "ports" not in browser
+    joined = {
+        service
+        for service, item in compose["services"].items()
+        if "browser-net" in (item.get("networks") or [])
+    }
+    assert joined == {"browser", "worker"}
+    assert _environment(name, "worker")["KAIROS_BROWSER_URL"] == "ws://browser:3000/"
+
+
+@pytest.mark.parametrize("name", [DEV, PROD])
 def test_volumes_are_writable_for_the_service_user(name: str) -> None:
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
     prepared = dockerfile.split("RUN mkdir -p ", 1)[1].split("&& chown", 1)[0]

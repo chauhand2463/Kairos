@@ -125,6 +125,14 @@ def test_schema_contains_all_blueprint_tables(migrated_engine: Engine) -> None:
     assert "alembic_version" in names
 
 
+def test_pgvector_extension_is_enabled(migrated_engine: Engine) -> None:
+    with migrated_engine.connect() as connection:
+        installed = connection.execute(
+            text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
+        ).scalar_one_or_none()
+    assert installed == "vector"
+
+
 def test_upgrade_downgrade_upgrade_cycle(migrated_engine: Engine) -> None:
     run_migrations(migrated_engine, "downgrade")
     remaining = _table_names(migrated_engine)

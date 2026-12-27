@@ -55,20 +55,18 @@ A `VectorStore` or `Retriever` protocol isolates the retrieval engine from pgvec
 - Do not claim a retrieval quality level until it is measured on the labelled set. The blueprint's weights and targets are hypotheses, not established facts.
 - Revisit a dedicated vector store only with measured evidence and a new ADR. Any migration must preserve event and registry consistency and must not create dual writers.
 
-## Implementation status (2026-12-26)
+## Implementation status (2026-12-27)
 
-**Superseded in part.** The Phase 0 follow-up obligation to enable the pgvector extension in
-the development compose file and migrations was **not completed**. No migration creates the
-`pgvector` extension, no `vector` column exists, and no skill retrieval uses vector search.
+**Partially implemented.** `docker-compose.dev.yml` uses `pgvector/pgvector:pg16` as the
+Postgres image, and migration `s0t1u2v3w4x5` now runs `CREATE EXTENSION IF NOT EXISTS vector`
+(its downgrade drops the extension only if the current schema owns it, so isolated test
+schemas cannot remove the shared database's extension). `tests/integration/test_database.py`
+checks that the migration enables `vector`.
 
-- `docker-compose.dev.yml` uses `pgvector/pgvector:pg16` as the Postgres image, but the image
-  alone does not activate the extension; the extension must be created via `CREATE EXTENSION`
-  in a migration.
-- The registry/skill metadata tables exist (`skills`, `skill_versions`, `skill_sources`), but
-  no embedding tables or vector columns were added.
+- No embedding tables or `vector` columns exist yet, and no skill retrieval uses vector search.
+- Skill retrieval is not vector-backed. The `VectorStore`/`Retriever` protocol and an
+  in-memory fake (per ADR 004 decision) are not yet implemented.
 
-**Current replacement decision:** pgvector remains the intended initial vector store, but it is
-not operational in this increment. Skill retrieval is not vector-backed. The `VectorStore`/`Retriever`
-protocol and an in-memory fake (per ADR 004 decision) are not yet implemented. When pgvector is
-enabled, add a migration that runs `CREATE EXTENSION IF NOT EXISTS pgvector` and creates the
-embedding tables, then include the extension in the schema compatibility check.
+**Next step:** create embedding tables keyed by skill identity, version and embedding model,
+then add the `VectorStore`/`Retriever` protocol and include the extension and tables in the
+schema compatibility check.

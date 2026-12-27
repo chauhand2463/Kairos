@@ -71,6 +71,20 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
 
+      - name: Build and push the browser image
+        id: build_browser
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: browser
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}-browser:${{ github.sha }}
+            ${{ steps.image.outputs.name }}-browser:production
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
       - name: Install deploy key
         env:
           KAIROS_DEPLOY_SSH_KEY: ${{ secrets.KAIROS_DEPLOY_SSH_KEY }}
@@ -88,15 +102,17 @@ jobs:
           KAIROS_DEPLOY_USER: ${{ secrets.KAIROS_DEPLOY_USER }}
           KAIROS_DEPLOY_PATH: ${{ vars.KAIROS_DEPLOY_PATH || '/opt/kairos' }}
           KAIROS_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          KAIROS_BROWSER_IMAGE: ${{ steps.image.outputs.name }}-browser@${{ steps.build_browser.outputs.digest }}
         run: |
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
             "$KAIROS_DEPLOY_USER@$KAIROS_DEPLOY_HOST" \
             "set -eu
              cd '$KAIROS_DEPLOY_PATH'
              export KAIROS_IMAGE='$KAIROS_IMAGE'
+             export KAIROS_BROWSER_IMAGE='$KAIROS_BROWSER_IMAGE'
              docker compose -f docker-compose.prod.yml pull
              docker compose -f docker-compose.prod.yml run --rm api alembic upgrade head
-             docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy
+             docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy browser
              docker compose -f docker-compose.prod.yml ps"
 
       - uses: astral-sh/setup-uv@v5

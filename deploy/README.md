@@ -56,15 +56,17 @@ docker run --rm -v kairos_kairos_vault:/vault alpine rm /vault/secrets.key
 
 ## Image tag
 
-`docker-compose.prod.yml` requires `KAIROS_IMAGE` and should be a digest, not a
-mutable tag:
+`docker-compose.prod.yml` requires `KAIROS_IMAGE` (platform services) and
+`KAIROS_BROWSER_IMAGE` (the separate browser container built from the
+`Dockerfile` `browser` target), both as digests, not mutable tags:
 
 ```bash
 export KAIROS_IMAGE=ghcr.io/owner/kairos@sha256:<digest>
+export KAIROS_BROWSER_IMAGE=ghcr.io/owner/kairos-browser@sha256:<digest>
 ```
 
-The `deploy production` workflow resolves the pushed digest and exports it for
-the remote compose invocation. Do not deploy `:latest` by hand.
+The `deploy production` workflow resolves both pushed digests and exports them
+for the remote compose invocation. Do not deploy `:latest` by hand.
 
 ## What is deliberately absent
 

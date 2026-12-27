@@ -50,7 +50,10 @@ time, not a stream of browser traffic, and a page can send data around a proxy s
   logged out.
 - Chromium's own sandbox is off, because it needs rights the container does not have. The
   container is the boundary: no network, no rights, read-only files, one browser per visit.
-- The production stack has no browser yet, so its scans name the gap from point 7.
+- The production compose file wires a separate `browser` service and
+  `browser-net` (`KAIROS_BROWSER_IMAGE`), built from the `Dockerfile` `browser`
+  target. It has not been deployed or verified on a real host; a deployment of
+  the earlier platform-only stack still names the gap from point 7.
 
 ## Alternatives considered
 

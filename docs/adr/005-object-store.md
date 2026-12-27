@@ -61,7 +61,7 @@ The architecture decision is unchanged: the platform speaks the S3 API and treat
 - Phase 7: run backup and restore drills for object storage, define retention and legal-hold behavior, rotate encryption keys, scan uploads for size and content limits, and implement the orphan reaper with audit.
 - Do not claim that a stored hash proves an observation occurred. Integrity verification and evidence validation are separate controls.
 
-## Implementation status (2026-12-26)
+## Implementation status (2026-12-27)
 
 **Partially implemented.** MinIO is configured in `docker-compose.dev.yml` (via the
 `pgsty/silo` fork, per the 2026-11-29 implementation note) and the `ObjectStore` protocol with
@@ -69,11 +69,19 @@ an in-memory fake exists in `contracts.interfaces.ObjectStore`. The local conten
 (`evidence.object_store.LocalContentObjectStore`) is used for evidence bytes in production-like
 local runs; MinIO remains the development S3 target.
 
-**Not completed:**
-- Phase 2 follow-up: the temporary-write → hash → promote → verify → transactional-commit
-  capture path, and the crash test proving no half-committed evidence, are not implemented.
-- Redacted derivatives are stored under separate keys, but the object store's `ObjectStore`
-  protocol is not yet wired end-to-end through the browser worker evidence path.
+- Phase 2 capture path: `LocalContentObjectStore.put` writes to a hidden temporary file,
+  re-reads and verifies the SHA-256, promotes it atomically (`replace`), then writes the
+  metadata sidecar; the worker writes objects before the runner commits execution, evidence
+  and audit rows in one PostgreSQL transaction.
+- Crash tests: `tests/unit/test_object_store.py` proves a failed promotion leaves no partial
+  object at the object key; `tests/integration/test_evidence_capture_crash.py` kills a child
+  process after object promotion and flushed metadata writes but before commit, and proves
+  there are no `evidence` or `audit_events` rows and no leftover temporary files.
+- Redacted derivatives are stored under separate keys.
+
+**Not completed:** the `ObjectStore` protocol is still local-filesystem backed in production
+deployments; an S3/MinIO implementation and the controlled orphan sweep are not implemented.
 
 **Current replacement decision:** MinIO remains the development object store behind the S3 API.
-Production uses the S3-compatible interface; no code change is required to swap the backend.
+Production uses the local content-addressed store on a named volume; swapping to S3 requires an
+S3-backed `ObjectStore` implementation.

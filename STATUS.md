@@ -8,14 +8,14 @@ and known stubs belong here, not in code comments.
 
 Quality gates all green on a fresh clone:
 
-- `uv run ruff check .` — passed (326 files)
-- `uv run ruff format --check .` — passed (326 files)
+- `uv run ruff check .` — passed (329 files)
+- `uv run ruff format --check .` — passed (329 files)
 - `uv run mypy --strict` on all service/contract/worker source trees — passed
   (150 source files)
 - `uv run lint-imports` — kept rules hold, none broken
 - `uv run python scripts/run_gitleaks.py` — no secrets leaked
 - `uv run pytest -q tests/unit tests/security tests/e2e tests/benchmark` —
-  **1058 passed, 3 skipped**
+  **1061 passed, 3 skipped**
   - `tests/unit/test_pdf_render_real.py` (native Pango/Cairo not installed)
   - live ZAP e2e, live Langfuse e2e (skipped without env vars; Langfuse live test
     passes with `.env` loaded)
@@ -39,14 +39,17 @@ stacks, lab targets (Juice Shop, crAPI, Aegis Shop), skill lint pipeline.
 - 2A egress proxy — done (default-deny, DNS pinning, range blocking, budgets,
   rate limits, full request logging)
 - 2B browser — done in the dev stack (ADR 024): it has no network, and the worker fetches
-  every page for it through the egress proxy. The production stack has no browser yet
+  every page for it through the egress proxy. Production compose now wires a separate
+  `browser` service on `browser-net` (`KAIROS_BROWSER_IMAGE`, built from the Dockerfile
+  `browser` target and pushed by the deploy workflow); not deployed or verified on a host
 - 2C authentication manager — done (profiles, login recipes, session probes,
   expiry detection, isolated contexts)
 - 2D discovery — partial (passive discovery, route/form/parameter/object
   inventory work; forms that send to another origin are not listed; addresses that
   scripts ask for are found, see "Lab check" below)
 - 2E evidence capture — done (content-addressed store, atomic commit, redaction,
-  evidence viewer); transactional capture crash test not yet implemented
+  evidence viewer); crash test added (object promotion failure and killed process
+  before metadata commit leave no half-committed evidence)
 - 2F context model — partial (normalized endpoints, objects, ownership exist;
   the Phase 2 exit gate — anonymous + two-role maps of Juice Shop and Aegis
   Shop at >=90% route recall against ground truth — is NOT demonstrated)
@@ -83,10 +86,12 @@ addresses are hidden before sending. Credentials live in the gitignored `.env` o
   integrity mismatch (fixed).
 - `services/correlation/src/correlation/cvss.py` — missing-security-headers now
   scores non-zero CVSS (fixed).
-- ADR 004: pgvector image used but extension not enabled in migrations.
-- ADR 005: MinIO configured; transactional capture crash test not implemented.
-- ADR 010: dev compose now reports `local-durable-runner` (temporal override
-  removed).
+- ADR 004: pgvector extension enabled in migrations; embedding tables and the
+  `VectorStore`/`Retriever` protocol are still not implemented.
+- ADR 005: MinIO configured in dev; production uses the local content-addressed
+  store; transactional capture crash tests are implemented.
+- ADR 010: dev compose reports `local-durable-runner`; Temporal workflow adapter
+  is still deferred.
 
 ## Test suites
 

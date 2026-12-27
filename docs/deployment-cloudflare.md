@@ -99,7 +99,9 @@ process even if the edge is misconfigured.
 
 The production stack is `docker-compose.prod.yml`. It publishes only
 `127.0.0.1:${KAIROS_API_PORT:-8000}`, runs the API/runner/worker/proxy from a
-published image (`KAIROS_IMAGE`, a digest in practice) and reads database and
+published image (`KAIROS_IMAGE`, a digest in practice), runs a separate browser
+container (`KAIROS_BROWSER_IMAGE`, built from the `Dockerfile` `browser` target)
+on an internal network shared only with the worker, and reads database and
 control tokens from Docker secrets. There is no lab network and no source bind
 mount.
 
@@ -107,8 +109,9 @@ Create the secret files described in `deploy/README.md`, then:
 
 ```bash
 export KAIROS_IMAGE=ghcr.io/owner/kairos@sha256:<digest>
+export KAIROS_BROWSER_IMAGE=ghcr.io/owner/kairos-browser@sha256:<digest>
 docker compose -f docker-compose.prod.yml run --rm api alembic upgrade head
-docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy
+docker compose -f docker-compose.prod.yml up -d --wait api runner worker egress-proxy browser
 # Optional outbound-only public edge:
 docker compose -f docker-compose.prod.yml --profile tunnel up -d cloudflared
 ```
@@ -170,12 +173,13 @@ enabled, a missing URL/token or a failing readiness check fails the run.
 `.github/workflows/deploy.yml` is the manual deployment path:
 
 1. Requires the `production` GitHub Environment approval.
-2. Builds and pushes the image to GHCR by digest
-   (`ghcr.io/<owner>/<repo>@sha256:...`; the name is lowercased in the job).
+2. Builds and pushes the platform image and the `browser` target to GHCR by
+   digest (`ghcr.io/<owner>/<repo>@sha256:...` and
+   `ghcr.io/<owner>/<repo>-browser@sha256:...`; the name is lowercased in the job).
 3. Copies the deploy key to an ephemeral runner and verifies the host against
    the pinned `KAIROS_DEPLOY_KNOWN_HOSTS` (no `ssh-keyscan`).
 4. On the host: `docker compose pull`, `alembic upgrade head`,
-   `up -d --wait api runner worker egress-proxy`, then `ps`.
+   `up -d --wait api runner worker egress-proxy browser`, then `ps`.
 5. Runs `scripts/check_public_api.py` against `KAIROS_PUBLIC_API_URL`; a
    non-200 `/readyz`, a missing `401` or a damaged audit log fails the job.
 

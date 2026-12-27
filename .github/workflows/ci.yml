@@ -235,6 +235,7 @@ jobs:
       - name: Validate the production compose file
         env:
           KAIROS_IMAGE: ghcr.io/example/kairos:ci
+          KAIROS_BROWSER_IMAGE: ghcr.io/example/kairos-browser:ci
         run: docker compose -f docker-compose.prod.yml config --quiet
       - name: Deployment smoke checks are covered by unit tests
         run: uv run pytest -q tests/unit/test_public_api_smoke.py
