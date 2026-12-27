@@ -11,6 +11,7 @@ from aihacker_database import UnitOfWorkFactory, make_engine, make_session_facto
 from orchestrator.model_provider import DEFAULT_MODEL_TASK_KIND, build_configured_model_provider
 from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
+from orchestrator.tracing import LangfuseTracer
 from orchestrator.worker_client import WorkerClient
 
 
@@ -33,6 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         worker,
         object_store=LocalContentObjectStore(settings.object_root),
         model_provider=build_configured_model_provider(task_kind=DEFAULT_MODEL_TASK_KIND),
+        tracer=LangfuseTracer.from_env(),
     )
     if args.once:
         print(f"advanced={runner.run_once()}")

@@ -13,12 +13,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from workers.langfuse import (
-    LangfuseConfig,
-    LangfuseTracer,
-    langfuse_config_from_env,
-    sanitize_metadata,
-)
 from workers.route_recall import (
     RouteObservation,
     RouteOracleEntry,
@@ -29,19 +23,9 @@ from workers.zap_adapter import parse_zap_report
 
 ZAP_URL = os.environ.get("ZAP_BASE_URL")
 ZAP_API_KEY = os.environ.get("ZAP_API_KEY")
-LANGFUSE_READY = bool(
-    os.environ.get("LANGFUSE_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
-    and os.environ.get("LANGFUSE_PUBLIC_KEY")
-    and os.environ.get("LANGFUSE_SECRET_KEY")
-)
-
 requires_zap = pytest.mark.skipif(
     not (ZAP_URL and ZAP_API_KEY),
     reason="ZAP base URL/API key not configured (live ZAP integration)",
-)
-requires_langfuse = pytest.mark.skipif(
-    not LANGFUSE_READY,
-    reason="Langfuse credentials not configured (live trace ingestion)",
 )
 
 
@@ -99,75 +83,6 @@ async def test_zap_passive_scan_reaches_live_zap() -> None:
             timeout=10.0,
         )
     assert resp.status_code == 200
-
-
-# ---------------------------------------------------------------------------
-# Langfuse integration (Stage 5)
-# ---------------------------------------------------------------------------
-
-
-def test_langfuse_config_from_env_disabled_by_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Langfuse is disabled unless explicitly enabled with credentials."""
-    for key in ("LANGFUSE_ENABLED", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
-        monkeypatch.delenv(key, raising=False)
-    config = langfuse_config_from_env()
-    assert config.enabled is False
-
-
-def test_langfuse_tracer_sanitizes_before_send() -> None:
-    """Credentials and secrets are redacted before any Langfuse metadata."""
-    config = LangfuseConfig(
-        enabled=True,
-        public_key="pk",
-        secret_key="sk",
-        base_url="http://localhost",
-        environment="test",
-        release="0.1.0",
-        sample_rate=1.0,
-    )
-    tracer = LangfuseTracer(config)
-    cleaned = sanitize_metadata(
-        {"password": "hunter2", "safe": "value", "authorization": "Bearer tok"}
-    )
-    assert cleaned["password"] == "[REDACTED]"
-    assert cleaned["authorization"] == "[REDACTED]"
-    assert cleaned["safe"] == "value"
-    tracer.close()
-
-
-@requires_langfuse
-def test_langfuse_trace_hierarchy_sends_real_trace() -> None:
-    """Live test: create an engagement trace, role session, navigation,
-    route-discovery, ZAP passive-scan and route-recall events, then verify the
-    trace exists in Langfuse. Skipped without credentials."""
-    tracer = LangfuseTracer()
-    with (
-        tracer.engagement_trace(
-            "eng_e2e_001", "http://aegis-shop:8000", metadata={"target": "aegis-shop"}
-        ) as root,
-        tracer.browser_worker_span("playwright-chromium"),
-        tracer.role_session_span("role1"),
-    ):
-        tracer.record_authentication("role1", success=True)
-        tracer.record_navigation("http://aegis-shop:8000/", status_code=200)
-        tracer.record_route_discovery(
-            "GET aegis-shop:8000/search?q=shirt",
-            provenance="anchor_link",
-            role="role1",
-        )
-        tracer.record_zap_passive_scan(alert_count=3)
-        tracer.record_route_recall(
-            "role1",
-            recall=1.0,
-            expected_count=5,
-            discovered_count=5,
-        )
-        tracer.score_recall("role1", recall=1.0)
-        tracer.record_evidence_finalization(evidence_count=10, integrity_verified=True)
-        root.update(output={"status": "ok"})
-    tracer.close()
 
 
 # ---------------------------------------------------------------------------

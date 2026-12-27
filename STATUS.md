@@ -15,10 +15,9 @@ Quality gates all green on a fresh clone:
 - `uv run lint-imports` — kept rules hold, none broken
 - `uv run python scripts/run_gitleaks.py` — no secrets leaked
 - `uv run pytest -q tests/unit tests/security tests/e2e tests/benchmark` —
-  **1061 passed, 3 skipped**
+  **1049 passed, 2 skipped**
   - `tests/unit/test_pdf_render_real.py` (native Pango/Cairo not installed)
-  - live ZAP e2e, live Langfuse e2e (skipped without env vars; Langfuse live test
-    passes with `.env` loaded)
+  - live ZAP e2e (skipped without env vars)
   - `tests/e2e/test_browser.py` needs an installed Chrome or Edge; CI fails without one
 - `uv run pytest -q tests/integration` — requires `AIHACKER_TEST_DATABASE_URL` and a reachable Postgres
 - `docker compose -f docker-compose.dev.yml config --quiet` — exit 0
@@ -70,11 +69,9 @@ Lab check (2026-12-27, Aegis Shop started inside a test, two users, passive scan
 - fixed twin, with the browser: the same requests get 403 and nothing is reported for them.
 Admin pages open to normal users (`aegis-002`) have no check yet.
 
-Langfuse: SDK v5 integration (`workers/src/workers/langfuse.py`) that nothing calls
-since the old browser code was removed, so no scan sends traces.
-The SDK is not a dependency and the worker network has no route out. One
-manual run with made-up values reached Langfuse on 2026-12-27. Values inside web
-addresses are hidden before sending. Credentials live in the gitignored `.env` only.
+Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
+and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no
+real account has received a trace of a real scan yet.
 
 ## Known gaps (tracked as findings)
 
@@ -101,4 +98,4 @@ addresses are hidden before sending. Credentials live in the gitignored `.env` o
 | Security | `tests/security` | passed |
 | Integration | `tests/integration` | requires Postgres + `AIHACKER_TEST_DATABASE_URL` |
 | Benchmark | `tests/benchmark` | empty; the recall arithmetic is tested in `tests/unit/test_route_recall.py` |
-| E2E | `tests/e2e` | browser and offline Phase 2 tests passed; live ZAP/Langfuse tests skip without env vars (Langfuse live test verified with `.env`) |
+| E2E | `tests/e2e` | browser and offline Phase 2 tests passed; the live ZAP test skips without env vars |

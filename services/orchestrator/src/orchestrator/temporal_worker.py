@@ -23,6 +23,7 @@ from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
 from orchestrator.temporal_activities import AssessmentActivities
 from orchestrator.temporal_workflow import DEFAULT_POLL_SECONDS, AssessmentWorkflow
+from orchestrator.tracing import LangfuseTracer
 from orchestrator.worker_client import WorkerClient
 from orchestrator.workflow_engine import ensure_assessment_workflow
 
@@ -103,6 +104,7 @@ def _build_runner(settings: RunnerSettings) -> tuple[UnitOfWorkFactory, Phase1Ru
         worker_client,
         object_store=LocalContentObjectStore(settings.object_root),
         model_provider=build_configured_model_provider(task_kind=DEFAULT_MODEL_TASK_KIND),
+        tracer=LangfuseTracer.from_env(),
     )
     return factory, runner
 

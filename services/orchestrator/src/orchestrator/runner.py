@@ -88,6 +88,7 @@ from orchestrator.state_machine import (
     InvalidAssessmentTransition,
     require_transition,
 )
+from orchestrator.tracing import LangfuseTracer, scan_spans
 from orchestrator.worker_client import WorkerClient, WorkerUnavailable
 from verification import (
     DeterministicEvidenceValidator,
@@ -129,6 +130,20 @@ def _claim_is_active(task: Task, intent: ActionIntent, now: datetime) -> bool:
 def deterministic_id(prefix: str, *parts: object) -> str:
     digest = sha256_hex(canonical_json_bytes(list(parts)))[:20]
     return f"{prefix}_{digest}"
+
+
+def _call_details(result: LoopResult) -> dict[str, Any]:
+    """Which prompt an AI call used and what it cost."""
+
+    request, response = result.model_request, result.model_response
+    if request is None or response is None:
+        return {}
+    return {
+        "response_id": response.response_id,
+        "prompt_id": request.prompt_id,
+        "prompt_version": request.prompt_version,
+        "cost_usd": response.metadata.get("cost_usd"),
+    }
 
 
 def _object_key(ref: str) -> str:
@@ -265,6 +280,7 @@ class Phase1Runner:
         object_reader: Callable[[str], bytes] | None = None,
         hypothesis_loop: HypothesisLoop | None = None,
         model_provider: ModelProvider | None = None,
+        tracer: LangfuseTracer | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._worker = worker
@@ -273,6 +289,7 @@ class Phase1Runner:
         self._object_reader = object_reader
         self._hypothesis_loop = hypothesis_loop or HypothesisLoop()
         self._model_provider = model_provider
+        self._tracer = tracer
 
     def run_once(self, *, limit: int = 50) -> int:
         """Process up to ``limit`` assessments once; return the number advanced."""
@@ -297,6 +314,25 @@ class Phase1Runner:
                 time.sleep(poll_seconds)
 
     def process(self, row: AssessmentRow) -> bool:
+        advanced = self._advance(row)
+        if advanced and self._tracer is not None:
+            self._send_trace(row.assessment.assessment_id, self._tracer)
+        return advanced
+
+    def _send_trace(self, assessment_id: str, tracer: LangfuseTracer) -> None:
+        """Send a scan that just ended to Langfuse. No scan fails because of it."""
+
+        try:
+            with self._uow_factory() as unit:
+                current = unit.assessments.get(assessment_id)
+                if current is None or current.assessment.state not in TERMINAL_ASSESSMENT_STATES:
+                    return
+                spans = scan_spans(unit, current, self._clock())
+            tracer.send(spans)
+        except Exception:
+            logger.warning("no Langfuse trace for %s", assessment_id, exc_info=True)
+
+    def _advance(self, row: AssessmentRow) -> bool:
         state = row.assessment.state
         if row.paused:
             return False
@@ -1794,6 +1830,7 @@ class Phase1Runner:
                         "rejected": result.rejected,
                         "model_used": result.model_used,
                         "notes": list(result.notes),
+                        **_call_details(result),
                     },
                 )
             )

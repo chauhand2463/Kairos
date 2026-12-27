@@ -327,6 +327,9 @@ class FakeExecutionRepository:
         self._store.executions[result.execution_id] = result
         return result
 
+    def action_types(self, assessment_id: str) -> dict[str, str]:
+        return {}
+
 
 class FakeAuthProfileRepository:
     def __init__(self, store: InMemoryWorkflowStore) -> None:
@@ -376,6 +379,9 @@ class FakeEvidenceRepository:
             for evidence in self._store.evidence.values()
             if evidence.assessment_id == assessment_id
         ]
+
+    def count(self, assessment_id: str) -> int:
+        return len(self.list(assessment_id))
 
 
 class FakeRouteRepository:
@@ -582,6 +588,9 @@ class FakeFindingRepository:
             for finding in self._store.findings_by_id.values()
             if finding.assessment_id == assessment_id
         ]
+
+    def count(self, assessment_id: str) -> int:
+        return len(self.list(assessment_id))
 
 
 class FakeHypothesisRepository:

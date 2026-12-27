@@ -73,6 +73,9 @@ secrets:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/vault_key
   tunnel_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/tunnel_token
+  # Optional: empty unless Langfuse is used.
+  langfuse_secret_key:
+    file: ${LANGFUSE_SECRET_KEY_FILE:-/dev/null}
 
 x-hardening: &hardening
   restart: unless-stopped
@@ -197,10 +200,16 @@ services:
       KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_RUNNER_POLL_SECONDS: ${KAIROS_RUNNER_POLL_SECONDS:-1}
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY_FILE: /run/secrets/langfuse_secret_key
+      LANGFUSE_ENVIRONMENT: ${LANGFUSE_ENVIRONMENT:-production}
     secrets:
       - pgpass
       - worker_token
       - token_signing_key
+      - langfuse_secret_key
     volumes:
       - kairos_objects:/data/objects
     networks:

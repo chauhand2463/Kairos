@@ -46,6 +46,11 @@ called by workers, and it is not reachable from lab networks.
    in-process `UsageLedger` for cost accounting; it is **not** persisted to the
    database in this increment. Tracing failure does not change a model response
    or a finding.
+   Changed 2026-12-27: the runner sends the traces, not the gateway, whose version
+   also sent the prompt and the answer. It sends one trace per finished scan, made of
+   database records: ids, states, counts, models and times. Target addresses, user
+   names, prompts, answers and reason texts are never sent. The address is
+   `LANGFUSE_BASE_URL`, never data from a scan.
 7. **Structural guard.** `import-linter` forbids `httpx` in packages that have
    no business making outbound calls (contracts, policy, evidence, agents,
    skills, database, verification, correlation, reporting). The allowed

@@ -17,6 +17,7 @@ manager) before `docker compose -f docker-compose.prod.yml up`:
 | `secrets/token_signing_key` | HMAC key for the short-lived tokens that the runner signs and the egress proxy checks. The worker does not get it. |
 | `secrets/vault_key` | Key that encrypts the stored login credentials. Never replace it while the vault exists. |
 | `secrets/tunnel_token` | Cloudflare Tunnel token (only for `--profile tunnel`). |
+| `secrets/langfuse_secret_key` | Optional: Langfuse secret key. Also set `LANGFUSE_SECRET_KEY_FILE` to its path, `LANGFUSE_ENABLED=true` and `LANGFUSE_PUBLIC_KEY` (see `docs/langfuse-integration.md`). |
 
 On Linux:
 

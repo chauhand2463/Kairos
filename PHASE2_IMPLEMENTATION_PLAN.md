@@ -23,10 +23,9 @@
 - [x] Docker Compose ZAP service (dev profile `browser`; nothing calls it yet)
 - [ ] Execute ZAP traffic capture test (BLOCKED: live ZAP execution is not wired)
 
-## Stage 5: Langfuse (DONE code, BLOCKED live)
-- [x] Langfuse SDK integration with sanitization - workers/src/workers/langfuse.py
-- [x] Trace hierarchy implementation
-- [ ] Execute Langfuse trace test (BLOCKED: no Langfuse credentials/endpoint offline)
+## Stage 5: Langfuse (DONE code, live check open)
+- [x] One trace per finished scan - services/orchestrator/src/orchestrator/tracing.py
+- [ ] Check a trace of a real scan in a real Langfuse account
 
 ## Stage 6: Route recall (DONE code)
 - [x] Route oracle + canonicalization + recall calculation (pure, testable)
