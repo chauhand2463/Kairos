@@ -70,22 +70,10 @@ class ProviderConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class LangfuseConfig:
-    host: str
-    public_key: str = field(repr=False)
-    secret_key: str = field(repr=False)
-    timeout_seconds: float = 10.0
-
-    def __repr__(self) -> str:  # pragma: no cover - defensive
-        return f"LangfuseConfig(host={self.host!r}, credentials_configured=True)"
-
-
-@dataclass(frozen=True, slots=True)
 class GatewaySettings:
     providers: tuple[ProviderConfig, ...]
     primary: str
     fallbacks: tuple[str, ...]
-    langfuse: LangfuseConfig | None = None
 
     def __post_init__(self) -> None:
         if not self.providers:
@@ -152,22 +140,4 @@ class GatewaySettings:
             for item in _env(source, "KAIROS_MODEL_FALLBACKS", "").split(",")
             if item.strip()
         )
-        langfuse = _langfuse_from_env(source)
-        return cls(
-            providers=tuple(providers), primary=primary, fallbacks=fallbacks, langfuse=langfuse
-        )
-
-
-def _langfuse_from_env(env: Mapping[str, str]) -> LangfuseConfig | None:
-    host = _env(env, "KAIROS_LANGFUSE_HOST", "")
-    public_key = _env(env, "KAIROS_LANGFUSE_PUBLIC_KEY", "")
-    secret_key = _env(env, "KAIROS_LANGFUSE_SECRET_KEY", "")
-    enabled = _env(env, "KAIROS_LANGFUSE_ENABLED", "true").lower() in {"1", "true", "yes"}
-    if not enabled or not (host and public_key and secret_key):
-        return None
-    return LangfuseConfig(
-        host=host.rstrip("/"),
-        public_key=public_key,
-        secret_key=secret_key,
-        timeout_seconds=_env_float(env, "KAIROS_LANGFUSE_TIMEOUT_SECONDS", 10.0),
-    )
+        return cls(providers=tuple(providers), primary=primary, fallbacks=fallbacks)

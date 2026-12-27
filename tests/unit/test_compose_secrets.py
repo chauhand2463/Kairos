@@ -114,3 +114,13 @@ def test_volumes_are_writable_for_the_service_user(name: str) -> None:
             source, target = volume.split(":")[:2]
             if source in {"kairos_objects", "kairos_vault"}:
                 assert target in prepared.split(), f"{service}: {target}"
+
+
+@pytest.mark.parametrize("name", [DEV, PROD])
+def test_only_the_runner_can_send_traces_to_langfuse(name: str) -> None:
+    holders = {
+        service
+        for service in _compose(name)["services"]
+        if any("LANGFUSE" in key for key in _environment(name, service))
+    }
+    assert holders == {"runner"}

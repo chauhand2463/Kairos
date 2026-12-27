@@ -7,6 +7,7 @@ talk in memory, and the target is a small scripted shop.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -27,13 +28,16 @@ from api.settings import Settings
 from evidence.object_store import LocalContentObjectStore
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from orchestrator.model_provider import model_provider_from_store
 from orchestrator.runner import Phase1Runner
+from orchestrator.tracing import LangfuseTracer
 from orchestrator.worker_client import WorkerClient
 from policy_engine.secrets import EncryptedLocalSecretStore
 from sqlalchemy import Engine, func, select, table, text
 
 from aihacker_database import UnitOfWorkFactory, make_session_factory
 from contracts.enums import AssessmentState
+from model_gateway import ProviderProfile, ProviderStore, RoutingConfig
 from tests.fixtures.browser import browser_server  # noqa: F401
 from tests.fixtures.samples import REAL_WORLD_PROOF
 from workers.control import ProxyClient, create_worker_app
@@ -308,6 +312,77 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
     for secret in (*PASSWORDS.values(), *SESSIONS.values()):
         assert secret not in saved
         assert quote_plus(secret) not in saved
+
+
+def test_a_scan_is_one_trace_in_langfuse_without_the_customers_data(
+    platform: Platform, tmp_path: Path
+) -> None:
+    sent: list[bytes] = []
+    asked: list[bytes] = []
+
+    def langfuse(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={})
+
+    def ai(request: httpx.Request) -> httpx.Response:
+        asked.append(request.content)
+        answer = {"message": {"content": '{"hypotheses": [], "note": "the answer"}'}}
+        usage = {"prompt_tokens": 11, "completion_tokens": 7}
+        return httpx.Response(200, json={"choices": [answer], "usage": usage})
+
+    # The AI as the app saves it: that one had no tracing at all before.
+    keys = EncryptedLocalSecretStore(tmp_path / "ai.bin", tmp_path / "ai.key")
+    asyncio.run(keys.put("secret://providers/glm/api_key", "ai-key-value"))
+    profile = ProviderProfile(
+        provider_id="glm",
+        display_name="GLM",
+        kind="openai_compatible",
+        base_url="https://ai.example.test",
+        api_key_ref="secret://providers/glm/api_key",
+    )
+    ProviderStore(tmp_path / "providers.json").save(
+        {"glm": profile}, RoutingConfig(default_provider_id="glm", default_model_id="glm-test")
+    )
+    platform.runner._model_provider = model_provider_from_store(
+        tmp_path / "providers.json", secret_store=keys, transport=httpx.MockTransport(ai)
+    )
+    platform.runner._tracer = LangfuseTracer(
+        "https://langfuse.example.test",
+        "pk-test",
+        "sk-test",
+        environment="lab",
+        transport=httpx.MockTransport(langfuse),
+    )
+
+    assessment_id = platform.scan(PASSWORDS)
+
+    assert len(asked) == 1
+    (body,) = sent
+    spans = json.loads(body)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    values = [
+        {item["key"]: item["value"]["stringValue"] for item in span["attributes"]} for span in spans
+    ]
+    assert {span["traceId"] for span in spans} == {spans[0]["traceId"]}
+    ids = [span["spanId"] for span in spans]
+    assert len(set(ids)) == len(ids)
+    assert "parentSpanId" not in spans[0]
+    assert all(span["parentSpanId"] in ids for span in spans[1:])
+    assert all(item["langfuse.environment"] == "lab" for item in values)
+    with platform.factory() as unit:
+        tasks, actions = len(unit.tasks.list(assessment_id)), unit.executions.count(assessment_id)
+    kinds = [item["langfuse.observation.type"] for item in values]
+    assert actions > 0
+    assert (kinds.count("span"), kinds.count("tool")) == (tasks, actions)
+    assert {span["name"] for span in spans} >= {"HTTP_REQUEST", "model-call"}
+    call = values[kinds.index("generation")]
+    assert call["langfuse.observation.model.name"] == "glm-test"
+    assert json.loads(call["langfuse.observation.usage_details"]) == {"input": 11, "output": 7}
+    assert call["langfuse.observation.metadata.prompt_id"] == "kairos.surface_review"
+
+    prompt = json.loads(asked[0])["messages"][0]["content"]
+    private = ["shop.example.test", "/api/", "two users", *PASSWORDS, *PASSWORDS.values()]
+    for text_ in (*private, *SESSIONS.values(), "ai-key-value", "the answer", prompt[:40]):
+        assert text_ not in body.decode()
 
 
 def test_the_shared_order_is_found_in_a_page_made_of_scripts(

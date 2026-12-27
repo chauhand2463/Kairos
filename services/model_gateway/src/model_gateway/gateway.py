@@ -32,12 +32,6 @@ from model_gateway.providers import (
     ProviderError,
 )
 from model_gateway.settings import GatewaySettings
-from model_gateway.tracing import (
-    GenerationTrace,
-    LangfuseTracer,
-    NullTracer,
-    Tracer,
-)
 
 _TEXT_SCHEMAS = frozenset({"text", "none", "plain_text", "string"})
 
@@ -96,7 +90,6 @@ class ModelGateway:
         providers: Sequence[ChatProvider],
         prompts: InMemoryPromptLibrary,
         *,
-        tracer: Tracer | None = None,
         context_resolver: ContextResolver | None = None,
         ledger: UsageLedger | None = None,
     ) -> None:
@@ -104,7 +97,6 @@ class ModelGateway:
             raise ValueError("at least one provider is required")
         self._providers = tuple(providers)
         self._prompts = prompts
-        self._tracer = tracer or NullTracer()
         self._context = context_resolver or DenyAllContextResolver()
         self._ledger = ledger or UsageLedger()
 
@@ -125,7 +117,6 @@ class ModelGateway:
         prompts: InMemoryPromptLibrary,
         *,
         secret_store: SecretStore | None = None,
-        tracer: Tracer | None = None,
         context_resolver: ContextResolver | None = None,
         env: dict[str, str] | None = None,
     ) -> ModelGateway:
@@ -142,13 +133,9 @@ class ModelGateway:
                     secret_store=secret_store,
                 )
             )
-        effective_tracer = tracer
-        if effective_tracer is None and settings.langfuse is not None:
-            effective_tracer = LangfuseTracer(settings.langfuse)
         return cls(
             providers,
             prompts,
-            tracer=effective_tracer,
             context_resolver=context_resolver,
         )
 
@@ -202,26 +189,10 @@ class ModelGateway:
 
         errors: list[str] = []
         for attempt, provider in enumerate(eligible, start=1):
-            attempt_started = datetime.now(UTC)
             try:
                 result = await provider.complete(request, messages, json_mode=json_mode)
             except ProviderError as exc:
                 errors.append(f"{provider.provider_id}: {exc}")
-                await self._trace(
-                    request=request,
-                    spec_name=spec.prompt_id,
-                    provider_id=provider.provider_id,
-                    model_id=provider.model_id,
-                    started=attempt_started,
-                    ended=datetime.now(UTC),
-                    messages=messages,
-                    output="",
-                    input_tokens=None,
-                    output_tokens=None,
-                    cost_usd=0.0,
-                    attempts=attempt,
-                    error=str(exc),
-                )
                 continue
 
             ended = datetime.now(UTC)
@@ -294,20 +265,6 @@ class ModelGateway:
                     recorded_at=ended,
                 )
             )
-            await self._trace(
-                request=request,
-                spec_name=spec.prompt_id,
-                provider_id=provider.provider_id,
-                model_id=provider.model_id,
-                started=attempt_started,
-                ended=ended,
-                messages=messages,
-                output=result.content,
-                input_tokens=result.input_tokens,
-                output_tokens=result.output_tokens,
-                cost_usd=cost,
-                attempts=attempt,
-            )
             return response
 
         outcome = (
@@ -346,54 +303,6 @@ class ModelGateway:
         input_cost = round((input_tokens or 0) * config.input_cost_per_million / 1_000_000, 8)
         output_cost = round((output_tokens or 0) * config.output_cost_per_million / 1_000_000, 8)
         return input_cost, output_cost, round(input_cost + output_cost, 8)
-
-    async def _trace(
-        self,
-        *,
-        request: ModelRequest,
-        spec_name: str,
-        provider_id: str,
-        model_id: str,
-        started: datetime,
-        ended: datetime,
-        messages: list[ChatMessage],
-        output: str,
-        input_tokens: int | None,
-        output_tokens: int | None,
-        cost_usd: float,
-        attempts: int,
-        error: str | None = None,
-    ) -> None:
-        metadata = {
-            "assessment_id": request.assessment_id,
-            "task_id": request.task_id,
-            "agent_role": request.agent_role.value,
-            "prompt_id": request.prompt_id,
-            "prompt_version": request.prompt_version,
-            "response_schema": request.response_schema_name,
-            "provider_id": provider_id,
-            "attempts": attempts,
-            "cost_usd": cost_usd,
-        }
-        try:
-            await self._tracer.record_generation(
-                GenerationTrace(
-                    trace_id=request.request_id,
-                    name=spec_name,
-                    model=model_id,
-                    provider_id=provider_id,
-                    started_at=started,
-                    ended_at=ended,
-                    input_messages=messages,
-                    output=output,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    metadata=metadata,
-                    error=error,
-                )
-            )
-        except Exception:  # observability must never break the assessment path
-            logger.debug("trace delivery raised", exc_info=True)
 
     def _blocked(
         self,

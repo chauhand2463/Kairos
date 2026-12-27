@@ -934,7 +934,6 @@ def build_gateway_from_store(
     secret_store: SecretStore | None = None,
     task_kind: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    tracer: Any = None,
     context_resolver: Any = None,
 ) -> Any:
     """Build a ``ModelGateway`` from persisted ``ProviderStore`` routing rules.
@@ -1019,7 +1018,6 @@ def build_gateway_from_store(
     return ModelGateway(
         providers,
         prompts,
-        tracer=tracer,
         context_resolver=context_resolver,
     )
 

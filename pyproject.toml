@@ -156,12 +156,6 @@ check_untyped_defs = false
 module = ["cvss", "cvss.*"]
 ignore_missing_imports = true
 
-[[tool.mypy.overrides]]
-# langfuse is an optional observability dependency that is unavailable offline;
-# missing stubs are ignored rather than faked.
-module = ["langfuse", "langfuse.*"]
-ignore_missing_imports = true
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

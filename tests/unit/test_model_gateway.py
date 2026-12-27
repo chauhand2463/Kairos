@@ -2,22 +2,15 @@
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-
 import httpx
 import pytest
 from model_gateway.providers import ProviderConfigError
-from model_gateway.tracing import NullTracer
 
 from contracts.enums import AgentRole, ModelOutcome
 from contracts.interfaces import ModelProvider
 from contracts.model import ModelRequest
 from model_gateway import (
     GatewaySettings,
-    GenerationTrace,
-    LangfuseConfig,
-    LangfuseTracer,
     ModelGateway,
     OpenAICompatibleProvider,
     ProviderConfig,
@@ -102,20 +95,6 @@ def _ok(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
     )
-
-
-class RecordingTracer:
-    def __init__(self) -> None:
-        self.traces: list[GenerationTrace] = []
-
-    async def record_generation(self, trace: GenerationTrace) -> bool:
-        self.traces.append(trace)
-        return True
-
-
-class FailingTracer:
-    async def record_generation(self, trace: GenerationTrace) -> bool:
-        raise RuntimeError("tracer down")
 
 
 async def test_success_returns_usage_and_deterministic_cost() -> None:
@@ -246,24 +225,6 @@ async def test_ledger_tracks_tokens_and_cost_per_provider() -> None:
     assert totals["by_provider"]["primary"]["requests"] == 2
 
 
-async def test_tracer_receives_prompt_and_cost_metadata() -> None:
-    tracer = RecordingTracer()
-    gateway = ModelGateway([ScriptedProvider(_ok())], builtin_prompts(), tracer=tracer)
-
-    await gateway.complete(_request())
-
-    assert len(tracer.traces) == 1
-    trace = tracer.traces[0]
-    assert trace.metadata["prompt_id"] == "kairos.surface_review"
-    assert trace.metadata["cost_usd"] == pytest.approx(0.0105)
-
-
-async def test_tracing_failure_never_breaks_the_model_call() -> None:
-    gateway = ModelGateway([ScriptedProvider(_ok())], builtin_prompts(), tracer=FailingTracer())
-    response = await gateway.complete(_request())
-    assert response.outcome is ModelOutcome.SUCCESS
-
-
 def test_provider_repr_never_contains_the_key() -> None:
     config = ProviderConfig(
         provider_id="glm",
@@ -281,35 +242,12 @@ def test_settings_default_glm_and_secret_hygiene() -> None:
         {
             "KAIROS_MODEL_PROVIDERS": "glm",
             "KAIROS_GLM_API_KEY": "secret-value",
-            "KAIROS_LANGFUSE_HOST": "",
         }
     )
     assert settings.primary == "glm"
     assert settings.providers[0].base_url.startswith("https://open.bigmodel.cn")
     assert settings.providers[0].model_id == "glm-4-plus"
-    assert settings.langfuse is None
     assert "secret-value" not in repr(settings)
-
-
-def test_langfuse_settings_require_all_three_values() -> None:
-    partial = GatewaySettings.from_env(
-        {
-            "KAIROS_MODEL_PROVIDERS": "glm",
-            "KAIROS_LANGFUSE_HOST": "https://cloud.langfuse.com",
-            "KAIROS_LANGFUSE_PUBLIC_KEY": "pk",
-        }
-    )
-    assert partial.langfuse is None
-    full = GatewaySettings.from_env(
-        {
-            "KAIROS_MODEL_PROVIDERS": "glm",
-            "KAIROS_LANGFUSE_HOST": "https://cloud.langfuse.com",
-            "KAIROS_LANGFUSE_PUBLIC_KEY": "pk",
-            "KAIROS_LANGFUSE_SECRET_KEY": "sk",
-        }
-    )
-    assert isinstance(full.langfuse, LangfuseConfig)
-    assert "sk" not in repr(full.langfuse)
 
 
 def _provider_config(*, retries: int = 2) -> ProviderConfig:
@@ -395,53 +333,6 @@ async def test_provider_without_key_is_blocked() -> None:
     provider = OpenAICompatibleProvider(_provider_config(), api_key=None)
     with pytest.raises(ProviderConfigError):
         await provider.complete(_request(), [{"role": "user", "content": "hi"}], json_mode=False)
-
-
-async def test_langfuse_tracer_posts_a_batch_with_prompt_metadata() -> None:
-    captured: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured.append(request)
-        return httpx.Response(207, json={"successes": [], "errors": []})
-
-    tracer = LangfuseTracer(
-        LangfuseConfig(
-            host="https://langfuse.invalid",
-            public_key="pk",
-            secret_key="sk",
-        ),
-        transport=httpx.MockTransport(handler),
-    )
-    now = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
-    delivered = await tracer.record_generation(
-        GenerationTrace(
-            trace_id="req_001",
-            name="kairos.surface_review",
-            model="glm-4-plus",
-            provider_id="glm",
-            started_at=now,
-            ended_at=now,
-            input_messages=[{"role": "user", "content": "hi"}],
-            output="ok",
-            input_tokens=10,
-            output_tokens=2,
-            metadata={"prompt_id": "kairos.surface_review"},
-        )
-    )
-
-    assert delivered is True
-    assert len(captured) == 1
-    request = captured[0]
-    assert request.url.path == "/api/public/ingestion"
-    body = json.loads(request.content)
-    types = [event["type"] for event in body["batch"]]
-    assert types == ["trace-create", "generation-create"]
-    assert body["batch"][1]["body"]["metadata"]["prompt_id"] == "kairos.surface_review"
-    assert request.headers["authorization"].startswith("Basic ")
-
-
-def test_null_tracer_is_inert() -> None:
-    assert NullTracer() is not None
 
 
 async def test_usage_ledger_is_available_through_gateway() -> None:

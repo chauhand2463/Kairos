@@ -726,6 +726,15 @@ class ExecutionRepository:
         )
         return [_execution_contract(row) for row in rows]
 
+    def action_types(self, assessment_id: str) -> dict[str, str]:
+        """The type of every planned action, by action id."""
+
+        table = models.ActionIntent
+        rows = self._session.execute(
+            select(table.action_id, table.action_type).where(table.assessment_id == assessment_id)
+        )
+        return {action_id: action_type for action_id, action_type in rows}
+
     def count(self, assessment_id: str) -> int:
         return int(
             self._session.scalar(

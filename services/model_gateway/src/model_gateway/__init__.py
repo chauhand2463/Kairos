@@ -1,4 +1,4 @@
-"""Provider-agnostic model gateway with GLM-compatible routing and Langfuse tracing."""
+"""Provider-agnostic model gateway with GLM-compatible routing."""
 
 from __future__ import annotations
 
@@ -43,14 +43,7 @@ from model_gateway.registry import (
 )
 from model_gateway.settings import (
     GatewaySettings,
-    LangfuseConfig,
     ProviderConfig,
-)
-from model_gateway.tracing import (
-    GenerationTrace,
-    LangfuseTracer,
-    NullTracer,
-    Tracer,
 )
 
 __all__ = [
@@ -63,13 +56,9 @@ __all__ = [
     "DenyAllContextResolver",
     "GatewaySettings",
     "GeminiProvider",
-    "GenerationTrace",
     "InMemoryPromptLibrary",
-    "LangfuseConfig",
-    "LangfuseTracer",
     "ModelGateway",
     "ModelRouter",
-    "NullTracer",
     "OpenAICompatibleProvider",
     "PromptSpec",
     "ProviderConfig",
@@ -81,7 +70,6 @@ __all__ = [
     "ProviderStore",
     "RouteDecision",
     "RoutingConfig",
-    "Tracer",
     "UnsafeEndpointError",
     "UsageLedger",
     "UsageRecord",
