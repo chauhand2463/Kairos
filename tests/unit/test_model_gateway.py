@@ -23,7 +23,7 @@ from model_gateway import (
 def _request(
     *,
     prompt_id: str = "kairos.surface_review",
-    prompt_version: str = "1.0.0",
+    prompt_version: str = "1.1.0",
     schema: str = "text",
     context: list[str] | None = None,
     capabilities: list[str] | None = None,

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from evidence.object_store import LocalContentObjectStore
 
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
+from orchestrator.ai_context import StoredContextResolver
 from orchestrator.model_provider import DEFAULT_MODEL_TASK_KIND, build_configured_model_provider
 from orchestrator.runner import Phase1Runner
 from orchestrator.settings import RunnerSettings
@@ -29,11 +30,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         signing_key=settings.token_signing_key,
         proxy_token_ttl_seconds=settings.proxy_token_ttl_seconds,
     )
+    objects = LocalContentObjectStore(settings.object_root)
     runner = Phase1Runner(
         factory,
         worker,
-        object_store=LocalContentObjectStore(settings.object_root),
-        model_provider=build_configured_model_provider(task_kind=DEFAULT_MODEL_TASK_KIND),
+        object_store=objects,
+        model_provider=build_configured_model_provider(
+            task_kind=DEFAULT_MODEL_TASK_KIND, context_resolver=StoredContextResolver(objects)
+        ),
         tracer=LangfuseTracer.from_env(),
     )
     if args.once:

@@ -37,6 +37,14 @@ called by workers, and it is not reachable from lab networks.
    probing or validation. It only summarizes context that the caller already
    holds as evidence references. A model response can propose a hypothesis; it
    cannot confirm a finding.
+   Changed 2026-12-27: after a scan the model gets a summary made by
+   `orchestrator.ai_context`: page paths, field names, login roles and weakness
+   classes (CWE). Site addresses, query values, page contents, login names and
+   passwords are left out, and path parts that look like ids, codes or people's
+   names are replaced. The summary is stored under `model-context/` before it is
+   sent, and the gateway can read nothing else. Text from the site is marked as
+   untrusted. An idea about a page, field or evidence file that is not in the
+   summary is dropped, and a model's idea stays `SUSPECTED`.
 5. **Bounded failure.** Retries, timeouts, fallback and capability filtering are
    deterministic configuration. A failed or unavailable provider produces an
    explicit `ModelOutcome` failure, never a fabricated success.

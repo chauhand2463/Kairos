@@ -43,7 +43,7 @@ def _sample_request() -> ModelRequest:
         task_id="tsk_test1234",
         agent_role=AgentRole.RECON,
         prompt_id="kairos.surface_review",
-        prompt_version="1.0.0",
+        prompt_version="1.1.0",
         capability_requirements=["chat"],
         response_schema_name="text",
         max_output_tokens=256,

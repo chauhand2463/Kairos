@@ -86,7 +86,7 @@ def builtin_prompts() -> InMemoryPromptLibrary:
         (
             PromptSpec(
                 prompt_id="kairos.surface_review",
-                version="1.0.0",
+                version="1.1.0",
                 system=(
                     "You are a black-box web security analyst. Reason only from the "
                     "provided observed evidence. Never invent endpoints, headers or "
@@ -94,7 +94,17 @@ def builtin_prompts() -> InMemoryPromptLibrary:
                 ),
                 user_template=(
                     "Review the observed surface evidence and propose at most three "
-                    "evidence-backed hypotheses. Separate observation from inference.\n\n"
+                    "evidence-backed hypotheses. Separate observation from inference. "
+                    "Prefer ideas about access between logins, unsafe fields and business "
+                    "rules over repeating a weakness that is already listed.\n\n"
+                    "Each page lists its fields, the logins that requested it, weakness "
+                    "classes already found and its evidence_refs. A name in braces, such "
+                    "as {id}, stands for a hidden value.\n\n"
+                    "Answer with one JSON object and nothing else:\n"
+                    '{"hypotheses": [{"statement": "what may be wrong and how to check it", '
+                    '"endpoint": "a page copied exactly from the list", '
+                    '"parameter": "a field of that page, or null", '
+                    '"evidence_refs": ["one or more evidence_refs of that page"]}]}\n\n'
                     + UNTRUSTED_CONTEXT_BANNER
                     + "\n\n{context}"
                 ),

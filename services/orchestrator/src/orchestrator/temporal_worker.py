@@ -15,6 +15,7 @@ from temporalio.worker import Worker
 
 from aihacker_database import UnitOfWorkFactory, make_engine, make_session_factory
 from contracts.enums import AssessmentState
+from orchestrator.ai_context import StoredContextResolver
 from orchestrator.model_provider import (
     DEFAULT_MODEL_TASK_KIND,
     build_configured_model_provider,
@@ -99,11 +100,14 @@ def _build_runner(settings: RunnerSettings) -> tuple[UnitOfWorkFactory, Phase1Ru
         signing_key=settings.token_signing_key,
         proxy_token_ttl_seconds=settings.proxy_token_ttl_seconds,
     )
+    objects = LocalContentObjectStore(settings.object_root)
     runner = Phase1Runner(
         factory,
         worker_client,
-        object_store=LocalContentObjectStore(settings.object_root),
-        model_provider=build_configured_model_provider(task_kind=DEFAULT_MODEL_TASK_KIND),
+        object_store=objects,
+        model_provider=build_configured_model_provider(
+            task_kind=DEFAULT_MODEL_TASK_KIND, context_resolver=StoredContextResolver(objects)
+        ),
         tracer=LangfuseTracer.from_env(),
     )
     return factory, runner

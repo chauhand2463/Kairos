@@ -1370,7 +1370,7 @@ def test_model_backed_loop_persists_agent_run_and_model_call_provenance() -> Non
         "hypotheses": [
             {
                 "statement": "The observed surface may reflect unsanitized input.",
-                "endpoint": "https://shop.example.test:443/api/",
+                "endpoint": "GET /api/",
                 "evidence_refs": [evidence_ref],
             }
         ]
