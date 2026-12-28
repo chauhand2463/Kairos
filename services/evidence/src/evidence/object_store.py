@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import threading
 import uuid
 from pathlib import Path
 
@@ -21,7 +21,8 @@ class LocalContentObjectStore:
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
-        self._lock = asyncio.Lock()
+        # The worker calls from several threads, each with its own event loop.
+        self._lock = threading.Lock()
 
     def _safe_path(self, key: str) -> Path:
         clean = key.lstrip("/").replace("\\", "/")
@@ -34,7 +35,7 @@ class LocalContentObjectStore:
         target = self._safe_path(key)
         meta_path = Path(f"{target}.meta.json")
         digest = sha256_hex(data)
-        async with self._lock:
+        with self._lock:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = target.with_name(f".tmp.{uuid.uuid4().hex}")
             tmp_path.write_bytes(data)

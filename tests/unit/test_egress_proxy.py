@@ -1111,3 +1111,42 @@ def test_an_unusable_address_is_a_clear_refusal(addresses: list[str], detail: st
     assert answer.decision.decision is Decision.DENY
     assert answer.error_code == ErrorCode.SCOPE_VIOLATION.value
     assert transport.requests == []
+
+
+@pytest.mark.parametrize("path", ["/api/../admin", "/api/%2e%2e/admin", "/%61dmin", "//admin"])
+def test_an_excluded_page_cannot_be_reached_by_another_spelling(path: str) -> None:
+    transport = RecordingTransport(status_code=200, content=b"{}", headers={})
+    request = ForwardRequest(
+        assessment_id=ASSESSMENT_ID,
+        intent=_intent(path=path).model_dump(mode="json"),
+        headers={},
+    )
+
+    response = _proxy(InMemoryWorkflowStore(rules=_rules()), transport).forward(request)
+
+    assert response.decision.decision is Decision.DENY
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize(
+    ("job_id", "scope"),
+    [("asmt_other", ORIGIN), (ASSESSMENT_ID, "http://other.example.test:8000")],
+)
+def test_a_token_only_works_for_its_own_assessment_and_origin(job_id: str, scope: str) -> None:
+    transport = RecordingTransport(status_code=200, content=b"{}", headers={})
+    token = sign_token(signing_key="test-signing-key", job_id=job_id, scope=scope)
+    headers = {"Proxy-Authorization": f"Bearer {token}"}
+    forward = ForwardRequest(
+        assessment_id=ASSESSMENT_ID, intent=_intent().model_dump(mode="json"), headers={}
+    )
+    app = create_proxy_app(_settings(), transport=transport)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        checked = client.post(
+            "/preflight",
+            headers=headers,
+            json={"assessment_id": ASSESSMENT_ID, "origin": ORIGIN},
+        )
+        sent = client.post("/forward", headers=headers, json=forward.model_dump(mode="json"))
+
+    assert (checked.status_code, sent.status_code) == (403, 403)
+    assert transport.requests == []

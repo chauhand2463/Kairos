@@ -8,11 +8,10 @@ import pytest
 from policy_engine.gateway import (
     TOOL_CAPABILITIES,
     dns_violations,
-    path_readings,
     tool_grant_violations,
     web_violations,
 )
-from policy_engine.validators import origin_violations
+from policy_engine.validators import origin_violations, path_readings
 from pydantic import ValidationError
 
 from contracts.assessment import (

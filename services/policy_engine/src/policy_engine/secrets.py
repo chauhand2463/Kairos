@@ -38,7 +38,6 @@ class EncryptedLocalSecretStore:
         self._vault_path = vault_path
         self._key_path = key_path or vault_path.with_suffix(".key")
         self._lock_path = vault_path.with_name(f"{vault_path.name}.lock")
-        self._lock = asyncio.Lock()
         self._fernet = Fernet(self._load_or_create_key())
         # The key can be in another folder, so this one may not exist yet.
         self._vault_path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,26 +62,25 @@ class EncryptedLocalSecretStore:
 
     @asynccontextmanager
     async def _exclusive(self) -> AsyncIterator[None]:
-        """Serialize vault access across processes via an atomic lock file."""
+        """Serialize vault access across threads and processes via an atomic lock file."""
 
-        async with self._lock:
-            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
-            while True:
-                try:
-                    fd = os.open(self._lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                    os.write(fd, str(os.getpid()).encode("ascii"))
-                    os.close(fd)
-                    break
-                except FileExistsError:
-                    self._clear_stale_lock()
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("timed out acquiring the vault lock") from None
-                    await asyncio.sleep(0.01)
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+        while True:
             try:
-                yield
-            finally:
-                with contextlib.suppress(OSError):
-                    self._lock_path.unlink()
+                fd = os.open(self._lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.write(fd, str(os.getpid()).encode("ascii"))
+                os.close(fd)
+                break
+            except FileExistsError:
+                self._clear_stale_lock()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("timed out acquiring the vault lock") from None
+                await asyncio.sleep(0.01)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                self._lock_path.unlink()
 
     def _clear_stale_lock(self) -> None:
         """Recover a lock left behind by a crashed process."""

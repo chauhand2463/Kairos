@@ -9,6 +9,7 @@ from datetime import datetime
 from pydantic import JsonValue
 
 from contracts.audit import GENESIS_HASH, AuditEvent
+from contracts.validation import require_aware_datetime
 from evidence.hashing import canonical_json_bytes, sha256_hex
 
 
@@ -59,6 +60,8 @@ def build_audit_event(
     """Construct a hash-chained AuditEvent contract."""
 
     resolved_payload = payload or {}
+    # The contract stores UTC, so the hash must be taken from the same text.
+    timestamp = require_aware_datetime(timestamp)
     digest = compute_audit_hash(
         prev_hash,
         event_id=event_id,

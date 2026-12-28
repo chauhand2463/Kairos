@@ -24,16 +24,31 @@ _SENSITIVE_HEADER_NAMES = frozenset(
     }
 )
 
-_SENSITIVE_KEY_MARKERS = ("password", "passwd", "secret", "token", "api_key", "session", "cookie")
+_SENSITIVE_KEY_MARKERS = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "api-key",
+    "apikey",
+    "session",
+    "cookie",
+    "authorization",
+)
 
 _HEADER_LINE_RE = re.compile(
     r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-goog-api-key)\s*:\s*.*$"
 )
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 _JSON_SECRET_RE = re.compile(
-    r'(?i)("[^"]*(?:password|passwd|secret|token|api_key|aegis_session|aegis_sid)[^"]*"\s*:\s*)"[^"]*"'
+    r'(?i)("[^"]*(?:password|passwd|secret|token|api[_-]?key|session|cookie|authorization|aegis_sid)'
+    r'[^"]*"\s*:\s*)"(?:[^"\\]|\\.)*"'
 )
-_QUERY_SECRET_RE = re.compile(r"(?i)((?:password|passwd|secret|token|api_key|sid)=)[^&\s\r\n]+")
+_QUERY_SECRET_RE = re.compile(
+    r"(?i)((?:password|passwd|secret|token|api[_-]?key|session_?id|sid)=)[^&\s\r\n]+"
+)
+_URL_LOGIN_RE = re.compile(r"""(://)[^/\s:@"'<>]{1,200}:[^/\s@"'<>]{1,200}@""")
 
 
 def redact_text(text: str) -> str:
@@ -42,6 +57,7 @@ def redact_text(text: str) -> str:
     masked = _HEADER_LINE_RE.sub(rf"\1: {REDACTED}", text)
     masked = _BEARER_RE.sub(rf"\1 {REDACTED}", masked)
     masked = _JSON_SECRET_RE.sub(rf'\1"{REDACTED}"', masked)
+    masked = _URL_LOGIN_RE.sub(rf"\1{REDACTED}@", masked)
     return _QUERY_SECRET_RE.sub(rf"\1{REDACTED}", masked)
 
 

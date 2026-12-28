@@ -6,6 +6,7 @@ import base64
 import json
 from datetime import UTC, datetime
 
+import pytest
 from evidence.hashing import build_integrity
 
 from contracts.enums import ConfidenceStatus, EvidenceType
@@ -273,3 +274,16 @@ def test_path_probe_with_an_extra_query_change_is_inconclusive() -> None:
 
     assert result.verdict is ConfidenceStatus.INCONCLUSIVE
     assert result.checks["only_probe_parameter_differs"] is False
+
+
+@pytest.mark.parametrize(
+    ("control_body", "verdict"),
+    [
+        (b"a" * 2_000_001 + MARKER.encode(), ConfidenceStatus.PROBABLE),
+        (MARKER.encode() + b"a" * 7_000_000, ConfidenceStatus.INCONCLUSIVE),
+    ],
+)
+def test_a_big_control_page_never_confirms(control_body: bytes, verdict: ConfidenceStatus) -> None:
+    test, control, artifacts = _pair(control_body=control_body)
+
+    assert validate_differential(_control(), test, control, artifacts).verdict is verdict

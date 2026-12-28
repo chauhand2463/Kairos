@@ -6,12 +6,10 @@ the raw request path; it never decides anything itself.
 
 from __future__ import annotations
 
-import posixpath
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
-from urllib.parse import unquote_to_bytes
 
 from contracts.assessment import EngagementRules
 from contracts.enums import ActionType, ErrorCode, ToolCapability
@@ -23,13 +21,13 @@ from policy_engine.validators import (
     Violation,
     _literal_ip,
     _origin_host,
-    _path_matches,
     address_allowed,
     discovery_host_violations,
     engagement_violations,
     is_excluded_host,
     is_non_public_address,
     origin_violations,
+    path_allowed,
 )
 
 # A tool that is not listed here cannot get a grant.
@@ -80,7 +78,6 @@ PASSIVE_SOURCE_HOSTS: Final[frozenset[str]] = frozenset(
 DNS_RECORD_TYPES: Final[frozenset[str]] = frozenset(
     {"A", "AAAA", "CAA", "CNAME", "MX", "NS", "SOA", "TXT"}
 )
-_MAX_DECODE_ROUNDS = 4
 
 
 def _scope(message: str) -> Violation:
@@ -190,7 +187,7 @@ def web_violations(
         authority = f"[{host}]" if ":" in host else host
         origin = f"{request.scheme}://{authority}:{request.port}"
         violations.extend(origin_violations(rules, origin))
-        if not path_permitted(rules, request.path):
+        if not path_allowed(rules, request.path):
             violations.append(_scope(f"path {request.path!r} is excluded or not allowed"))
     else:
         violations.append(_unauthorized(f"{capability.value} tools may not send web requests"))
@@ -206,49 +203,4 @@ def web_violations(
 def _is_target_host(rules: EngagementRules, host: str) -> bool:
     return _literal_ip(host) is None and any(
         (_origin_host(origin) or "").lower() == host for origin in rules.target.origins
-    )
-
-
-def path_readings(path: str) -> tuple[str, ...] | None:
-    """Every way a server may reasonably read ``path``; None when it is ambiguous.
-
-    ``/%61dmin``, ``//admin``, ``/x/../admin`` and ``/admin;a=1`` all reach
-    ``/admin`` on common servers, so an exclusion has to match each reading.
-    """
-
-    decoded = path
-    for _ in range(_MAX_DECODE_ROUNDS):
-        previous = decoded
-        decoded = unquote_to_bytes(decoded.encode("utf-8", "surrogateescape")).decode(
-            "utf-8", "surrogateescape"
-        )
-        if decoded == previous:
-            break
-    else:
-        return None
-    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in decoded):
-        return None
-    decoded = decoded.replace("\\", "/")
-    plain = "/".join(segment.split(";", 1)[0] for segment in decoded.split("/"))
-    resolved = "/" + posixpath.normpath("/" + plain).lstrip("/")
-    return tuple(dict.fromkeys((path, decoded, plain, resolved)))
-
-
-def path_permitted(rules: EngagementRules, path: str) -> bool:
-    """True when every reading of ``path`` is allowed and none is excluded."""
-
-    readings = path_readings(path)
-    if readings is None:
-        return False
-    for rule in rules.target.excluded_paths:
-        rule_forms = path_readings(rule) or (rule,)
-        if any(
-            _path_matches(form.casefold(), reading.casefold())
-            for form in rule_forms
-            for reading in readings
-        ):
-            return False
-    return all(
-        any(_path_matches(allowed, reading) for allowed in rules.target.allowed_paths)
-        for reading in readings
     )

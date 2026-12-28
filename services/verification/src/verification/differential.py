@@ -25,7 +25,6 @@ from contracts.evidence import Evidence
 from contracts.finding import DifferentialControl, ValidationResult
 
 DEFAULT_DIFFERENTIAL_VALIDATOR_ID = "differential-control@0.1.0"
-MAX_SCAN_BYTES = 2_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,8 +97,12 @@ def validate_differential(
     if not checks["only_probe_parameter_differs"]:
         reasons.append("test and control requests differ in more than the probed parameter")
 
-    _, test_headers, test_body = decode_http_artifact(artifacts.test_response)
-    _, control_headers, control_body = decode_http_artifact(artifacts.control_response)
+    test_status, test_headers, test_body = decode_http_artifact(artifacts.test_response)
+    control_status, control_headers, control_body = decode_http_artifact(artifacts.control_response)
+    # An answer that is too big to read may hold the marker, so it proves nothing.
+    checks["responses_readable"] = test_status is not None and control_status is not None
+    if not checks["responses_readable"]:
+        reasons.append("a response is too large or damaged, so it could not be compared")
     marker = control.marker.casefold()
     test_haystack = _haystack(test_headers, test_body)
     control_haystack = _haystack(control_headers, control_body)
@@ -125,6 +128,7 @@ def validate_differential(
             "control_integrity",
             "same_endpoint",
             "only_probe_parameter_differs",
+            "responses_readable",
         )
     )
     differential_ok = all(
@@ -231,6 +235,6 @@ def _only_probe_parameter_differs(
 
 
 def _haystack(headers: dict[str, str], body: bytes) -> str:
-    text = body[:MAX_SCAN_BYTES].decode("utf-8", errors="replace")
+    text = body.decode("utf-8", errors="replace")
     header_text = "\n".join(f"{key}: {value}" for key, value in sorted(headers.items()))
     return f"{header_text}\n{text}".casefold()
