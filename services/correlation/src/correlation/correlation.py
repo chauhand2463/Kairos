@@ -24,7 +24,8 @@ def _endpoint_key(finding: Finding) -> str:
 
 
 def _evidence_pattern(finding: Finding) -> str:
-    return ",".join(sorted(finding.proof.evidence_refs))
+    # What was observed, not which request saw it: every request has its own evidence id.
+    return finding.severity.rationale
 
 
 def root_cause_signature(

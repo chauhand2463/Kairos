@@ -17,6 +17,7 @@ from orchestrator.analysis import (
     CHECK_SECURITY_HEADERS,
     CHECK_SQL_ERROR,
     CHECK_VERSION_DISCLOSURE,
+    SecurityIssue,
     detect_active_issue,
     detect_object_access_issues,
     detect_passive_issues,
@@ -67,7 +68,6 @@ def test_missing_security_headers_are_reported_as_probable() -> None:
     assert [issue.check_id for issue in issues] == [CHECK_SECURITY_HEADERS]
     issue = issues[0]
     assert issue.confidence is ConfidenceStatus.PROBABLE
-    assert issue.severity in (SeverityRating.LOW, SeverityRating.MEDIUM)
     assert "Content-Security-Policy" in issue.rationale
 
 
@@ -94,7 +94,6 @@ def test_cookie_flags_are_reported_without_exposing_the_value() -> None:
         ),
     )
     cookie = next(issue for issue in issues if issue.check_id == CHECK_COOKIE_FLAGS)
-    assert cookie.severity is SeverityRating.MEDIUM
     assert "super-secret-value" not in cookie.rationale
     assert "Secure" in cookie.rationale
     assert "HttpOnly" in cookie.rationale
@@ -129,7 +128,7 @@ def test_debug_and_directory_listing_signatures_are_detected() -> None:
     assert CHECK_DIRECTORY_LISTING in _checks(listing)
 
 
-def test_cors_wildcard_with_credentials_is_high() -> None:
+def test_cors_wildcard_with_credentials_is_probable() -> None:
     issues = detect_passive_issues(
         sample_evidence(),
         _artifact(
@@ -141,7 +140,6 @@ def test_cors_wildcard_with_credentials_is_high() -> None:
         ),
     )
     cors = next(issue for issue in issues if issue.check_id == CHECK_CORS_CREDENTIALS)
-    assert cors.severity is SeverityRating.HIGH
     assert cors.confidence is ConfidenceStatus.PROBABLE
 
 
@@ -186,7 +184,6 @@ def test_sql_error_signature_is_detected() -> None:
         parameter="id",
     )
     assert issue is not None
-    assert issue.severity is SeverityRating.HIGH
     assert issue.cwe == "CWE-89"
 
 
@@ -217,6 +214,37 @@ def test_findings_are_evidence_linked_and_never_confirmed() -> None:
         assert finding.proof.verified is False
         assert finding.proof.evidence_refs == ["ev_001"]
         assert finding.affected.url == "https://shop.example.test:443/api/orders/ord_001"
+
+
+def test_a_page_is_reported_once_whatever_its_query_and_each_cookie_separately() -> None:
+    base = sample_evidence()
+
+    def issues(url: str, cookies: str) -> list[SecurityIssue]:
+        evidence = base.model_copy(
+            update={"target": base.target.model_copy(update={"url": url, "method": "GET"})}
+        )
+        page = _artifact(_url_body("<html></html>"), headers={"set-cookie": cookies})
+        return list(detect_passive_issues(evidence, page))
+
+    page = "https://shop.example.test:443/search"
+    findings = issues_to_findings(
+        [
+            *issues(page, "a=1"),
+            *issues(f"{page}?q=kx1", "a=2"),
+            *issues(f"{page}?q=kx2", "a=3, b=4"),
+            *issues("https://shop.example.test:443/", "a=5"),
+        ],
+        assessment_id="asmt_001",
+    )
+
+    assert sorted((item.affected.url, item.title) for item in findings) == [
+        ("https://shop.example.test:443/", "Cookie 'a' is missing security attributes"),
+        ("https://shop.example.test:443/", "Missing HTTP security headers"),
+        (page, "Cookie 'a' is missing security attributes"),
+        (page, "Missing HTTP security headers"),
+        (f"{page}?q=kx2", "Cookie 'b' is missing security attributes"),
+    ]
+    assert {item.severity.rating for item in findings} == {SeverityRating.LOW}
 
 
 def test_plain_json_artifact_is_not_treated_as_html() -> None:

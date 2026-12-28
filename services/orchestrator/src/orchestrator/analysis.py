@@ -17,7 +17,7 @@ from typing import Any
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.http_artifact import decode_http_artifact
 
-from contracts.enums import ConfidenceStatus, ParameterLocation, SeverityRating
+from contracts.enums import ConfidenceStatus, ParameterLocation
 from contracts.evidence import Evidence
 from contracts.finding import (
     Finding,
@@ -94,7 +94,6 @@ class SecurityIssue:
     title: str
     cwe: str
     owasp_category: str
-    severity: SeverityRating
     confidence: ConfidenceStatus
     rationale: str
     remediation: str
@@ -160,19 +159,12 @@ def _passive_security_headers(
         missing.append("Permissions-Policy")
     if not missing:
         return []
-    severity = (
-        SeverityRating.MEDIUM
-        if "Content-Security-Policy" in missing
-        and any("X-Frame-Options" in item for item in missing)
-        else SeverityRating.LOW
-    )
     return [
         SecurityIssue(
             check_id=CHECK_SECURITY_HEADERS,
             title="Missing HTTP security headers",
             cwe="CWE-693",
             owasp_category="A05:2021 - Security Misconfiguration",
-            severity=severity,
             confidence=ConfidenceStatus.PROBABLE,
             rationale=(
                 "The response is missing defensive headers: "
@@ -215,7 +207,6 @@ def _passive_cookie_flags(evidence: Evidence, headers: dict[str, str]) -> list[S
                 title=f"Cookie {name!r} is missing security attributes",
                 cwe="CWE-614",
                 owasp_category="A05:2021 - Security Misconfiguration",
-                severity=SeverityRating.MEDIUM,
                 confidence=ConfidenceStatus.PROBABLE,
                 rationale=(
                     f"The Set-Cookie header for {name!r} omits "
@@ -249,7 +240,6 @@ def _passive_version_disclosure(evidence: Evidence, headers: dict[str, str]) -> 
             title="Technology version disclosure",
             cwe="CWE-200",
             owasp_category="A05:2021 - Security Misconfiguration",
-            severity=SeverityRating.LOW,
             confidence=ConfidenceStatus.PROBABLE,
             rationale=(
                 "The response advertises a specific product version ("
@@ -282,7 +272,6 @@ def _passive_body_checks(
                     title="Debug or stack-trace information disclosed",
                     cwe="CWE-209",
                     owasp_category="A05:2021 - Security Misconfiguration",
-                    severity=SeverityRating.MEDIUM,
                     confidence=ConfidenceStatus.PROBABLE,
                     rationale=(
                         "The response body contains a framework debug artefact "
@@ -307,7 +296,6 @@ def _passive_body_checks(
                 title="Directory listing is enabled",
                 cwe="CWE-548",
                 owasp_category="A05:2021 - Security Misconfiguration",
-                severity=SeverityRating.MEDIUM,
                 confidence=ConfidenceStatus.PROBABLE,
                 rationale="The response body is an automatically generated directory index.",
                 remediation="Disable automatic directory indexes on the web server.",
@@ -327,7 +315,6 @@ def _passive_body_checks(
                 title="CORS allows any origin with credentials",
                 cwe="CWE-942",
                 owasp_category="A05:2021 - Security Misconfiguration",
-                severity=SeverityRating.HIGH,
                 confidence=ConfidenceStatus.PROBABLE,
                 rationale=(
                     "Access-Control-Allow-Origin is '*' while "
@@ -478,7 +465,6 @@ def detect_object_access_issues(
                     ),
                     cwe="CWE-639",
                     owasp_category="A01:2021 - Broken Access Control",
-                    severity=SeverityRating.HIGH,
                     confidence=ConfidenceStatus.PROBABLE,
                     rationale=(
                         f"The owner response succeeded, the anonymous response did not expose "
@@ -563,7 +549,6 @@ def detect_active_issue(
             title="User-controlled value is reflected without encoding",
             cwe="CWE-79",
             owasp_category="A03:2021 - Injection",
-            severity=SeverityRating.MEDIUM,
             confidence=ConfidenceStatus.PROBABLE,
             rationale=(
                 f"The {location.value.lower()} parameter {parameter!r} reflected the "
@@ -592,7 +577,6 @@ def detect_active_issue(
             title="Database error triggered by a controlled quote probe",
             cwe="CWE-89",
             owasp_category="A03:2021 - Injection",
-            severity=SeverityRating.HIGH,
             confidence=ConfidenceStatus.PROBABLE,
             rationale=(
                 f"A single quote in parameter {parameter!r} produced a database error "
@@ -617,7 +601,6 @@ def detect_active_issue(
             title="Redirect target is controlled by a request parameter",
             cwe="CWE-601",
             owasp_category="A01:2021 - Broken Access Control",
-            severity=SeverityRating.MEDIUM,
             confidence=ConfidenceStatus.PROBABLE,
             rationale=(
                 f"Parameter {parameter!r} caused a redirect to an external marker host. "
@@ -686,12 +669,18 @@ def issues_to_findings(
     findings: list[Finding] = []
     seen: set[str] = set()
     for issue in issues:
+        affected_url, discriminator = issue.affected_url, ""
+        if issue.check_id in PASSIVE_CHECKS:
+            # Same page, same observation: one finding, whatever values the query carried.
+            affected_url, discriminator = affected_url.partition("?")[0], issue.rationale
+        elif issue.check_id == CHECK_OBJECT_ACCESS:
+            discriminator = issue.fingerprint
         finding_id = finding_id_for(
             assessment_id,
             issue.check_id,
-            issue.affected_url,
+            affected_url,
             issue.parameter,
-            discriminator=issue.fingerprint if issue.check_id == CHECK_OBJECT_ACCESS else "",
+            discriminator=discriminator,
         )
         if finding_id in seen:
             continue
@@ -702,6 +691,9 @@ def issues_to_findings(
             raise ValueError("deterministic analysis cannot mint CONFIRMED findings")
         entry = classify(issue.check_id)
         cvss = compute_cvss(issue.check_id)
+        if cvss is None:
+            raise ValueError(f"check {issue.check_id!r} has no CVSS vector")
+        cvss_version, score, rating = cvss
         evidence_refs = list(issue.evidence_refs) or [issue.evidence_ref]
         confidence = assess_confidence(
             ConfidenceInputs(
@@ -724,9 +716,9 @@ def issues_to_findings(
                     ),
                 ),
                 severity=FindingSeverity(
-                    rating=issue.severity,
-                    score=cvss[1] if cvss is not None else None,
-                    cvss_version=cvss[0] if cvss is not None else None,
+                    rating=rating,
+                    score=score,
+                    cvss_version=cvss_version,
                     rationale=issue.rationale,
                 ),
                 confidence=FindingConfidence(status=issue.confidence, score=confidence.score),

@@ -108,9 +108,9 @@ def test_report_content_returns_content_when_integrity_matches() -> None:
 
 
 def test_security_headers_has_nonzero_cvss() -> None:
-    """MEDIUM missing-headers findings must not score CVSS 0.0."""
+    """Missing-headers findings must not score CVSS 0.0."""
 
     result = compute_cvss(CHECK_SECURITY_HEADERS)
     assert result is not None
-    _version, score = result
+    _version, score, _rating = result
     assert score > 0

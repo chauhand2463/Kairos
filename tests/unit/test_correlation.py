@@ -31,7 +31,9 @@ from correlation import (
 from tests.fixtures.samples import ORIGIN, sample_engagement_rules
 
 
-def _finding(finding_id: str, url: str, parameter: str | None = None) -> Finding:
+def _finding(
+    finding_id: str, url: str, parameter: str | None = None, evidence: str = "ev_001"
+) -> Finding:
     return Finding(
         finding_id=finding_id,
         assessment_id="asmt_001",
@@ -44,7 +46,7 @@ def _finding(finding_id: str, url: str, parameter: str | None = None) -> Finding
         confidence=FindingConfidence(status=ConfidenceStatus.PROBABLE),
         affected=FindingAffected(url=url, method="GET", parameter=parameter),
         proof=FindingProof(
-            evidence_refs=["ev_001"],
+            evidence_refs=[evidence],
             reproduction_steps=["Replay the stored request."],
             verified=False,
         ),
@@ -163,9 +165,11 @@ def test_every_classification_check_has_a_cvss_vector() -> None:
     for check_id in CLASSIFICATION_TABLE:
         scored = compute_cvss(check_id)
         assert scored is not None, f"{check_id} has no maintained CVSS vector"
-        version, score = scored
+        version, score, rating = scored
         assert version == "4.0"
         assert 0.0 <= score <= 10.0
+        bands = ((0.0, "INFO"), (3.9, "LOW"), (6.9, "MEDIUM"), (8.9, "HIGH"), (10.0, "CRITICAL"))
+        assert rating.value == next(name for top, name in bands if score <= top)
 
 
 def test_cvss_score_comes_from_the_library_not_a_hardcoded_number() -> None:
@@ -207,7 +211,6 @@ def test_analysis_issues_agree_with_the_classification_table() -> None:
             title=f"issue {check_id}",
             cwe=classify(check_id).cwe if classify(check_id) else "CWE-0",
             owasp_category=(classify(check_id).owasp_category if classify(check_id) else "unknown"),
-            severity=SeverityRating.MEDIUM,
             confidence=ConfidenceStatus.PROBABLE,
             rationale="rationale",
             remediation="remediation",
@@ -242,7 +245,7 @@ def test_analysis_issues_agree_with_the_classification_table() -> None:
 
 def test_root_cause_signature_merges_only_on_full_tuple_match() -> None:
     first = _finding("fnd_001", f"{ORIGIN}/api/search", "q")
-    duplicate = _finding("fnd_002", f"{ORIGIN}/api/search", "q")
+    duplicate = _finding("fnd_002", f"{ORIGIN}/api/search", "q", "ev_002")
     different_parameter = _finding("fnd_003", f"{ORIGIN}/api/search", "page")
     different_endpoint = _finding("fnd_004", f"{ORIGIN}/api/orders", "q")
 
@@ -260,7 +263,7 @@ def test_root_cause_signature_merges_only_on_full_tuple_match() -> None:
 
 def test_correlate_findings_groups_by_signature_and_keeps_singletons() -> None:
     first = _finding("fnd_001", f"{ORIGIN}/api/search", "q")
-    duplicate = _finding("fnd_002", f"{ORIGIN}/api/search", "q")
+    duplicate = _finding("fnd_002", f"{ORIGIN}/api/search", "q", "ev_002")
     other = _finding("fnd_003", f"{ORIGIN}/api/orders", "id")
 
     groups = correlate_findings(
