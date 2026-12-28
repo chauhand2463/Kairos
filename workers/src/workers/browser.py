@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import Page, Request, Route, sync_playwright
-from policy_engine.validators import ends_session
+from policy_engine.validators import unsafe_to_open
 
 VISIT_SECONDS = 45.0
 MAX_REQUESTS = 40
@@ -107,11 +107,11 @@ class Visit:
     def _answer(self, method: str, url: str, fields: list[str]) -> Answer | None:
         self.note(method, url, fields)
         parts = urlsplit(url)
-        if method != "GET" or _site(url) != _site(self.page_url) or ends_session(parts.path):
-            return None
         path = parts.path or "/"
         if parts.query:
             path = f"{path}?{parts.query}"
+        if method != "GET" or _site(url) != _site(self.page_url) or unsafe_to_open(path):
+            return None
         if path not in self.answers:
             if len(self.answers) >= MAX_REQUESTS or time.monotonic() > self.deadline:
                 self.stopped_early = True

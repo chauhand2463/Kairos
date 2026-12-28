@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex, verify_integrity
 from evidence.http_artifact import decode_http_artifact
-from policy_engine.validators import ends_session, intent_violations
+from policy_engine.validators import intent_violations, unsafe_to_open
 
 from agents import HypothesisLoop, ParameterObservation, SurfaceContext
 from agents.hypothesis import LoopResult
@@ -59,11 +59,15 @@ from contracts.task import Task
 from correlation import ConfidenceInputs, assess_confidence, correlate_findings, scope_certainty
 from orchestrator.ai_context import CONTEXT_PREFIX, context_text, surface_pages
 from orchestrator.analysis import (
+    CHECK_ADMIN_ACCESS,
     active_marker,
     detect_active_issue,
+    detect_admin_access_issues,
     detect_object_access_issues,
     detect_passive_issues,
     finding_id_for,
+    is_admin_path,
+    is_admin_role,
     issues_to_findings,
 )
 from orchestrator.discovery import (
@@ -75,6 +79,7 @@ from orchestrator.discovery import (
     ObservedTarget,
     build_inventory,
     discover_passive_targets,
+    normalize_path,
     observed_objects_from_url,
     observed_targets,
 )
@@ -111,6 +116,7 @@ PAUSED_SENTINEL = "PAUSED"
 DEFAULT_CLAIM_LEASE_GRACE_SECONDS = 30
 OBJECT_ACCESS_REPEAT_COUNT = 2
 MAX_BROWSER_PAGES = 6
+MAX_ADMIN_PAGES = 8
 BROWSER_TIMEOUT_SECONDS = 60
 
 
@@ -451,9 +457,14 @@ class Phase1Runner:
         seen = {(intent.target.origin, intent.target.path) for intent in seed_intents}
         observed_budget = min(MAX_OBSERVED_TARGETS, max(0, total_limit - len(seed_intents)))
         observed_candidates: list[ActionIntent] = []
-        for item in self._observed_targets(unit, assessment_id, rules, now):
+        observed = [
+            item
+            for item in self._observed_targets(unit, assessment_id, rules, now)
+            if not unsafe_to_open(item.target.path)
+        ]
+        for item in observed:
             key = (item.target.origin, item.target.path)
-            if key in seen or ends_session(item.target.path):
+            if key in seen:
                 continue
             seen.add(key)
             observed_candidates.append(_seed_intent(assessment_id, item.target))
@@ -480,6 +491,7 @@ class Phase1Runner:
             )
         intents = _admit_planned_intents(unit, candidates, total_limit)
         intents.extend(self._browser_intents(unit, rules, intents, now))
+        intents.extend(self._admin_access_intents(unit, rules, intents, observed, now))
         intents.extend(self._active_intents(unit, assessment_id, rules, now))
         intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
         return intents
@@ -539,7 +551,7 @@ class Phase1Runner:
                 profile = unit.auth_profiles.get(visit.assessment_id, visit.auth_profile)
             for evidence, response in self._responses(unit, visit):
                 for item in observed_targets(evidence, response, rules, now=now):
-                    if not ends_session(item.target.path):
+                    if not unsafe_to_open(item.target.path):
                         step = _seed_intent(visit.assessment_id, item.target, profile)
                         planned.setdefault(step.action_id, step)
         return list(planned.values())[len(fetched) :]
@@ -566,7 +578,7 @@ class Phase1Runner:
             ),
         ):
             route = routes.get(parameter.route_id)
-            if route is None:
+            if route is None or unsafe_to_open(route.observed_url):
                 continue
             parts = urlsplit(route.observed_url)
             candidates.append(
@@ -685,19 +697,12 @@ class Phase1Runner:
                 break
         return list(observations.values())
 
-    def _object_access_intents(
-        self,
-        unit: Any,
-        assessment_id: str,
-        rules: EngagementRules,
-        now: datetime,
-    ) -> list[ActionIntent]:
-        """Plan bounded owner, anonymous and repeated other-profile GETs."""
+    def _logged_in_profiles(
+        self, unit: Any, assessment_id: str, rules: EngagementRules
+    ) -> dict[str, AuthProfile]:
+        """The permitted profiles whose login worked."""
 
         permitted = set(rules.permitted_profiles)
-        if "anonymous" not in permitted:
-            return []
-
         profiles: dict[str, AuthProfile] = {}
         for session in unit.auth_sessions.list(assessment_id):
             if session.status is not AuthenticationStatus.ESTABLISHED:
@@ -712,6 +717,68 @@ class Phase1Runner:
             ):
                 continue
             profiles[profile.profile_id] = profile
+        return profiles
+
+    def _admin_access_intents(
+        self,
+        unit: Any,
+        rules: EngagementRules,
+        planned: Sequence[ActionIntent],
+        observed: Sequence[ObservedTarget],
+        now: datetime,
+    ) -> list[ActionIntent]:
+        """Open each admin page without a login, as the admin, and twice as every other user."""
+
+        assessment_id = planned[0].assessment_id if planned else ""
+        profiles = self._logged_in_profiles(unit, assessment_id, rules)
+        admin = next((item for item in profiles.values() if is_admin_role(item.role)), None)
+        others = [item for item in profiles.values() if not is_admin_role(item.role)]
+        if admin is None or not others or "anonymous" not in rules.permitted_profiles:
+            return []
+
+        pages: dict[str, tuple[bool, list[ActionIntent]]] = {}
+        targets = [intent.target for intent in planned] + [item.target for item in observed]
+        for target in sorted(targets, key=lambda item: (item.origin, item.path)):
+            if not is_admin_path(target.path):
+                continue
+            steps = [_seed_intent(assessment_id, target, item) for item in (None, admin, *others)]
+            for step in steps[2:]:
+                steps.append(
+                    step.model_copy(
+                        update={
+                            "action_id": deterministic_id("act", "again", step.action_id),
+                            "task_id": deterministic_id("tsk", "again", step.action_id),
+                        }
+                    )
+                )
+            # /users/1 and /users/2 are one page. What was started stays in the plan.
+            key = f"{target.origin}{normalize_path(target.path)}?{urlsplit(target.path).query}"
+            started = unit.tasks.get_by_task_id(steps[-1].task_id) is not None
+            if key not in pages or (started and not pages[key][0]):
+                pages[key] = (started, steps)
+        # shortcut: pages beyond this number are not compared, raise it when scans may run longer.
+        chosen = sorted(pages.values(), key=lambda page: not page[0])[:MAX_ADMIN_PAGES]
+        known = {intent.action_id for intent in planned}
+        return [
+            step
+            for _started, steps in chosen
+            for step in steps
+            if step.action_id not in known and not intent_violations(rules, step, now=now)
+        ]
+
+    def _object_access_intents(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        now: datetime,
+    ) -> list[ActionIntent]:
+        """Plan bounded owner, anonymous and repeated other-profile GETs."""
+
+        permitted = set(rules.permitted_profiles)
+        if "anonymous" not in permitted:
+            return []
+        profiles = self._logged_in_profiles(unit, assessment_id, rules)
         if not profiles:
             return []
 
@@ -735,7 +802,9 @@ class Phase1Runner:
             if owner_evidence is None or owner_evidence.context.auth_profile != owner:
                 continue
             matching_profiles = [
-                profile for profile_id, profile in sorted(profiles.items()) if profile_id != owner
+                profile
+                for profile_id, profile in sorted(profiles.items())
+                if profile_id != owner and not is_admin_role(profile.role)
             ]
             if owner not in profiles or not matching_profiles:
                 continue
@@ -1925,23 +1994,20 @@ class Phase1Runner:
                 return 0
             return self._persist_hypotheses(unit, assessment_id, context, result, now)
 
-    def _record_object_access(
+    def _record_access_findings(
         self,
         unit: Any,
         assessment_id: str,
         rules: EngagementRules,
         now: datetime,
     ) -> None:
-        """Execute the object-access skill over stored evidence and record findings.
+        """Compare what each user could read, and record what they should not see.
 
         Compare only permitted anonymous evidence and evidence from established
         sessions. No target I/O; only stored, hash-verified exchanges are read.
         """
 
         if self._object_reader is None and self._objects is None:
-            return
-        stored_objects = unit.objects.list(assessment_id)
-        if not stored_objects:
             return
         permitted = set(rules.permitted_profiles)
         established_profiles = {
@@ -1957,45 +2023,60 @@ class Phase1Runner:
             for evidence in unit.evidence.list(assessment_id)
             if evidence.context.auth_profile in established_profiles
         ]
-        objects = self._verified_object_observations(stored_objects, evidence_items, rules, now)
+        objects = self._verified_object_observations(
+            unit.objects.list(assessment_id), evidence_items, rules, now
+        )
         # What the browser saw tells whose object it is, but only plain answers are compared.
         evidence_items = [
             evidence for evidence in evidence_items if evidence.type is EvidenceType.HTTP_EXCHANGE
         ]
-        if not objects or not evidence_items:
-            return
-
-        issues = detect_object_access_issues(
-            objects, evidence_items, read_response=self._verified_response
-        )
-        if not issues:
-            return
+        roles = {
+            profile.profile_id: profile.role
+            for profile in unit.auth_profiles.list(assessment_id)
+            if profile.login_type is not LoginType.NONE
+        }
+        read = self._verified_response
         recorded = 0
-        for finding in issues_to_findings(
-            issues,
-            assessment_id=assessment_id,
-            scope_certainty=scope_certainty(rules, issues[0].affected_url),
+        for source, issues in (
+            (
+                {"skill": "web.authz.object-access"},
+                detect_object_access_issues(
+                    objects,
+                    evidence_items,
+                    read_response=read,
+                    admins=[name for name, role in roles.items() if is_admin_role(role)],
+                ),
+            ),
+            (
+                {"check": CHECK_ADMIN_ACCESS},
+                detect_admin_access_issues(evidence_items, roles, read_response=read),
+            ),
         ):
-            if unit.findings.get(finding.finding_id) is not None:
-                continue
-            unit.findings.upsert(finding)
-            recorded += 1
-            self._event(
-                unit,
-                assessment_id,
-                now,
-                "FINDING_RECORDED",
-                {
-                    "finding_id": finding.finding_id,
-                    "title": finding.title,
-                    "severity": finding.severity.rating.value,
-                    "confidence": finding.confidence.status.value,
-                    "skill": "web.authz.object-access",
-                    "evidence_refs": list(finding.proof.evidence_refs),
-                },
-            )
+            for finding in issues_to_findings(
+                issues,
+                assessment_id=assessment_id,
+                scope_certainty=scope_certainty(rules, issues[0].affected_url) if issues else 0.0,
+            ):
+                if unit.findings.get(finding.finding_id) is not None:
+                    continue
+                unit.findings.upsert(finding)
+                recorded += 1
+                self._event(
+                    unit,
+                    assessment_id,
+                    now,
+                    "FINDING_RECORDED",
+                    {
+                        "finding_id": finding.finding_id,
+                        "title": finding.title,
+                        "severity": finding.severity.rating.value,
+                        "confidence": finding.confidence.status.value,
+                        **source,
+                        "evidence_refs": list(finding.proof.evidence_refs),
+                    },
+                )
         if recorded:
-            logger.info("recorded %d object-access finding(s) for %s", recorded, assessment_id)
+            logger.info("recorded %d access finding(s) for %s", recorded, assessment_id)
 
     def _correlate(self, unit: Any, assessment_id: str, now: datetime) -> None:
         """Root-cause grouping over every stored finding (dedup visibility).
@@ -2053,7 +2134,7 @@ class Phase1Runner:
         if unfinished:
             return False
         self._confirm_findings(unit, assessment_id, intents, executions, rules, now)
-        self._record_object_access(unit, assessment_id, rules, now)
+        self._record_access_findings(unit, assessment_id, rules, now)
         self._record_hypotheses(unit, assessment_id, now)
         self._correlate(unit, assessment_id, now)
         results = [execution for execution in executions if execution is not None]

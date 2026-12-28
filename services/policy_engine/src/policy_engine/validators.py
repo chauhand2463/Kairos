@@ -334,13 +334,19 @@ def discovery_host_violations(
     return tuple(violations)
 
 
-_ENDS_SESSION_RE = re.compile(r"(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
+_UNSAFE_LINK_RE = re.compile(
+    r"(log|sign)[-_]?(out|off)(?![a-z])|(delete|remove|destroy|purge|wipe|erase|truncate)(?!d)",
+    re.IGNORECASE,
+)
 
 
-def ends_session(path: str) -> bool:
-    """A page that would log the scan out, after which nothing is tested as that user."""
+def unsafe_to_open(path: str) -> bool:
+    """A link that would log the scan out, or that says it deletes something.
 
-    return _ENDS_SESSION_RE.search(path) is not None
+    Some sites delete on a plain GET, and a scan may be logged in as their admin.
+    """
+
+    return _UNSAFE_LINK_RE.search(path) is not None
 
 
 def login_target(profile: AuthProfile) -> Target:

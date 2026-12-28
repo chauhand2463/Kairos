@@ -10,9 +10,10 @@ trusts a model. A finding is therefore never AI-only, and it is capped at
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from evidence.hashing import canonical_json_bytes, sha256_hex
 from evidence.http_artifact import decode_http_artifact
@@ -45,6 +46,7 @@ CHECK_OPEN_REDIRECT = "open_redirect"
 # COMPARE): an object owned by one identity appearing in another identity's
 # stored, integrity-verified response.
 CHECK_OBJECT_ACCESS = "object_access"
+CHECK_ADMIN_ACCESS = "admin_access"
 
 # Object ids shorter than this are too generic to attribute reliably (e.g. "1").
 MIN_OBJECT_VALUE_LENGTH = 4
@@ -340,13 +342,15 @@ def detect_object_access_issues(
     evidence_items: Sequence[Evidence],
     *,
     read_response: Callable[[Evidence], bytes | None],
+    admins: Collection[str] = (),
 ) -> list[SecurityIssue]:
     """Execute the object-access skill deterministically over stored evidence.
 
     A candidate needs a successful owner baseline, an anonymous response that
     does not expose the object, and two successful responses under another
-    authenticated profile for the same request. The verdict is capped at
-    PROBABLE; confirmation remains a separate validation step.
+    authenticated profile for the same request. ``admins`` may read what others
+    own, so they are never reported as that other profile. The verdict is capped
+    at PROBABLE; confirmation remains a separate validation step.
     """
 
     issues: list[SecurityIssue] = []
@@ -421,7 +425,7 @@ def detect_object_access_issues(
         by_viewer: dict[str, list[Evidence]] = {}
         for evidence in matching:
             viewer = evidence.context.auth_profile
-            if viewer in {"anonymous", owner}:
+            if viewer in {"anonymous", owner, *admins}:
                 continue
             response = response_parts(evidence)
             if response is None:
@@ -493,6 +497,127 @@ def detect_object_access_issues(
                         "negative control.",
                         f"Replay evidence {first.evidence_id} and {second.evidence_id} under "
                         f"identity {viewer!r}; compare the object-specific response.",
+                    ),
+                )
+            )
+    return issues
+
+
+_ADMIN_PATH_RE = re.compile(r"(?<![a-z])(?:super)?admin", re.IGNORECASE)
+_WORD_RE = re.compile(rb"\w+")
+# What a site answers when it does not let you in; many send you to their login page.
+_REFUSED_STATUSES = frozenset({301, 302, 303, 307, 308, 401, 403, 404})
+
+
+def is_admin_role(role: str) -> bool:
+    return "admin" in role.lower()
+
+
+def is_admin_path(path: str) -> bool:
+    # shortcut: only addresses that say "admin", add more words when a real site needs them.
+    return _ADMIN_PATH_RE.search(path.partition("?")[0]) is not None
+
+
+def _same_page(first: bytes, second: bytes) -> bool:
+    """Nine of ten words are the same, so a changing date or token does not matter."""
+
+    words, others = (set(_WORD_RE.findall(body[:MAX_BODY_SCAN_BYTES])) for body in (first, second))
+    return bool(words) and len(words & others) >= 0.9 * len(words | others)
+
+
+def detect_admin_access_issues(
+    evidence_items: Sequence[Evidence],
+    roles: Mapping[str, str],
+    *,
+    read_response: Callable[[Evidence], bytes | None],
+) -> list[SecurityIssue]:
+    """Find admin pages that a user who is not an admin can read.
+
+    ``roles`` holds the role the operator declared for each logged-in profile. The site
+    must refuse a visitor without a login, and must give the other user what it gives the
+    admin, twice. The verdict is capped at PROBABLE, like every check without a control.
+    """
+
+    by_url: dict[str, dict[str, list[tuple[Evidence, int, bytes]]]] = {}
+    for evidence in sorted(evidence_items, key=lambda item: (item.observed_at, item.evidence_id)):
+        url = evidence.target.url
+        if evidence.target.method.upper() != "GET" or not is_admin_path(urlsplit(url).path):
+            continue
+        response = read_response(evidence)
+        status, headers, body = (
+            (None, {}, b"") if response is None else decode_http_artifact(response)
+        )
+        if status is None:
+            continue
+        if 200 <= status < 300 and not re.search("html|json", headers.get("content-type", "")):
+            continue  # a script or picture of the admin pages is not an admin page
+        viewer = evidence.context.auth_profile
+        by_url.setdefault(url, {}).setdefault(viewer, []).append((evidence, status, body))
+
+    issues: list[SecurityIssue] = []
+    for url, answers in sorted(by_url.items()):
+        refused = answers.get("anonymous", [])
+        admin = next(
+            (
+                (evidence, body)
+                for viewer, items in sorted(answers.items())
+                if is_admin_role(roles.get(viewer, ""))
+                for evidence, status, body in items
+                if 200 <= status < 300
+            ),
+            None,
+        )
+        if (
+            admin is None
+            or not refused
+            or any(status not in _REFUSED_STATUSES for _evidence, status, _body in refused)
+        ):
+            continue
+        for viewer, items in sorted(answers.items()):
+            if viewer not in roles or is_admin_role(roles[viewer]):
+                continue
+            seen = [
+                evidence
+                for evidence, status, body in items
+                if 200 <= status < 300 and _same_page(admin[1], body)
+            ]
+            if len(seen) < 2:
+                continue
+            first, second = seen[:2]
+            control = refused[0][0]
+            issues.append(
+                SecurityIssue(
+                    check_id=CHECK_ADMIN_ACCESS,
+                    title=f"Admin page is readable by {viewer!r}, whose role is {roles[viewer]!r}",
+                    cwe="CWE-285",
+                    owasp_category="A01:2021 - Broken Access Control",
+                    confidence=ConfidenceStatus.PROBABLE,
+                    rationale=(
+                        f"The site refused a visitor without a login, but gave {viewer!r} the "
+                        "same content as the admin, two times."
+                    ),
+                    remediation=(
+                        "Check the role on the server for every admin page and admin API, and "
+                        "answer 403 to everyone else. Hiding the link is not enough."
+                    ),
+                    affected_url=url,
+                    affected_method="GET",
+                    # Report replay treats the first proof reference as the deciding response.
+                    evidence_ref=second.evidence_id,
+                    category="access_control",
+                    fingerprint=_fingerprint(CHECK_ADMIN_ACCESS, url, viewer),
+                    evidence_refs=(
+                        second.evidence_id,
+                        admin[0].evidence_id,
+                        control.evidence_id,
+                        first.evidence_id,
+                    ),
+                    reproducible=True,
+                    reproduction_steps=(
+                        f"Replay admin evidence {admin[0].evidence_id}.",
+                        f"Replay evidence {control.evidence_id} without a login; it is refused.",
+                        f"Replay evidence {first.evidence_id} and {second.evidence_id} as "
+                        f"{viewer!r}; compare them with the admin's answer.",
                     ),
                 )
             )
@@ -673,7 +798,7 @@ def issues_to_findings(
         if issue.check_id in PASSIVE_CHECKS:
             # Same page, same observation: one finding, whatever values the query carried.
             affected_url, discriminator = affected_url.partition("?")[0], issue.rationale
-        elif issue.check_id == CHECK_OBJECT_ACCESS:
+        elif issue.check_id in (CHECK_OBJECT_ACCESS, CHECK_ADMIN_ACCESS):
             discriminator = issue.fingerprint
         finding_id = finding_id_for(
             assessment_id,

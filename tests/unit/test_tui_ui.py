@@ -1440,3 +1440,53 @@ async def test_the_audit_card_shows_only_what_was_checked(
         assert pill in str(app.query_one("#health-banner", Static).content)
         if card != "valid":
             assert not app.query_one("#stat-audit", Static).has_class("stat-ok")
+
+
+@pytest.mark.asyncio
+async def test_create_form_sends_a_user_and_an_admin_login_and_forgets_the_passwords() -> None:
+    client = FakeKairosClient()
+    sent = []
+    create = client.create_assessment
+    client.create_assessment = lambda request: sent.append(request) or create(request)  # type: ignore[method-assign, func-returns-value]
+    app = KairosApp(client=client, skip_splash=True)
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.press("9")
+        await pilot.pause(0.1)
+
+        async def fill(**values: str) -> str:
+            for field, value in values.items():
+                app.query_one(f"#create-{field.replace('_', '-')}", Input).value = value
+            await pilot.pause(0.1)
+            return str(app.query_one("#create-preview", Static).content)
+
+        await fill(name="Shop", origin="https://shop.northwind.com", approver="owner")
+        await pilot.click("#create-mode-real_world")
+        ready = await fill(
+            program_name="Northwind program", auth_source="HackerOne", auth_evidence="ticket-123"
+        )
+        assert "ready to create" in ready, "logins are optional"
+
+        assert "needs a password" in await fill(user_name="alice")
+        assert "login page" in await fill(user_password="pw-one")
+        assert "session cookie" in await fill(login_path="/login", login_check="/me")
+        assert "different account" in await fill(
+            login_cookie="sid", admin_name="alice", admin_password="pw-two"
+        )
+        assert "two field names" in await fill(admin_name="root", login_fields="who")
+        preview = await fill(login_fields="who, pwd")
+        assert "ready to create" in preview
+        assert "user, admin" in preview
+        assert "pw-" not in preview
+
+        app.query_one("#create-submit", Button).press()
+        await pilot.pause(0.2)
+        [request] = sent
+        user, admin = request.auth_profiles
+        assert (user.role, user.username, user.password) == ("user", "alice", "pw-one")
+        assert (admin.role, admin.username, admin.password) == ("admin", "root", "pw-two")
+        assert user.login_url == "https://shop.northwind.com:443/login"
+        assert (user.username_field, user.password_field) == ("who", "pwd")
+        for role in ("user", "admin"):
+            field = app.query_one(f"#create-{role}-password", Input)
+            assert field.password
+            assert field.value == "", "a used password must not stay in the form"

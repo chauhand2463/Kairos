@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+from typing import Any
 
+import pytest
 from evidence.hashing import canonical_json_bytes
 from orchestrator.analysis import (
+    CHECK_ADMIN_ACCESS,
     CHECK_COOKIE_FLAGS,
     CHECK_CORS_CREDENTIALS,
     CHECK_DEBUG_DISCLOSURE,
@@ -19,6 +22,7 @@ from orchestrator.analysis import (
     CHECK_VERSION_DISCLOSURE,
     SecurityIssue,
     detect_active_issue,
+    detect_admin_access_issues,
     detect_object_access_issues,
     detect_passive_issues,
     issues_to_findings,
@@ -26,6 +30,7 @@ from orchestrator.analysis import (
 
 from contracts.enums import ConfidenceStatus, SeverityRating
 from contracts.evidence import EvidenceContext
+from contracts.finding import Finding
 from tests.fixtures.samples import sample_evidence
 
 
@@ -339,6 +344,13 @@ def test_object_owned_by_another_identity_is_a_probable_access_candidate() -> No
         repeated_viewer.evidence_id,
     }
     assert issues[0].cwe == "CWE-639"
+    # An admin may read the orders of others.
+    assert not detect_object_access_issues(
+        [_Obj("ord_0001", "user_a", owner.evidence_id)],
+        [owner, anonymous, viewer, repeated_viewer],
+        read_response=lambda evidence: responses[evidence.evidence_id],
+        admins=["user_b"],
+    )
     # The recorded object value is shown; no credential or session value is.
     assert "ord_0001" in issues[0].title
 
@@ -466,3 +478,64 @@ def test_generic_short_values_and_error_pages_never_become_candidates() -> None:
         )
         == []
     )
+
+
+ADMIN_URL = "https://shop.example.test:443/api/admin/users"
+ADMIN_LIST = b'{"users":[{"name":"alice","role":"user"},{"name":"root","role":"admin"}],"id":"r1"}'
+REFUSED = _artifact(b'{"error":"no"}', status=403, content_type="application/json")
+
+
+def _admin_page_findings(
+    *,
+    visitor: bytes = REFUSED,
+    user: bytes = _artifact(ADMIN_LIST, content_type="application/json"),
+    admin: bytes = _artifact(ADMIN_LIST, content_type="application/json"),
+    url: str = ADMIN_URL,
+    viewers: tuple[str, ...] = ("user", "user"),
+) -> list[Finding]:
+    answers = {"anonymous": visitor, "admin": admin, "user": user}
+    issues = detect_admin_access_issues(
+        [
+            _viewer_evidence(profile, f"{profile}{number}", url=url)
+            for number, profile in enumerate(("anonymous", "admin", *viewers))
+        ],
+        {"user": "user", "admin": "admin"},
+        read_response=lambda evidence: answers[evidence.context.auth_profile],
+    )
+    assert {issue.check_id for issue in issues} <= {CHECK_ADMIN_ACCESS}
+    return issues_to_findings(issues, assessment_id="asmt_001")
+
+
+def test_an_admin_page_that_a_normal_user_can_read_is_reported() -> None:
+    [finding] = _admin_page_findings()
+    assert finding.classification.cwe == "CWE-285"
+    assert finding.severity.rating is SeverityRating.HIGH
+    assert finding.confidence.status is ConfidenceStatus.PROBABLE
+    assert len(set(finding.proof.evidence_refs)) == 4
+    # A login page instead of a 403 is also a refusal, and a changing token is no difference.
+    login = _artifact(b"", status=302, content_type="text/html")
+    page = b"<h1>All customers</h1>" + b" ".join(b"name%d" % n for n in range(40))
+    assert _admin_page_findings(
+        visitor=login, admin=_artifact(page + b" t1"), user=_artifact(page + b" t2")
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"user": REFUSED},
+        {"user": _artifact(b'{"message":"only for admins"}', content_type="application/json")},
+        {"visitor": _artifact(ADMIN_LIST, content_type="application/json")},
+        {"visitor": _artifact(b"broken", status=503)},
+        {"admin": REFUSED},
+        {"url": "https://shop.example.test:443/api/badminton"},
+        {"viewers": ("user",)},
+        {"viewers": ()},
+        {
+            "admin": _artifact(b"let a = 1", content_type="text/javascript"),
+            "user": _artifact(b"let a = 1", content_type="text/javascript"),
+        },
+    ],
+)
+def test_a_protected_public_or_unclear_admin_page_is_not_reported(case: dict[str, Any]) -> None:
+    assert _admin_page_findings(**case) == []

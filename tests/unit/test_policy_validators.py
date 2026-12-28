@@ -13,11 +13,11 @@ from policy_engine.evaluator import NetFacts, UsageState, evaluate
 from policy_engine.validators import (
     Violation,
     address_allowed,
-    ends_session,
     engagement_violations,
     intent_violations,
     lab_network_violations,
     path_allowed,
+    unsafe_to_open,
 )
 
 from contracts.assessment import (
@@ -414,11 +414,21 @@ def test_origin_pattern_permits_opt_in_wildcards() -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "ends"),
-    [("/logout", True), ("/users/sign_out", True), ("/api/Logoff/", True), ("/blog", False)],
+    ("path", "unsafe"),
+    [
+        ("/logout", True),
+        ("/users/sign_out", True),
+        ("/api/Logoff/", True),
+        ("/blog", False),
+        ("/admin/users/7/delete", True),
+        ("/admin/deleteUser?id=7", True),
+        ("/admin?action=remove&id=7", True),
+        ("/orders/deleted", False),
+        ("/admin/users", False),
+    ],
 )
-def test_pages_that_would_end_the_session_are_known(path: str, ends: bool) -> None:
-    assert ends_session(path) is ends
+def test_links_that_log_out_or_delete_are_known(path: str, unsafe: bool) -> None:
+    assert unsafe_to_open(path) is unsafe
 
 
 def test_an_allowed_path_may_be_written_encoded() -> None:

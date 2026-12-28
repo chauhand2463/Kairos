@@ -440,7 +440,7 @@ Screen.-compact #create-grid {
     color: #64748b;
     height: auto;
     margin-top: 1;
-    margin-bottom: 0;
+    margin-bottom: 1;
 }
 
 Screen.-compact .form-col {
@@ -460,7 +460,8 @@ Screen.-compact .form-col {
     width: 1fr;
 }
 
-#create-profile-bar {
+#create-profile-bar,
+#create-engagement-mode-bar {
     height: 3;
     width: 1fr;
     margin-bottom: 1;
