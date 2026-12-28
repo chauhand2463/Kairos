@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
+from evidence.object_store import LocalContentObjectStore
 from policy_engine.redaction import REDACTED, redact_bytes, redact_mapping, redact_text
 from policy_engine.secrets import EncryptedLocalSecretStore
 
@@ -123,3 +125,41 @@ def test_redaction_covers_gemini_x_goog_api_key_header() -> None:
     assert headers["Cookie"] == REDACTED
     assert headers["Set-Cookie"] == REDACTED
     assert headers["Content-Type"] == "application/json"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"authorization": "s3cr3t-value"}',
+        '{"cookie": "sessionid=s3cr3t-value"}',
+        '{"password": "one\\"s3cr3t-value"}',
+        "GET /x?apiKey=s3cr3t-value",
+        "https://user:s3cr3t-value@host.example.test/path",
+    ],
+)
+def test_redaction_covers_other_places_for_credentials(text: str) -> None:
+    redacted = redact_text(text)
+    assert "s3cr3t-value" not in redacted
+    assert REDACTED in redacted
+
+
+def test_stores_work_from_several_threads_at_once(tmp_path: Path) -> None:
+    # The worker answers each request in its own thread, with its own event loop.
+    vault = EncryptedLocalSecretStore(tmp_path / "vault.bin", tmp_path / "vault.key")
+    objects = LocalContentObjectStore(tmp_path / "objects")
+    asyncio.run(vault.put("secret://a/b", "value"))
+    results: list[object] = []
+
+    def work(number: int) -> None:
+        for index in range(25):
+            results.append(asyncio.run(vault.resolve("secret://a/b")))
+            asyncio.run(objects.put(f"{number}/{index}", b"x" * 100_000, "text/plain"))
+
+    threads = [threading.Thread(target=work, args=(number,), daemon=True) for number in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == ["value"] * 100

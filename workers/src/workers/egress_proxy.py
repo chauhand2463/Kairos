@@ -1185,6 +1185,13 @@ def create_proxy_app(
         token = proxy_authorization[7:].strip()
         return proxy.verify_worker_token(token)
 
+    def require_same_assessment(token_payload: dict[str, Any], assessment_id: str) -> None:
+        if token_payload["job_id"] != assessment_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="the worker token belongs to another assessment",
+            )
+
     router = APIRouter()
 
     @router.get("/health")
@@ -1196,6 +1203,12 @@ def create_proxy_app(
         request: PreflightRequest,
         token_payload: dict[str, Any] = Depends(get_worker_token_payload),  # noqa: B008
     ) -> dict[str, Any]:
+        require_same_assessment(token_payload, request.assessment_id)
+        if not proxy._scope_matches_origin(token_payload["scope"], request.origin):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="the worker token does not authorize this origin",
+            )
         try:
             return {"report": proxy.preflight(request).model_dump(mode="json")}
         except KeyError as exc:
@@ -1206,6 +1219,7 @@ def create_proxy_app(
         request: ForwardRequest,
         token_payload: dict[str, Any] = Depends(get_worker_token_payload),  # noqa: B008
     ) -> dict[str, Any]:
+        require_same_assessment(token_payload, request.assessment_id)
         try:
             scope = token_payload.get("scope", "")
             return proxy.forward(request, worker_token_scope=scope).model_dump(mode="json")

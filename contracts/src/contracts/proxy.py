@@ -13,7 +13,7 @@ from pydantic import Field, field_validator, model_validator
 
 from contracts.base import ContractModel
 from contracts.enums import Decision
-from contracts.validation import validate_id
+from contracts.validation import require_aware_datetime, validate_id
 
 
 class ProxyExchange(ContractModel):
@@ -79,6 +79,11 @@ class ProxyAuditEvent(ContractModel):
     policy_version: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("timestamp")
+    @classmethod
+    def _validate_timestamp(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
+
 
 class ProxyOutboxEvent(ContractModel):
     """One outbox event sent by the egress proxy to the control-plane API."""
@@ -87,6 +92,11 @@ class ProxyOutboxEvent(ContractModel):
     assessment_id: str
     event_type: str
     payload: dict[str, Any]
+
+    @field_validator("created_at")
+    @classmethod
+    def _validate_created_at(cls, value: datetime) -> datetime:
+        return require_aware_datetime(value)
 
 
 __all__ = ["ProxyAuditEvent", "ProxyExchange", "ProxyOutboxEvent", "ProxyTrafficList"]

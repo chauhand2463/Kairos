@@ -48,6 +48,7 @@ from contracts.task import Task
 from tests.fixtures.samples import sample_auth_profile, sample_engagement_rules, sample_task
 from tests.unit.phase1_fakes import (
     UNIT_TEST_NOW,
+    FakeAssessmentRepository,
     FakeUnitOfWorkFactory,
     InMemoryObjectStore,
     InMemoryWorkflowStore,
@@ -1899,3 +1900,23 @@ def test_seed_intent_handles_root_path_without_invalid_purpose() -> None:
     intent = _seed_intent(ASSESSMENT_ID, target)
     assert intent.purpose == "Authorized passive GET / under anonymous through egress proxy"
     assert 1 <= len(intent.purpose) <= 300
+
+
+def test_one_broken_scan_does_not_stop_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = InMemoryWorkflowStore(state=AssessmentState.PREFLIGHT, rules=_single_target_rules())
+    runner = _runner(store, FakeWorkerClient())
+    monkeypatch.setattr(
+        FakeAssessmentRepository, "list_active", lambda self, limit: [store.row] * 2
+    )
+    calls: list[int] = []
+
+    def process(row: object) -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyError("report")
+        return True
+
+    monkeypatch.setattr(runner, "process", process)
+
+    assert runner.run_once() == 1
+    assert len(calls) == 2

@@ -306,6 +306,9 @@ class Phase1Runner:
                     advanced += 1
             except (RunnerError, WorkerUnavailable, InvalidAssessmentTransition) as exc:
                 logger.warning("runner skipped %s: %s", row.assessment.assessment_id, exc)
+            except Exception:
+                # One broken scan must not stop the others. It stays open and is tried again.
+                logger.exception("runner could not advance %s", row.assessment.assessment_id)
         return advanced
 
     def run_forever(self, *, poll_seconds: float = 1.0) -> None:

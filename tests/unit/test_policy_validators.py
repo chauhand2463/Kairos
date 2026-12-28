@@ -420,3 +420,10 @@ def test_origin_pattern_permits_opt_in_wildcards() -> None:
 )
 def test_pages_that_would_end_the_session_are_known(path: str, ends: bool) -> None:
     assert ends_session(path) is ends
+
+
+def test_an_allowed_path_may_be_written_encoded() -> None:
+    target = sample_engagement_rules().target.model_copy(update={"allowed_paths": ["/caf%C3%A9"]})
+    rules = rules_with(target=target)
+    assert path_allowed(rules, "/caf%C3%A9/menu?day=1")
+    assert not path_allowed(rules, "/caf%C3%A9/../other")

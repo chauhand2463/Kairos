@@ -9,11 +9,12 @@ gets a vote here.
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from contracts.action import ActionIntent, Target
 from contracts.assessment import AuthProfile, EngagementRules
@@ -34,6 +35,7 @@ from contracts.validation import (
 )
 
 READ_ONLY_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
+_MAX_DECODE_ROUNDS = 4
 
 SCAN_PROFILE_MAX_RISK: dict[ScanProfile, RiskLevel] = {
     ScanProfile.PASSIVE: RiskLevel.PASSIVE,
@@ -158,18 +160,53 @@ def is_excluded_host(rules: EngagementRules, host: str) -> bool:
     )
 
 
+def path_readings(path: str) -> tuple[str, ...] | None:
+    """Every way a server may reasonably read ``path``; None when it is ambiguous.
+
+    ``/%61dmin``, ``//admin``, ``/x/../admin`` and ``/admin;a=1`` all reach
+    ``/admin`` on common servers, so an exclusion has to match each reading.
+    """
+
+    decoded = path
+    for _ in range(_MAX_DECODE_ROUNDS):
+        previous = decoded
+        decoded = unquote_to_bytes(decoded.encode("utf-8", "surrogateescape")).decode(
+            "utf-8", "surrogateescape"
+        )
+        if decoded == previous:
+            break
+    else:
+        return None
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in decoded):
+        return None
+    decoded = decoded.replace("\\", "/")
+    plain = "/".join(segment.split(";", 1)[0] for segment in decoded.split("/"))
+    resolved = "/" + posixpath.normpath("/" + plain).lstrip("/")
+    return tuple(dict.fromkeys((path, decoded, plain, resolved)))
+
+
 def path_allowed(rules: EngagementRules, path: str) -> bool:
-    """Excluded paths win over allowed paths, with segment-boundary prefixes.
+    """True when every reading of ``path`` is allowed and none is excluded.
 
     A path may legitimately carry a query string (controlled active probes add
     parameters). Scope is decided by the path component only, so an exact
     allowed path such as ``/api/search`` still matches ``/api/search?q=...``.
     """
 
-    path_only = path.split("?", 1)[0].split("#", 1)[0] or "/"
-    if any(_path_matches(excluded, path_only) for excluded in rules.target.excluded_paths):
+    readings = path_readings(path.split("?", 1)[0].split("#", 1)[0] or "/")
+    if readings is None:
         return False
-    return any(_path_matches(allowed, path_only) for allowed in rules.target.allowed_paths)
+    if any(
+        _path_matches(form.casefold(), reading.casefold())
+        for rule in rules.target.excluded_paths
+        for form in path_readings(rule) or (rule,)
+        for reading in readings
+    ):
+        return False
+    allowed = [
+        form for rule in rules.target.allowed_paths for form in path_readings(rule) or (rule,)
+    ]
+    return all(any(_path_matches(form, reading) for form in allowed) for reading in readings)
 
 
 def _path_matches(rule: str, path: str) -> bool:

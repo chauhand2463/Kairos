@@ -9,8 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator
 from datetime import datetime
 
-from policy_engine.gateway import path_permitted
-from policy_engine.validators import origin_violations
+from policy_engine.validators import origin_violations, path_allowed
 
 from aihacker_database import GatewayPage
 from contracts.asm import WebEndpoint, asset_id_for, endpoint_id_for
@@ -22,7 +21,7 @@ MAX_PARAMETERS = 1000
 
 
 def in_scope(rules: EngagementRules, origin: str, path: str) -> bool:
-    return not origin_violations(rules, origin) and path_permitted(rules, path)
+    return not origin_violations(rules, origin) and path_allowed(rules, path)
 
 
 def refused_off_scope(rules: EngagementRules, requests: Iterable[GatewayPage]) -> int:
