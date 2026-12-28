@@ -58,6 +58,4 @@ def require_proxy_token(
     """Only the egress proxy's own token. The operator token does not open these routes."""
 
     if not _matches(settings.proxy_api_token, token_from_header(request)):
-        raise api_error(
-            status.HTTP_401_UNAUTHORIZED, "UNAUTHORIZED", "proxy API token required"
-        )
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "UNAUTHORIZED", "proxy API token required")
