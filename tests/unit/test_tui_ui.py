@@ -348,6 +348,9 @@ async def test_broken_audit_chain_renders_error_state_never_clean() -> None:
         assert banner.has_class("-error")
         assert "CHAIN BROKEN" in str(banner.content)
         assert "aud_bad0003" in str(banner.content)
+        gateway = app.query_one("#gateway-banner", Static)
+        assert gateway.has_class("-error")
+        assert "AUDIT CHAIN INVALID" in str(gateway.content)
 
 
 def test_theme_helpers_and_markup_escaping() -> None:

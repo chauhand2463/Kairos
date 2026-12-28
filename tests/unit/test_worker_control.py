@@ -302,6 +302,8 @@ def test_worker_app_requires_token_and_validates_intent() -> None:
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok", "service": "kairos-worker"}
         assert client.post("/execute", json=payload).status_code == 401
+        not_ascii = {"X-Kairos-Worker-Token": "\u00fcnit-token".encode("latin-1")}
+        assert client.post("/execute", json=payload, headers=not_ascii).status_code == 401
         assert (
             client.post(
                 "/execute",

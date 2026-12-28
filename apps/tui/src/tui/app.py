@@ -3712,7 +3712,9 @@ class KairosApp(App[None]):
 
     def _fetch_audit_pair(self) -> tuple[Any, AuditEventListResponse] | KairosClientError:
         try:
-            return (self._client.verify_audit(), self._client.list_audit())
+            verified = self._client.verify_audit()
+            events = self._client.list_audit()
+            return verified, events.model_copy(update={"chain_valid": verified.valid})
         except KairosClientError as exc:
             return exc
 
@@ -3899,13 +3901,13 @@ class KairosApp(App[None]):
         results = sum(1 for _, signal, _, _, _ in activities if signal == "RESULT")
         runs = sum(1 for _, signal, _, _, _ in activities if signal == "TOOL RUN")
         truncated = result.total > len(result.items)
-        banner.set_class(not result.chain_valid, "-error")
-        banner.set_class(result.chain_valid, "-ok")
-        chain_badge = (
-            f"   [bold {COLOR_DANGER}]▲ AUDIT CHAIN INVALID[/]"
-            if not result.chain_valid
-            else f"   [bold {COLOR_SUCCESS}]✓ AUDIT CHAIN VALID[/]"
-        )
+        banner.set_class(result.chain_valid is False, "-error")
+        banner.set_class(result.chain_valid is True, "-ok")
+        chain_badge = {
+            True: f"   [bold {COLOR_SUCCESS}]✓ AUDIT CHAIN VALID[/]",
+            False: f"   [bold {COLOR_DANGER}]▲ AUDIT CHAIN INVALID[/]",
+            None: f"   [{TEXT_MUTED}]audit chain not checked[/]",
+        }[result.chain_valid]
         banner.update(
             f"[bold {ACCENT_CYAN}]TOOL GATEWAY ACTIVITY[/]{chain_badge}\n"
             f"[{TEXT_SECONDARY}]{len(activities)} event(s) · {allowed} allow · {denied} deny · "

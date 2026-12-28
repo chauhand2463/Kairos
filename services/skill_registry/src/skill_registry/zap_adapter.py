@@ -131,20 +131,25 @@ def parse_zap_report(
             if isinstance(raw_method, str) and raw_method.strip()
             else "GET"
         )
-        issues.append(
-            ToolIssue(
-                tool_id=tool_id,
-                check_id=check_id,
-                title=title,
-                severity=severity,
-                confidence=confidence,
-                url=url,
-                method=method,
-                parameter=parameter if isinstance(parameter, str) and parameter else None,
-                cwe=cwe,
-                description=_text(alert.get("description") or alert.get("desc"), limit=4000),
-                remediation=_text(alert.get("solution"), limit=4000),
-                evidence_excerpt=_text(alert.get("evidence") or alert.get("attack"), limit=2000),
+        try:
+            issues.append(
+                ToolIssue(
+                    tool_id=tool_id,
+                    check_id=check_id,
+                    title=title,
+                    severity=severity,
+                    confidence=confidence,
+                    url=url,
+                    method=method,
+                    parameter=parameter if isinstance(parameter, str) and parameter else None,
+                    cwe=cwe,
+                    description=_text(alert.get("description") or alert.get("desc"), limit=4000),
+                    remediation=_text(alert.get("solution"), limit=4000),
+                    evidence_excerpt=_text(
+                        alert.get("evidence") or alert.get("attack"), limit=2000
+                    ),
+                )
             )
-        )
+        except ValueError:
+            skipped += 1
     return ZapParseResult(issues=tuple(issues), skipped=skipped)

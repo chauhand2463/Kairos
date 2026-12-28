@@ -234,6 +234,13 @@ class CreateAssessmentRequest(ContractModel):
     def _refuse_shared_domains(cls, value: DiscoveryScope | None) -> DiscoveryScope | None:
         return refuse_shared_root_domains(value)
 
+    @field_validator("constraints")
+    @classmethod
+    def _refuse_destructive_testing(cls, value: EngagementConstraints) -> EngagementConstraints:
+        if value.destructive_testing:
+            raise ValueError("destructive testing does not exist here and cannot be allowed")
+        return value
+
     @field_validator("engagement_id")
     @classmethod
     def _validate_eng_id(cls, value: str | None) -> str | None:
@@ -506,7 +513,8 @@ class HypothesisListResponse(ContractModel):
 class AuditEventListResponse(ContractModel):
     items: list[AuditEvent] = Field(default_factory=list)
     total: int = Field(ge=0)
-    chain_valid: bool
+    # None: not checked here. ``POST /audit/verify`` checks the whole chain.
+    chain_valid: bool | None = None
 
 
 class LifecycleRequest(ContractModel):

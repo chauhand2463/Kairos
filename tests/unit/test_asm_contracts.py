@@ -13,10 +13,15 @@ from pydantic import ValidationError
 
 from contracts.api_models import CreateAssessmentRequest, ScopeUpdateRequest
 from contracts.asm import Asset, AssetRelationship, ToolRun, asset_id_for, canonical_asset_key
-from contracts.assessment import DiscoveryScope, EngagementRules, EngagementTarget
+from contracts.assessment import (
+    DiscoveryScope,
+    EngagementConstraints,
+    EngagementRules,
+    EngagementTarget,
+)
 from contracts.enums import AssetKind, ErrorCode, RelationshipBasis, ToolRunStatus
 from contracts.public_suffixes import is_shared_domain
-from contracts.validation import host_in_domain, normalize_hostname
+from contracts.validation import host_in_domain, normalize_hostname, validate_http_url
 from tests.fixtures.samples import (
     LATER,
     NOW,
@@ -258,3 +263,22 @@ def test_a_request_cannot_map_a_shared_domain_but_a_record_stays_readable() -> N
             expires_at=datetime(2999, 1, 1, tzinfo=UTC),
             discovery=discovery,
         )
+
+
+def test_an_assessment_cannot_allow_destructive_tests() -> None:
+    with pytest.raises(ValidationError, match="destructive testing does not exist"):
+        CreateAssessmentRequest(
+            name="x",
+            target_origins=["https://shop.example.test:443"],
+            approved_by="security-lead",
+            expires_at=datetime(2030, 1, 1, tzinfo=UTC),
+            constraints=EngagementConstraints(
+                allowed_categories=["reconnaissance"], destructive_testing=True
+            ),
+        )
+
+
+@pytest.mark.parametrize("bad", ["\r\nX-Injected: 1", " b", "\x00", "\x7f"])
+def test_a_recorded_url_has_no_line_breaks_or_control_characters(bad: str) -> None:
+    with pytest.raises(ValueError, match="whitespace"):
+        validate_http_url(f"https://example.test:443/a{bad}")

@@ -459,7 +459,11 @@ def create_worker_app(
     ) -> None:
         expected = resolved.worker_token
         candidate = request.headers.get(WORKER_AUTH_HEADER)
-        if not expected or candidate is None or not hmac.compare_digest(expected, candidate):
+        if (
+            not expected
+            or candidate is None
+            or not hmac.compare_digest(expected.encode(), candidate.encode())
+        ):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
     router = APIRouter()

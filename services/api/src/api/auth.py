@@ -36,7 +36,7 @@ def token_matches(settings: Settings, candidate: str | None) -> bool:
 
     if not candidate or not settings.api_token:
         return False
-    return hmac.compare_digest(candidate, settings.api_token)
+    return hmac.compare_digest(candidate.encode(), settings.api_token.encode())
 
 
 def require_api_token(

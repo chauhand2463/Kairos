@@ -13,6 +13,7 @@ paths = [
     '''docs/.*''',
     '''contracts/schemas/.*''',
     '''\.env\.example''',
+    '''^/repo/\.env$''',
     '''\.venv/.*''',
     '''node_modules/.*''',
     '''\.pytest_cache/.*''',

@@ -183,7 +183,7 @@ def test_create_persists_scope_auth_refs_audit_and_outbox(
     assert events["items"][0]["event_type"] == "ASSESSMENT_CREATED"
 
     audit = client.get("/audit", headers=auth).json()
-    assert audit["chain_valid"] is True
+    assert audit["chain_valid"] is None, "a list does not check the chain"
     assert audit["total"] == 1
     assert "phase1-secret-value" not in json.dumps(audit)
 

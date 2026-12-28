@@ -115,6 +115,12 @@ def _zap_report() -> dict[str, object]:
                         "risk": "Medium",
                         "url": "https://shop.example.test/unknown",
                     },
+                    {
+                        "alert": "An address with a line break",
+                        "risk": "Low",
+                        "url": "https://shop.example.test/a\r\nX-Injected: 1",
+                        "cweid": "693",
+                    },
                 ],
             }
         ]
@@ -125,7 +131,7 @@ def test_zap_adapter_normalizes_alerts_and_skips_unmapped_ones() -> None:
     result = parse_zap_report(_zap_report())
 
     assert result.issue_count == 2
-    assert result.skipped == 1
+    assert result.skipped == 2
     xss = result.issues[0]
     assert xss.check_id == "zap_plugin_40012"
     assert xss.severity is SeverityRating.HIGH

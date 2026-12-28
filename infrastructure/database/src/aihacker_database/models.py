@@ -709,10 +709,10 @@ class EvidenceRecord(Base):
 
     evidence_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(
-        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("assessments.assessment_id", ondelete="RESTRICT"), nullable=False, index=True
     )
     task_id: Mapped[str] = mapped_column(
-        ForeignKey("tasks.task_id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("tasks.task_id", ondelete="RESTRICT"), nullable=False, index=True
     )
     evidence_type: Mapped[str] = mapped_column("type", String(50), nullable=False)
     target: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
@@ -768,7 +768,7 @@ class ValidationResultRecord(Base):
 
     validation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(
-        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("assessments.assessment_id", ondelete="RESTRICT"), nullable=False, index=True
     )
     candidate_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     validator: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -850,7 +850,7 @@ class ReportArtifact(Base):
 
     report_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     assessment_id: Mapped[str] = mapped_column(
-        ForeignKey("assessments.assessment_id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("assessments.assessment_id", ondelete="RESTRICT"), nullable=False, index=True
     )
     format: Mapped[str] = mapped_column(String(32), nullable=False)
     object_ref: Mapped[str] = mapped_column(String(500), nullable=False)

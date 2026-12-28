@@ -447,7 +447,6 @@ class HttpKairosClient:
     def list_audit(self) -> AuditEventListResponse:
         items: list[AuditEvent] = []
         total = 0
-        chain_valid = True
         offset = 0
         while True:
             page = self._validate(
@@ -456,11 +455,10 @@ class HttpKairosClient:
             )
             items.extend(page.items)
             total = page.total
-            chain_valid = chain_valid and page.chain_valid
             offset += len(page.items)
             if offset >= total or not page.items or len(items) >= MAX_AUDIT_EVENTS:
                 break
-        return AuditEventListResponse(items=items, total=total, chain_valid=chain_valid)
+        return AuditEventListResponse(items=items, total=total)
 
     def verify_audit(self) -> AuditVerificationResult:
         return self._validate(AuditVerificationResult, self._post("/audit/verify"))

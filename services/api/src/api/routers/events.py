@@ -68,12 +68,9 @@ async def stream_events(
                     for task in pending:
                         with contextlib.suppress(asyncio.CancelledError):
                             await task
-                    if not done:
-                        continue
-                    if inbound in done:
-                        payload = inbound.result()
-                        if payload.get("type") == "websocket.disconnect":
-                            return
+                    if inbound in done and inbound.result().get("type") == "websocket.disconnect":
+                        return
+                    if outbound not in done:
                         continue
                     message = outbound.result()
                     if message.seq <= last_seq:

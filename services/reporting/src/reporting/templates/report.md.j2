@@ -85,7 +85,7 @@ No untested areas were recorded.
 | Method | Path template | Observed URL | Evidence | First seen |
 | --- | --- | --- | --- | --- |
 {% for route in bundle.inventory.routes %}
-| {{ route.method | md_escape }} | `{{ route.path_template | md_escape }}` | {{ route.observed_url | md_escape }} | {{ route.evidence_ref or "—" | md_escape }} | {{ route.first_seen_at.isoformat() | md_escape }} |
+| {{ route.method | md_escape }} | `{{ route.path_template | md_escape }}` | {{ route.observed_url | md_escape }} | {{ (route.evidence_ref or "—") | md_escape }} | {{ route.first_seen_at.isoformat() | md_escape }} |
 {% endfor %}
 {% else %}
 No routes were observed in stored evidence.
@@ -97,7 +97,7 @@ No routes were observed in stored evidence.
 | Route | Name | Location | Type | Profile | Evidence |
 | --- | --- | --- | --- | --- | --- |
 {% for parameter in bundle.inventory.parameters %}
-| `{{ parameter.route_method }} {{ parameter.route_path_template | md_escape }}` | `{{ parameter.name | md_escape }}` | {{ parameter.location.value | md_escape }} | {{ parameter.observed_type.value | md_escape }} | {{ parameter.owning_profile | md_escape }} | {{ parameter.evidence_ref or "—" | md_escape }} |
+| `{{ parameter.route_method }} {{ parameter.route_path_template | md_escape }}` | `{{ parameter.name | md_escape }}` | {{ parameter.location.value | md_escape }} | {{ parameter.observed_type.value | md_escape }} | {{ parameter.owning_profile | md_escape }} | {{ (parameter.evidence_ref or "—") | md_escape }} |
 {% endfor %}
 {% else %}
 No parameters were observed in stored evidence.
@@ -109,7 +109,7 @@ No parameters were observed in stored evidence.
 | Method | Action URL | Path template | Fields | Profile | Evidence |
 | --- | --- | --- | --- | --- | --- |
 {% for form in bundle.inventory.forms %}
-| {{ form.method | md_escape }} | {{ form.action_url | md_escape }} | `{{ form.path_template | md_escape }}` | {{ form.field_names | join(", ") | md_escape }} | {{ form.owning_profile | md_escape }} | {{ form.evidence_ref or "—" | md_escape }} |
+| {{ form.method | md_escape }} | {{ form.action_url | md_escape }} | `{{ form.path_template | md_escape }}` | {{ form.field_names | join(", ") | md_escape }} | {{ form.owning_profile | md_escape }} | {{ (form.evidence_ref or "—") | md_escape }} |
 {% endfor %}
 {% else %}
 No forms were observed in stored evidence.
@@ -121,7 +121,7 @@ No forms were observed in stored evidence.
 | Type | Value | Owning profile | Evidence | Created |
 | --- | --- | --- | --- | --- |
 {% for item in bundle.inventory.objects %}
-| {{ item.object_type | md_escape }} | {{ item.object_value | md_escape }} | {{ item.owning_profile | md_escape }} | {{ item.evidence_ref or "—" | md_escape }} | {{ item.created_at.isoformat() | md_escape }} |
+| {{ item.object_type | md_escape }} | {{ item.object_value | md_escape }} | {{ item.owning_profile | md_escape }} | {{ (item.evidence_ref or "—") | md_escape }} | {{ item.created_at.isoformat() | md_escape }} |
 {% endfor %}
 {% else %}
 No objects were observed in stored evidence.
