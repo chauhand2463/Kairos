@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ from contracts.interfaces import ModelProvider, ObjectStore
 from contracts.policy import PolicyDecision
 from contracts.task import Task
 from correlation import ConfidenceInputs, assess_confidence, correlate_findings, scope_certainty
+from orchestrator.ai_context import CONTEXT_PREFIX, context_text, surface_pages
 from orchestrator.analysis import (
     active_marker,
     detect_active_issue,
@@ -142,6 +144,7 @@ def _call_details(result: LoopResult) -> dict[str, Any]:
         "response_id": response.response_id,
         "prompt_id": request.prompt_id,
         "prompt_version": request.prompt_version,
+        "context_refs": request.untrusted_context_refs,
         "cost_usd": response.metadata.get("cost_usd"),
     }
 
@@ -1646,8 +1649,8 @@ class Phase1Runner:
         """Build the bounded surface an agent may reason about.
 
         Only stored, integrity-linked observations are included. There is no
-        target I/O and no free-form text from the target beyond observed URLs
-        and parameter names.
+        target I/O and no free-form text from the target beyond page paths and
+        field names, cleaned by ``surface_pages``.
         """
 
         tasks = unit.tasks.list(assessment_id)
@@ -1655,8 +1658,10 @@ class Phase1Runner:
         if not tasks or not evidence_items:
             return None
         routes = {route.route_id: route for route in unit.routes.list(assessment_id)}
+        observed_parameters = unit.parameters.list(assessment_id)
+        findings = tuple(unit.findings.list(assessment_id))
         parameters: list[ParameterObservation] = []
-        for parameter in unit.parameters.list(assessment_id):
+        for parameter in observed_parameters:
             route = routes.get(parameter.route_id)
             if route is None or parameter.evidence_ref is None:
                 continue
@@ -1671,10 +1676,15 @@ class Phase1Runner:
             assessment_id=assessment_id,
             task_id=tasks[0].task_id,
             observed_at=now,
-            urls=tuple(dict.fromkeys(item.target.url for item in evidence_items)),
+            pages=surface_pages(
+                routes.values(),
+                observed_parameters,
+                evidence_items,
+                findings,
+                unit.auth_profiles.list(assessment_id),
+            ),
             parameters=tuple(parameters),
-            evidence_refs=tuple(item.evidence_id for item in evidence_items),
-            findings=tuple(unit.findings.list(assessment_id)),
+            findings=findings,
         )
 
     def _persist_hypotheses(
@@ -1705,7 +1715,8 @@ class Phase1Runner:
                     "model_used": result.model_used,
                 },
             )
-        if new_hypotheses:
+        # An intact file does not make a model's guess probable, so that stays SUSPECTED.
+        if new_hypotheses and not result.model_used:
             self._validate_new_hypotheses(unit, assessment_id, new_hypotheses, now)
         self._persist_provenance(unit, context, result, now)
         return persisted
@@ -1884,7 +1895,17 @@ class Phase1Runner:
             context = self._hypothesis_context(unit, assessment_id, now)
         if context is None:
             return 0
-        result = self._hypothesis_loop.run_sync(context, provider or self._model_provider)
+        provider = provider or self._model_provider
+        if provider is not None and self._objects is not None:
+            # Stored first, so what the model was told can always be looked up.
+            data = context_text(context.pages).encode("utf-8")
+            stored = asyncio.run(
+                self._objects.put(
+                    f"{CONTEXT_PREFIX}{sha256_hex(data)}.json", data, "application/json"
+                )
+            )
+            context = replace(context, context_ref=stored.object_ref)
+        result = self._hypothesis_loop.run_sync(context, provider)
         with self._uow_factory() as unit:
             if unit.assessments.get_for_update(assessment_id) is None:
                 return 0

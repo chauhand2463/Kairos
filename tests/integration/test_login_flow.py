@@ -12,7 +12,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from api.settings import Settings
 from evidence.object_store import LocalContentObjectStore
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from orchestrator.ai_context import StoredContextResolver
 from orchestrator.model_provider import model_provider_from_store
 from orchestrator.runner import Phase1Runner
 from orchestrator.tracing import LangfuseTracer
@@ -36,7 +37,7 @@ from policy_engine.secrets import EncryptedLocalSecretStore
 from sqlalchemy import Engine, func, select, table, text
 
 from aihacker_database import UnitOfWorkFactory, make_session_factory
-from contracts.enums import AssessmentState
+from contracts.enums import AssessmentState, ConfidenceStatus
 from model_gateway import ProviderProfile, ProviderStore, RoutingConfig
 from tests.fixtures.browser import browser_server  # noqa: F401
 from tests.fixtures.samples import REAL_WORLD_PROOF
@@ -314,6 +315,84 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
         assert quote_plus(secret) not in saved
 
 
+def _use_ai(
+    platform: Platform, folder: Path, answer: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    """Connect an AI the way the app saves it."""
+
+    keys = EncryptedLocalSecretStore(folder / "ai.bin", folder / "ai.key")
+    asyncio.run(keys.put("secret://providers/glm/api_key", "ai-key-value"))
+    profile = ProviderProfile(
+        provider_id="glm",
+        display_name="GLM",
+        kind="openai_compatible",
+        base_url="https://ai.example.test",
+        api_key_ref="secret://providers/glm/api_key",
+    )
+    ProviderStore(folder / "providers.json").save(
+        {"glm": profile}, RoutingConfig(default_provider_id="glm", default_model_id="glm-test")
+    )
+    platform.runner._model_provider = model_provider_from_store(
+        folder / "providers.json",
+        secret_store=keys,
+        transport=httpx.MockTransport(answer),
+        context_resolver=StoredContextResolver(LocalContentObjectStore(platform.objects)),
+    )
+
+
+def test_the_ai_gets_the_pages_of_the_scan_without_private_data(
+    platform: Platform, tmp_path: Path
+) -> None:
+    asked: list[str] = []
+
+    def ai(request: httpx.Request) -> httpx.Response:
+        question = json.loads(request.content)["messages"][1]["content"]
+        asked.append(question)
+        pages = json.loads(question[question.index('{"pages"') :])["pages"]
+        order = next(page for page in pages if page["page"] == "GET /api/orders/{id}")
+        idea = {
+            "statement": "One user may open another user's order.",
+            "endpoint": order["page"],
+            "parameter": "id",
+            "evidence_refs": order["evidence_refs"][:1],
+        }
+        invented = {**idea, "endpoint": "GET /admin"}
+        content = json.dumps({"hypotheses": [invented, idea]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    _use_ai(platform, tmp_path, ai)
+    assessment_id = platform.scan(PASSWORDS)
+
+    (question,) = asked
+    assert '"requested_by":["user 1","user 2"]' in question
+    assert "CWE-639" in question
+    for private in ("shop.example.test", "street 1", *PASSWORDS, *PASSWORDS.values()):
+        assert private not in question
+    for session in SESSIONS.values():
+        assert session not in question
+    with platform.factory() as unit:
+        ideas = [
+            item
+            for item in unit.hypotheses.list(assessment_id)
+            if "One user may open" in item.statement
+        ]
+        (run,) = [
+            item
+            for item in unit.agent_runs.list_for_assessment(assessment_id)
+            if item.metadata["model_used"]
+        ]
+        findings = {item.title for item in unit.findings.list(assessment_id)}
+    assert [item.statement for item in ideas] == [
+        "GET /api/orders/{id}: One user may open another user's order."
+    ]
+    assert ideas[0].status is ConfidenceStatus.SUSPECTED, "an AI idea proves nothing"
+    assert {title for title in findings if title.startswith("Object")} == SHARED_ORDERS
+    assert run.metadata["rejected"] == 1
+    (sent,) = run.metadata["context_refs"]
+    saved = (platform.objects / sent.removeprefix("object://")).read_text("utf-8")
+    assert question.endswith(saved), "what the AI was told must be on file"
+
+
 def test_a_scan_is_one_trace_in_langfuse_without_the_customers_data(
     platform: Platform, tmp_path: Path
 ) -> None:
@@ -330,22 +409,7 @@ def test_a_scan_is_one_trace_in_langfuse_without_the_customers_data(
         usage = {"prompt_tokens": 11, "completion_tokens": 7}
         return httpx.Response(200, json={"choices": [answer], "usage": usage})
 
-    # The AI as the app saves it: that one had no tracing at all before.
-    keys = EncryptedLocalSecretStore(tmp_path / "ai.bin", tmp_path / "ai.key")
-    asyncio.run(keys.put("secret://providers/glm/api_key", "ai-key-value"))
-    profile = ProviderProfile(
-        provider_id="glm",
-        display_name="GLM",
-        kind="openai_compatible",
-        base_url="https://ai.example.test",
-        api_key_ref="secret://providers/glm/api_key",
-    )
-    ProviderStore(tmp_path / "providers.json").save(
-        {"glm": profile}, RoutingConfig(default_provider_id="glm", default_model_id="glm-test")
-    )
-    platform.runner._model_provider = model_provider_from_store(
-        tmp_path / "providers.json", secret_store=keys, transport=httpx.MockTransport(ai)
-    )
+    _use_ai(platform, tmp_path, ai)
     platform.runner._tracer = LangfuseTracer(
         "https://langfuse.example.test",
         "pk-test",

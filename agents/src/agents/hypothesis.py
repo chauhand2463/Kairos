@@ -1,7 +1,7 @@
 """Evidence-bound hypothesis proposals.
 
-An agent may read only observations the platform already captured: concrete
-URLs, observed parameters, findings and their evidence references. It cannot
+An agent may read only observations the platform already captured: pages,
+observed parameters, findings and their evidence references. It cannot
 open a socket, call a worker, invent an endpoint or change a finding's
 confidence. Model output is parsed as data and every endpoint, parameter and
 evidence reference is checked against the supplied surface before a proposal
@@ -27,7 +27,7 @@ from contracts.interfaces import ModelProvider
 from contracts.model import ModelRequest, ModelResponse
 
 PROMPT_ID = "kairos.surface_review"
-PROMPT_VERSION = "1.0.0"
+PROMPT_VERSION = "1.1.0"
 RESPONSE_SCHEMA = "hypotheses_v1"
 MAX_PROPOSALS = 3
 
@@ -45,26 +45,29 @@ class ParameterObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class PageObservation:
+    """One observed page as the AI sees it; ``page`` is like ``GET /orders/{id}``."""
+
+    page: str
+    fields: tuple[str, ...]
+    requested_by: tuple[str, ...]
+    weaknesses: tuple[str, ...]
+    evidence_refs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SurfaceContext:
     """The only surface an agent is allowed to reason about."""
 
     assessment_id: str
     task_id: str
     observed_at: datetime
-    urls: tuple[str, ...]
+    pages: tuple[PageObservation, ...]
     parameters: tuple[ParameterObservation, ...] = ()
-    evidence_refs: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
+    # Where the pages are stored as text for a model.
+    context_ref: str | None = None
     max_proposals: int = MAX_PROPOSALS
-
-    @property
-    def allowed_evidence(self) -> frozenset[str]:
-        refs = set(self.evidence_refs)
-        for parameter in self.parameters:
-            refs.add(parameter.evidence_ref)
-        for finding in self.findings:
-            refs.update(finding.proof.evidence_refs)
-        return frozenset(refs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,10 +141,10 @@ class SurfaceHypothesisAgent:
             prompt_id=PROMPT_ID,
             prompt_version=PROMPT_VERSION,
             capability_requirements=["json"],
+            untrusted_context_refs=[context.context_ref] if context.context_ref else [],
             response_schema_name=RESPONSE_SCHEMA,
-            max_output_tokens=1024,
             metadata={
-                "observed_urls": len(context.urls),
+                "observed_pages": len(context.pages),
                 "observed_parameters": len(context.parameters),
                 "findings": len(context.findings),
             },
@@ -225,9 +228,7 @@ class SurfaceHypothesisAgent:
         if not isinstance(raw_items, list):
             return (), 1
 
-        observed_urls = set(context.urls)
-        observed_parameters = {(item.url, item.name) for item in context.parameters}
-        allowed_evidence = context.allowed_evidence
+        observed = {item.page: item for item in context.pages}
         proposals: list[HypothesisProposal] = []
         rejected = 0
         for raw in raw_items:
@@ -243,12 +244,11 @@ class SurfaceHypothesisAgent:
             if not isinstance(statement, str) or not statement.strip():
                 rejected += 1
                 continue
-            if not isinstance(endpoint, str) or endpoint not in observed_urls:
+            page = observed.get(endpoint) if isinstance(endpoint, str) else None
+            if page is None:
                 rejected += 1
                 continue
-            if parameter is not None and (
-                not isinstance(parameter, str) or (endpoint, parameter) not in observed_parameters
-            ):
+            if parameter is not None and parameter not in page.fields:
                 rejected += 1
                 continue
             if not isinstance(refs, list) or not refs:
@@ -256,15 +256,16 @@ class SurfaceHypothesisAgent:
                 continue
             ref_values = [ref for ref in refs if isinstance(ref, str)]
             if len(ref_values) != len(refs) or any(
-                ref not in allowed_evidence for ref in ref_values
+                ref not in page.evidence_refs for ref in ref_values
             ):
                 rejected += 1
                 continue
             proposals.append(
                 HypothesisProposal(
-                    statement=statement.strip()[:2000],
+                    # The checked page comes first: the model's own words may name another.
+                    statement=f"{page.page}: {statement.strip()}"[:2000],
                     evidence_refs=tuple(dict.fromkeys(ref_values)),
-                    endpoint=endpoint,
+                    endpoint=page.page,
                     parameter=parameter,
                     source="model",
                 )

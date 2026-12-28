@@ -23,6 +23,7 @@ from policy_engine.secrets import EncryptedLocalSecretStore
 
 from contracts.interfaces import ModelProvider, SecretStore
 from model_gateway import (
+    ContextResolver,
     ModelGateway,
     ProviderConfigError,
     ProviderStore,
@@ -45,6 +46,7 @@ def model_provider_from_store(
     secret_store: SecretStore,
     task_kind: str | None = None,
     transport: Any = None,
+    context_resolver: ContextResolver | None = None,
 ) -> ModelProvider | None:
     """Build a ``ModelProvider`` backed by ``ProviderStore`` and encrypted Vault."""
 
@@ -55,11 +57,16 @@ def model_provider_from_store(
         secret_store=secret_store,
         task_kind=task_kind,
         transport=transport,
+        context_resolver=context_resolver,
     )
     return gateway
 
 
-def model_provider_from_env(env: Mapping[str, str] | None = None) -> ModelProvider | None:
+def model_provider_from_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    context_resolver: ContextResolver | None = None,
+) -> ModelProvider | None:
     """Return the env-configured model provider, or ``None`` when unconfigured."""
 
     source = os.environ if env is None else env
@@ -69,7 +76,9 @@ def model_provider_from_env(env: Mapping[str, str] | None = None) -> ModelProvid
     ):
         return None
     settings = GatewaySettings.from_env(source)
-    return ModelGateway.from_settings(settings, builtin_prompts(), env=dict(source))
+    return ModelGateway.from_settings(
+        settings, builtin_prompts(), context_resolver=context_resolver, env=dict(source)
+    )
 
 
 def build_configured_model_provider(
@@ -78,6 +87,7 @@ def build_configured_model_provider(
     secret_store: SecretStore | None = None,
     task_kind: str | None = None,
     transport: Any = None,
+    context_resolver: ContextResolver | None = None,
 ) -> ModelProvider | None:
     """Return the active ``ModelProvider`` preferring ``ProviderStore`` + Vault."""
 
@@ -96,6 +106,7 @@ def build_configured_model_provider(
                 secret_store=effective_store,
                 task_kind=task_kind,
                 transport=transport,
+                context_resolver=context_resolver,
             )
         except ProviderConfigError as exc:
             logger.warning("saved provider configuration invalid: %s", exc)
@@ -103,7 +114,7 @@ def build_configured_model_provider(
         if gateway is not None:
             return gateway
 
-    return model_provider_from_env(source)
+    return model_provider_from_env(source, context_resolver=context_resolver)
 
 
 __all__ = [
