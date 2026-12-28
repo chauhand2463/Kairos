@@ -114,7 +114,9 @@ def _assessment_state(store: InMemoryWorkflowStore) -> dict[str, Any]:
 
 
 def _mock_api_client(
-    budget_handler: Any = None, budget_calls: list[str] | None = None
+    budget_handler: Any = None,
+    budget_calls: list[str] | None = None,
+    events: list[tuple[str, Any]] | None = None,
 ) -> httpx.Client:
     def _default_handler(req: httpx.Request) -> httpx.Response:
         if req.url.path.endswith("/requests"):
@@ -123,9 +125,9 @@ def _mock_api_client(
             if budget_handler is not None:
                 return budget_handler(req)
             return httpx.Response(200, json={"consumed": 1})
-        # Let existing unit tests continue observing /proxy/audit and /proxy/traffic
-        # events via proxy._api_pending without weakening production behavior.
-        return httpx.Response(503)
+        if events is not None:
+            events.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(200)
 
     return httpx.Client(transport=httpx.MockTransport(_default_handler))
 
@@ -140,6 +142,7 @@ def _proxy(
     api_client: httpx.Client | None = None,
 ) -> EgressProxy:
     budget_calls: list[str] = []
+    events: list[tuple[str, Any]] = []
     proxy = EgressProxy(
         settings or _settings(),
         resolver=resolver or (lambda host, port: [PUBLIC_IP]),
@@ -148,11 +151,12 @@ def _proxy(
         limiter=limiter,
         api_client=api_client
         if api_client is not None
-        else _mock_api_client(budget_calls=budget_calls),
+        else _mock_api_client(budget_calls=budget_calls, events=events),
         rules_fetch=lambda aid: store.rules,
         assessment_fetch=lambda aid: _assessment_state(store),
     )
     proxy._test_budget_calls = budget_calls  # type: ignore[attr-defined]
+    proxy._test_events = events  # type: ignore[attr-defined]
     return proxy
 
 
@@ -187,10 +191,10 @@ def test_authorized_forward_pins_to_resolved_ip_and_records_exchange() -> None:
     assert base64.b64decode(response.body_b64 or "") == b'{"ok":true}'
     assert response.resolved_ips == [PUBLIC_IP]
     assert response.error_code is None
-    # Request incremented via API call (confirmed HTTP 200, not queued in _api_pending)
+    # Request incremented via API call
     assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
     # Audit event sent via API
-    audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
+    audit_calls = [c for c in proxy._test_events if c[0] == "/proxy/audit"]
     assert len(audit_calls) == 1
     assert audit_calls[0][1]["event_type"] == "POLICY_DECISION"
 
@@ -275,12 +279,9 @@ def test_denials_happen_before_dns_or_any_connection() -> None:
         assert response.response_b64 is None
         assert transport.requests == []
         # Denied requests never consume the request budget.
-        req_calls = [
-            c for c in proxy._api_pending if c[0] == "/proxy/assessments/asmt_001/requests"
-        ]
-        assert req_calls == []
+        assert proxy._test_budget_calls == []  # type: ignore[attr-defined]
         # Audit event sent via API
-        audit_calls = [c for c in proxy._api_pending if c[0] == "/proxy/audit"]
+        audit_calls = [c for c in proxy._test_events if c[0] == "/proxy/audit"]
         assert len(audit_calls) == 1
         assert audit_calls[0][1]["event_type"] == "POLICY_DECISION"
 
@@ -320,7 +321,7 @@ def test_transport_failure_maps_to_network_failure_code() -> None:
     assert response.response_b64 is None
     assert response.error_code == ErrorCode.NETWORK_FAILURE.value
     assert len(transport.requests) == 1
-    # Request incremented via API call (confirmed HTTP 200, not queued in _api_pending)
+    # Request incremented via API call
     assert proxy._test_budget_calls == ["/proxy/assessments/asmt_001/requests"]  # type: ignore[attr-defined]
 
 
@@ -639,7 +640,7 @@ def test_response_size_cap_denies_oversized_body() -> None:
     assert response.status == 200
     assert response.body_b64 is None
     assert response.error_code == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
-    traffic = [c[1] for c in proxy._api_pending if c[0] == "/proxy/traffic"]
+    traffic = [c[1] for c in proxy._test_events if c[0] == "/proxy/traffic"]
     assert len(traffic) == 1
     assert traffic[0]["error_code"] == ErrorCode.RESOURCE_LIMIT_EXCEEDED.value
     assert traffic[0]["response_body_b64"] is None
@@ -1150,3 +1151,36 @@ def test_a_token_only_works_for_its_own_assessment_and_origin(job_id: str, scope
 
     assert (checked.status_code, sent.status_code) == (403, 403)
     assert transport.requests == []
+
+
+def test_a_wildcard_origin_allows_its_subdomains_only() -> None:
+    rules = _rules()
+    wildcard = rules.target.model_copy(update={"origins": ["http://*.example.test:8000"]})
+    rules = rules.model_copy(update={"allow_wildcard_origins": True, "target": wildcard})
+    for origin, decision in (
+        (ORIGIN, Decision.ALLOW),
+        ("http://shop.example.test.evil.test:8000", Decision.DENY),
+        ("http://example.test:8000", Decision.DENY),
+    ):
+        transport = RecordingTransport(status_code=200, content=b"{}", headers={})
+        proxy = _proxy(InMemoryWorkflowStore(rules=rules), transport)
+        response = proxy.forward(_forward(transport, origin=origin))
+        assert response.decision.decision is decision, origin
+        assert len(transport.requests) == (decision is Decision.ALLOW)
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(503), httpx.ConnectError("down")])
+def test_a_lost_event_is_logged_without_its_content(
+    caplog: pytest.LogCaptureFixture, answer: httpx.Response | Exception
+) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    api = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = _proxy(InMemoryWorkflowStore(rules=_rules()), None, api_client=api)
+    proxy._api_post("/proxy/audit", {"payload": "private"})
+
+    assert "event lost, /proxy/audit" in caplog.text
+    assert "private" not in caplog.text

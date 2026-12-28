@@ -10,7 +10,13 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from aihacker_database.repositories import AuthProfileRepository
+from aihacker_database.repositories import (
+    AuthProfileRepository,
+    FormRepository,
+    ObjectRepository,
+    ParameterRepository,
+    RouteRepository,
+)
 from contracts.assessment import AuthProfile, LoginType
 from tests.integration.migration_helpers import run_migrations
 
@@ -295,6 +301,101 @@ def test_append_only_tables_reject_delete(migrated_engine: Engine, table: str) -
 
     with pytest.raises(DBAPIError, match="append-only"), migrated_engine.begin() as connection:
         connection.execute(text(statement))
+
+
+def test_every_append_only_table_has_both_triggers(migrated_engine: Engine) -> None:
+    # tgtype bits: row 1, before 2, delete 8, update 16, truncate 32.
+    with migrated_engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """
+                SELECT c.relname, t.tgtype FROM pg_trigger t
+                JOIN pg_class c ON c.oid = t.tgrelid
+                JOIN pg_proc p ON p.oid = t.tgfoid
+                WHERE p.proname = 'reject_append_only_mutation' AND t.tgenabled = 'O'
+                AND c.relnamespace = current_schema()::regnamespace
+                """
+            )
+        ).all()
+    tables = {
+        "audit_events",
+        "evidence",
+        "report_artifacts",
+        "validation_results",
+        "proxy_exchanges",
+        "tool_runs",
+        "asset_observations",
+        "asset_relationship_observations",
+    }
+    assert {tuple(row) for row in rows} == {(name, kind) for name in tables for kind in (27, 34)}
+
+
+def test_append_only_tables_reject_truncate_and_deleting_their_assessment(
+    migrated_engine: Engine,
+) -> None:
+    _seed_assessment_and_task(migrated_engine)
+    _seed_evidence(migrated_engine)
+    with pytest.raises(DBAPIError, match="append-only"), migrated_engine.begin() as connection:
+        connection.execute(text("TRUNCATE evidence CASCADE"))
+    with pytest.raises(DBAPIError, match="foreign key"), migrated_engine.begin() as connection:
+        connection.execute(text("DELETE FROM assessments WHERE assessment_id = 'asmt_db'"))
+
+
+def test_seeing_a_route_again_keeps_the_first_time_and_the_same_id(
+    migrated_engine: Engine,
+) -> None:
+    _seed_assessment_and_task(migrated_engine)
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    ids = set()
+    for days, evidence_ref in ((1, "ev_1"), (0, "ev_2"), (2, "ev_3")):
+        with Session(migrated_engine) as session:
+            route_id = RouteRepository(session).upsert(
+                assessment_id="asmt_db",
+                method="GET",
+                path_template="/a",
+                evidence_ref=evidence_ref,
+                first_seen_at=first + timedelta(days=days),
+                observed_url="https://shop.example.test:443/a",
+            )
+            parameter_id = ParameterRepository(session).upsert(
+                assessment_id="asmt_db",
+                route_id=route_id,
+                name="q",
+                location="query",
+                observed_type="string",
+                source="link",
+                owning_profile="user_a",
+                evidence_ref=evidence_ref if days else None,
+                first_seen_at=first,
+            )
+            form_id = FormRepository(session).upsert(
+                assessment_id="asmt_db",
+                route_id=route_id,
+                method="POST",
+                action_url="https://shop.example.test:443/a",
+                path_template="/a",
+                field_names=["b", "a", "b"],
+                owning_profile="user_a",
+                evidence_ref=evidence_ref,
+                first_seen_at=first,
+            )
+            object_id = ObjectRepository(session).upsert(
+                assessment_id="asmt_db",
+                object_type="order",
+                object_value="7",
+                owning_profile="user_a",
+                evidence_ref=evidence_ref if days else None,
+            )
+            ids.add((route_id, parameter_id, form_id, object_id))
+            session.commit()
+            if not days:  # a sighting without evidence keeps the evidence it had
+                assert ParameterRepository(session).list("asmt_db")[0].evidence_ref == "ev_1"
+                assert ObjectRepository(session).list("asmt_db")[0].evidence_ref == "ev_1"
+    assert len(ids) == 1
+    with Session(migrated_engine) as session:
+        (route,) = RouteRepository(session).list("asmt_db")
+        assert (route.first_seen_at, route.evidence_ref) == (first, "ev_3")
+        assert list(FormRepository(session).list("asmt_db")[0].field_names) == ["b", "a"]
 
 
 def test_outbox_sequence_is_unique_per_assessment(migrated_engine: Engine) -> None:

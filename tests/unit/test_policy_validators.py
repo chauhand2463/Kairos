@@ -313,7 +313,7 @@ def test_state_changing_method_requires_state_changing_risk() -> None:
     )
 
 
-def test_state_changing_action_needs_approval_when_permitted() -> None:
+def test_recorded_rules_are_the_approval_for_a_state_changing_action() -> None:
     constraints = sample_engagement_rules().constraints.model_copy(
         update={"state_modification": True}
     )
@@ -330,9 +330,8 @@ def test_state_changing_action_needs_approval_when_permitted() -> None:
         UsageState(),
         NetFacts(),
         NOW,
-        require_approval_for=(RiskLevel.STATE_CHANGING,),
     )
-    assert decision.decision is Decision.NEEDS_APPROVAL
+    assert decision.decision is Decision.ALLOW
 
 
 def test_intent_rejects_resolved_private_address() -> None:

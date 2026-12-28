@@ -24,6 +24,17 @@ def main() -> int:
         print("gitleaks: docker CLI not found; cannot run the pinned scanner", file=sys.stderr)
         return 1
 
+    # The scan skips .env, which holds real keys on purpose, so it must stay out of git.
+    tracked = subprocess.run(
+        ["git", "ls-files", ".env"],  # noqa: S607
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    if tracked:
+        print("gitleaks: .env must not be committed", file=sys.stderr)
+        return 1
+
     command = [
         docker_bin,
         "run",

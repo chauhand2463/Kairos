@@ -244,6 +244,9 @@ def validate_http_method(value: str) -> str:
 
 
 def validate_http_url(value: str) -> str:
+    # urlsplit drops line breaks silently, so look at the raw text first.
+    if any(ord(character) <= 0x20 or ord(character) == 0x7F for character in value):
+        raise ValueError("URL must not contain raw whitespace or control characters")
     try:
         parts = urlsplit(value)
     except ValueError as exc:  # pragma: no cover - urlsplit rarely raises directly

@@ -133,7 +133,7 @@ def test_list_audit_pages_through_all_events() -> None:
     assert offsets == [0, 1]
     assert [event.event_id for event in result.items] == ["aud_page1", "aud_page2"]
     assert result.total == 2
-    assert result.chain_valid is True
+    assert result.chain_valid is None
 
 
 @pytest.mark.asyncio

@@ -81,7 +81,6 @@ from contracts.enums import (
     ErrorCode,
     LoginType,
     MappingStatus,
-    RiskLevel,
     ScanProfile,
     ScopeStatus,
     SessionTokenSource,
@@ -305,11 +304,9 @@ class AssessmentService:
         self, *, assessment_id: str | None = None, limit: int = 100, offset: int = 0
     ) -> AuditEventListResponse:
         with self._uow_factory() as unit:
-            valid, _, _, _ = unit.audit.verify()
             return AuditEventListResponse(
                 items=unit.audit.list(assessment_id=assessment_id, limit=limit, offset=offset),
                 total=unit.audit.count(assessment_id=assessment_id),
-                chain_valid=valid,
             )
 
     def verify_audit(self) -> AuditVerificationResult:
@@ -731,7 +728,6 @@ class AssessmentService:
                 UsageState(requests_used=row.requests_used),
                 NetFacts(),
                 now,
-                require_approval_for=(RiskLevel.STATE_CHANGING,),
             )
             unit.audit.append(
                 event_type="POLICY_DECISION",

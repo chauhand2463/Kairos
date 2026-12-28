@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import ipaddress
+import logging
 import socket
 import time
 from collections.abc import Callable, Iterable
@@ -65,9 +66,11 @@ from workers.token import TokenError, verify_token
 
 Resolver = Callable[[str, int], list[str]]
 
-# Failures that happen before a request can reach the target.
+logger = logging.getLogger(__name__)
+
 # Well inside the time the worker waits for an answer.
 RATE_WAIT_SECONDS = 5.0
+# Failures that happen before a request can reach the target.
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 # Control-plane addresses the proxy is never allowed to connect to, even if an
@@ -282,7 +285,6 @@ class EgressProxy:
         self._api_client = api_client or httpx.Client(timeout=settings.timeout_seconds)
         self._rules_fetch = rules_fetch
         self._assessment_fetch = assessment_fetch
-        self._api_pending: list[tuple[str, dict[str, Any]]] = []
 
     # ------------------------------------------------------------------ auth
 
@@ -337,8 +339,7 @@ class EgressProxy:
             return None
 
     def _api_post(self, path: str, payload: dict[str, Any]) -> None:
-        """Forward an event to the control-plane API. Best-effort; stores locally
-        if the API is unreachable so tests can verify events were dispatched."""
+        """Forward an event to the control-plane API. A lost event is logged."""
         url = f"{self._settings.api_url.rstrip('/')}{path}"
         headers = self._api_headers()
         try:
@@ -346,14 +347,11 @@ class EgressProxy:
                 resp = self._api_client.post(url, json=payload, headers=headers)
             except httpx.RemoteProtocolError:
                 resp = self._api_client.post(url, json=payload, headers=headers)
-        except httpx.HTTPError:
-            # API unreachable in tests or production outage; store locally
-            self._api_pending.append((path, payload))
+        except httpx.HTTPError as exc:
+            logger.error("event lost, %s did not answer: %s", path, type(exc).__name__)
             return
         if resp.status_code >= 400:
-            # API rejected the event; store locally for inspection
-            self._api_pending.append((path, payload))
-            return
+            logger.error("event lost, %s answered %s", path, resp.status_code)
 
     def _record_audit(
         self,
@@ -688,16 +686,6 @@ class EgressProxy:
                 denied = self._make_decision(
                     intent,
                     f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: total duration exceeded",
-                    now,
-                )
-                return self._deny(intent, request, denied, now=now)
-
-            # Check origin against allowed origins before DNS resolution.
-            origin = intent.target.origin
-            if origin not in rules.target.origins:
-                denied = self._make_decision(
-                    intent,
-                    f"{ErrorCode.SCOPE_VIOLATION.value}: origin {origin} not in allowed origins",
                     now,
                 )
                 return self._deny(intent, request, denied, now=now)

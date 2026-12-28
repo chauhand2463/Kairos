@@ -48,6 +48,7 @@ def _app(settings: Settings) -> FastAPI:
 def test_token_match_is_constant_time_and_denies_unconfigured() -> None:
     assert token_matches(_settings(), "unit-token")
     assert not token_matches(_settings(), "wrong")
+    assert not token_matches(_settings(), "\u00fcnit-token")
     assert not token_matches(_settings(), None)
     assert not token_matches(_settings(None), "unit-token")
 

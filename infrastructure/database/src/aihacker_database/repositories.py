@@ -20,6 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from evidence.audit import build_audit_event, verify_audit_chain
 from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from aihacker_database import models
@@ -1266,33 +1267,27 @@ class RouteRepository:
         first_seen_at: datetime,
         observed_url: str,
     ) -> str:
-        existing = self._session.scalar(
-            select(models.Route).where(
-                models.Route.assessment_id == assessment_id,
-                models.Route.method == method,
-                models.Route.path_template == path_template,
-            )
+        table = models.Route
+        statement = insert(table).values(
+            route_id=f"route_{uuid.uuid4().hex[:24]}",
+            assessment_id=assessment_id,
+            method=method,
+            path_template=path_template,
+            observed_url=observed_url,
+            evidence_ref=evidence_ref,
+            first_seen_at=first_seen_at,
         )
-        if existing is not None:
-            existing.evidence_ref = evidence_ref
-            existing.first_seen_at = first_seen_at
-            existing.observed_url = observed_url
-            self._session.flush()
-            return existing.route_id
-        route_id = f"route_{uuid.uuid4().hex[:24]}"
-        self._session.add(
-            models.Route(
-                route_id=route_id,
-                assessment_id=assessment_id,
-                method=method,
-                path_template=path_template,
-                observed_url=observed_url,
-                evidence_ref=evidence_ref,
-                first_seen_at=first_seen_at,
-            )
-        )
-        self._session.flush()
-        return route_id
+        new = statement.excluded
+        return self._session.scalars(
+            statement.on_conflict_do_update(
+                index_elements=[table.assessment_id, table.method, table.path_template],
+                set_={
+                    "evidence_ref": new.evidence_ref,
+                    "observed_url": new.observed_url,
+                    "first_seen_at": func.least(table.first_seen_at, new.first_seen_at),
+                },
+            ).returning(table.route_id)
+        ).one()
 
     def list(self, assessment_id: str) -> list[RouteRecord]:
         rows = (
@@ -1337,39 +1332,36 @@ class ParameterRepository:
         evidence_ref: str | None,
         first_seen_at: datetime,
     ) -> str:
-        existing = self._session.scalar(
-            select(models.RouteParameter).where(
-                models.RouteParameter.assessment_id == assessment_id,
-                models.RouteParameter.route_id == route_id,
-                models.RouteParameter.name == name,
-                models.RouteParameter.location == location,
-                models.RouteParameter.owning_profile == owning_profile,
-            )
+        table = models.RouteParameter
+        statement = insert(table).values(
+            parameter_id=f"param_{uuid.uuid4().hex[:24]}",
+            assessment_id=assessment_id,
+            route_id=route_id,
+            name=name,
+            location=location,
+            observed_type=observed_type,
+            source=source,
+            owning_profile=owning_profile,
+            evidence_ref=evidence_ref,
+            first_seen_at=first_seen_at,
         )
-        if existing is not None:
-            existing.observed_type = observed_type
-            existing.source = source
-            if evidence_ref is not None:
-                existing.evidence_ref = evidence_ref
-            self._session.flush()
-            return existing.parameter_id
-        parameter_id = f"param_{uuid.uuid4().hex[:24]}"
-        self._session.add(
-            models.RouteParameter(
-                parameter_id=parameter_id,
-                assessment_id=assessment_id,
-                route_id=route_id,
-                name=name,
-                location=location,
-                observed_type=observed_type,
-                source=source,
-                owning_profile=owning_profile,
-                evidence_ref=evidence_ref,
-                first_seen_at=first_seen_at,
-            )
-        )
-        self._session.flush()
-        return parameter_id
+        new = statement.excluded
+        return self._session.scalars(
+            statement.on_conflict_do_update(
+                index_elements=[
+                    table.assessment_id,
+                    table.route_id,
+                    table.name,
+                    table.location,
+                    table.owning_profile,
+                ],
+                set_={
+                    "observed_type": new.observed_type,
+                    "source": new.source,
+                    "evidence_ref": func.coalesce(new.evidence_ref, table.evidence_ref),
+                },
+            ).returning(table.parameter_id)
+        ).one()
 
     def list(self, assessment_id: str) -> list[ParameterRecord]:
         rows = (
@@ -1421,40 +1413,36 @@ class FormRepository:
         evidence_ref: str | None,
         first_seen_at: datetime,
     ) -> str:
-        existing = self._session.scalar(
-            select(models.DiscoveredForm).where(
-                models.DiscoveredForm.assessment_id == assessment_id,
-                models.DiscoveredForm.method == method,
-                models.DiscoveredForm.action_url == action_url,
-                models.DiscoveredForm.owning_profile == owning_profile,
-            )
+        table = models.DiscoveredForm
+        statement = insert(table).values(
+            form_id=f"form_{uuid.uuid4().hex[:24]}",
+            assessment_id=assessment_id,
+            route_id=route_id,
+            method=method,
+            action_url=action_url,
+            path_template=path_template,
+            field_names=list(dict.fromkeys(field_names)),
+            owning_profile=owning_profile,
+            evidence_ref=evidence_ref,
+            first_seen_at=first_seen_at,
         )
-        names = list(dict.fromkeys(field_names))
-        if existing is not None:
-            existing.route_id = route_id
-            existing.path_template = path_template
-            existing.field_names = names
-            if evidence_ref is not None:
-                existing.evidence_ref = evidence_ref
-            self._session.flush()
-            return existing.form_id
-        form_id = f"form_{uuid.uuid4().hex[:24]}"
-        self._session.add(
-            models.DiscoveredForm(
-                form_id=form_id,
-                assessment_id=assessment_id,
-                route_id=route_id,
-                method=method,
-                action_url=action_url,
-                path_template=path_template,
-                field_names=names,
-                owning_profile=owning_profile,
-                evidence_ref=evidence_ref,
-                first_seen_at=first_seen_at,
-            )
-        )
-        self._session.flush()
-        return form_id
+        new = statement.excluded
+        return self._session.scalars(
+            statement.on_conflict_do_update(
+                index_elements=[
+                    table.assessment_id,
+                    table.method,
+                    table.action_url,
+                    table.owning_profile,
+                ],
+                set_={
+                    "route_id": new.route_id,
+                    "path_template": new.path_template,
+                    "field_names": new.field_names,
+                    "evidence_ref": func.coalesce(new.evidence_ref, table.evidence_ref),
+                },
+            ).returning(table.form_id)
+        ).one()
 
     def list(self, assessment_id: str) -> list[FormRecord]:
         rows = (
@@ -1495,35 +1483,32 @@ class ObjectRepository:
         assessment_id: str,
         object_type: str,
         object_value: str,
-        owning_profile: str | None,
+        owning_profile: str,
         evidence_ref: str | None = None,
     ) -> str:
-        existing = self._session.scalar(
-            select(models.DiscoveredObject).where(
-                models.DiscoveredObject.assessment_id == assessment_id,
-                models.DiscoveredObject.object_type == object_type,
-                models.DiscoveredObject.object_value == object_value,
-                models.DiscoveredObject.owning_profile == owning_profile,
-            )
+        table = models.DiscoveredObject
+        statement = insert(table).values(
+            object_id=f"obj_{uuid.uuid4().hex[:24]}",
+            assessment_id=assessment_id,
+            object_type=object_type,
+            object_value=object_value,
+            owning_profile=owning_profile,
+            evidence_ref=evidence_ref,
         )
-        if existing is not None:
-            if evidence_ref is not None:
-                existing.evidence_ref = evidence_ref
-            self._session.flush()
-            return existing.object_id
-        object_id = f"obj_{uuid.uuid4().hex[:24]}"
-        self._session.add(
-            models.DiscoveredObject(
-                object_id=object_id,
-                assessment_id=assessment_id,
-                object_type=object_type,
-                object_value=object_value,
-                owning_profile=owning_profile,
-                evidence_ref=evidence_ref,
-            )
-        )
-        self._session.flush()
-        return object_id
+        new = statement.excluded
+        return self._session.scalars(
+            statement.on_conflict_do_update(
+                index_elements=[
+                    table.assessment_id,
+                    table.object_type,
+                    table.object_value,
+                    table.owning_profile,
+                ],
+                set_={
+                    "evidence_ref": func.coalesce(new.evidence_ref, table.evidence_ref),
+                },
+            ).returning(table.object_id)
+        ).one()
 
     def list(self, assessment_id: str) -> list[ObjectRecord]:
         rows = (
