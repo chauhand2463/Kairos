@@ -221,6 +221,9 @@ services:
       # Token comes from .kairos/api-token so host TUI and API share one value;
       # env KAIROS_API_TOKEN here would silently override the bind-mounted file.
       KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
+      # Dedicated identity for the egress proxy's control-plane calls. It never
+      # inherits the operator token and cannot create or mutate assessments.
+      KAIROS_PROXY_API_TOKEN: ${KAIROS_PROXY_API_TOKEN:-aihacker_dev_only_proxy_api_token}
       KAIROS_GATEWAY_TOKEN: ${KAIROS_GATEWAY_TOKEN:-aihacker_dev_only_gateway_token}
       KAIROS_RUNNER_TOKEN: ${KAIROS_RUNNER_TOKEN:-aihacker_dev_only_runner_token}
       KAIROS_API_HOST: 0.0.0.0
@@ -428,8 +431,9 @@ services:
       - kairos-egress-proxy
     environment:
       KAIROS_API_URL: http://api:8000
-      # Same token file as the API and host TUI (read-only bind mount below).
-      KAIROS_API_TOKEN_FILE: /app/.kairos/api-token
+      # The proxy uses only its own token for control-plane calls, never the
+      # operator API token.
+      KAIROS_PROXY_API_TOKEN: ${KAIROS_PROXY_API_TOKEN:-aihacker_dev_only_proxy_api_token}
       KAIROS_TOKEN_SIGNING_KEY: ${KAIROS_TOKEN_SIGNING_KEY:-aihacker_dev_only_signing_key}
       KAIROS_PROXY_DENY_LIST: "172.24.0.0/16,172.25.0.0/16,172.31.250.0/24,172.31.251.0/24,10.0.0.0/8"
       # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.

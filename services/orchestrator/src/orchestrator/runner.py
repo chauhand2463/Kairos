@@ -305,10 +305,16 @@ class Phase1Runner:
                 if self.process(row):
                     advanced += 1
             except (RunnerError, WorkerUnavailable, InvalidAssessmentTransition) as exc:
-                logger.warning("runner skipped %s: %s", row.assessment.assessment_id, exc)
+                logger.warning(
+                    "runner skipped %s: %s",
+                    row.assessment.assessment_id,
+                    exc,
+                )
             except Exception:
-                # One broken scan must not stop the others. It stays open and is tried again.
-                logger.exception("runner could not advance %s", row.assessment.assessment_id)
+                logger.exception(
+                    "runner could not advance %s",
+                    row.assessment.assessment_id,
+                )
         return advanced
 
     def run_forever(self, *, poll_seconds: float = 1.0) -> None:
@@ -2075,7 +2081,12 @@ class Phase1Runner:
             for execution in unsuccessful
             if execution.error_code is ErrorCode.VALIDATION_INCONCLUSIVE
         ]
-        failed = next((execution for execution in unsuccessful if execution not in unknown), None)
+        # A worker crash is a real failure; a network timeout, budget limit or
+        # blocked request is a known limitation of the scan.
+        failed = next(
+            (execution for execution in unsuccessful if execution not in unknown),
+            None,
+        )
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
         reason: str | None = None
         gaps = [mapping_gaps(unit.tasks.list(assessment_id), assessment_id)]

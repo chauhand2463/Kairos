@@ -16,6 +16,8 @@ def _clear_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "KAIROS_TOKEN_SIGNING_KEY_FILE",
         "KAIROS_API_TOKEN",
         "KAIROS_API_TOKEN_FILE",
+        "KAIROS_PROXY_API_TOKEN",
+        "KAIROS_PROXY_API_TOKEN_FILE",
         "KAIROS_WORKER_TOKEN",
         "KAIROS_WORKER_TOKEN_FILE",
     ):
@@ -65,6 +67,25 @@ def test_worker_settings_read_api_and_worker_tokens_from_files(
     assert settings.worker_token == "worker-file-token"
     assert "api-file-token" not in repr(settings)
     assert "worker-file-token" not in repr(settings)
+
+
+def test_worker_settings_read_proxy_token_from_file_and_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_token_env(monkeypatch)
+    proxy_file = tmp_path / "proxy-token"
+    proxy_file.write_text("proxy-file-token\n", encoding="utf-8")
+    monkeypatch.setenv("KAIROS_PROXY_API_TOKEN_FILE", str(proxy_file))
+    monkeypatch.setenv("KAIROS_API_TOKEN", "operator-token")
+
+    settings = WorkerSettings.from_env()
+
+    assert settings.proxy_api_token == "proxy-file-token"
+    assert settings.proxy_api_token != settings.api_token
+    assert "proxy-file-token" not in repr(settings)
+
+    monkeypatch.setenv("KAIROS_PROXY_API_TOKEN", "direct-proxy-token")
+    assert WorkerSettings.from_env().proxy_api_token == "direct-proxy-token"
 
 
 def test_worker_settings_prefer_explicit_api_and_worker_tokens(

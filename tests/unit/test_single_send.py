@@ -48,6 +48,7 @@ from workers.settings import WorkerSettings
 
 ASSESSMENT_ID = "asmt_001"
 TOKEN = "unit-token"
+PROXY_TOKEN = "proxy-unit-token"
 
 
 def _rules(max_requests: int = 10) -> EngagementRules:
@@ -91,6 +92,7 @@ def api(store: InMemoryWorkflowStore) -> Iterator[TestClient]:
     settings = Settings(
         database_url="postgresql+psycopg://user:pass@localhost/db",
         api_token=TOKEN,
+        proxy_api_token=PROXY_TOKEN,
         token_file=Path("unused-token"),
         vault_path=Path("unused-vault"),
         vault_key_path=Path("unused-key"),
@@ -116,6 +118,7 @@ def _proxy(
         WorkerSettings(
             api_url="http://testserver",
             api_token=TOKEN,
+            proxy_api_token=PROXY_TOKEN,
             worker_token=None,
             token_signing_key=None,
             control_plane_deny_list=[],

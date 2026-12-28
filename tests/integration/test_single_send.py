@@ -32,6 +32,7 @@ pytestmark = pytest.mark.integration
 ASSESSMENT_ID = "asmt_send_1"
 ACTION_ID = "act_send_1"
 AUTH = {"Authorization": "Bearer test-token"}
+PROXY_AUTH = {"Authorization": "Bearer proxy-test-token"}
 
 
 @pytest.fixture
@@ -103,6 +104,7 @@ def test_the_budget_route_sends_a_form_once(factory: UnitOfWorkFactory, tmp_path
         Settings(
             database_url="postgresql+psycopg://unused@127.0.0.1:9/unused",
             api_token="test-token",
+            proxy_api_token="proxy-test-token",
             token_file=tmp_path / "token",
             vault_path=tmp_path / "vault.bin",
             vault_key_path=tmp_path / "vault.key",
@@ -117,7 +119,7 @@ def test_the_budget_route_sends_a_form_once(factory: UnitOfWorkFactory, tmp_path
     def ask(action_id: str = ACTION_ID, *, budget: int = 5, single: bool = True) -> int:
         return client.post(
             f"/proxy/assessments/{ASSESSMENT_ID}/requests",
-            headers=AUTH,
+            headers=PROXY_AUTH,
             json={"action_id": action_id, "max_total": budget, "single_use": single},
         ).status_code
 

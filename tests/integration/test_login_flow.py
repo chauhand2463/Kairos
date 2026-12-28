@@ -152,6 +152,7 @@ class Platform:
             Settings(
                 database_url="postgresql+psycopg://unused@127.0.0.1:9/unused",
                 api_token="test-token",
+                proxy_api_token="proxy-token",
                 token_file=root / "token",
                 vault_path=root / "vault.bin",
                 vault_key_path=root / "vault.key",
@@ -168,6 +169,7 @@ class Platform:
         settings = WorkerSettings(
             api_url="http://api.invalid",
             api_token="test-token",
+            proxy_api_token="proxy-token",
             worker_token="worker-token",
             token_signing_key="test-signing-key",
             control_plane_deny_list=[],

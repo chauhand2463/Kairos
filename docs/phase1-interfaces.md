@@ -241,7 +241,8 @@ client and must never contact the API.
 | Variable | Used by | Default |
 |---|---|---|
 | `AIHACKER_DATABASE_URL` | API, runner | `postgresql+psycopg://aihacker:aihacker_dev_only@localhost:5432/aihacker` |
-| `KAIROS_API_TOKEN` | API, TUI, egress proxy (also `_FILE` variants) | required; dev file `.kairos/api-token` |
+| `KAIROS_API_TOKEN` | API, TUI (also `_FILE` variants) | required; dev file `.kairos/api-token` |
+| `KAIROS_PROXY_API_TOKEN` | egress proxy, API proxy-service routes (also `_FILE` variants) | required in compose; must differ from the operator token |
 | `KAIROS_WORKER_TOKEN` | runner, worker (also `_FILE` variants) | required in compose |
 | `KAIROS_TOKEN_SIGNING_KEY` | runner, egress proxy (also `_FILE` variants) | required in compose |
 | `KAIROS_LAB_NETWORKS` | API | `172.23.0.0/16`; empty means no `LAB` assessments |

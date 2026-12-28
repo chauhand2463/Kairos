@@ -21,7 +21,8 @@
 # Required secret files (override KAIROS_SECRETS_DIR if not ./deploy/secrets):
 #   postgres_password  password for the `aihacker` database role
 #   pgpass             libpq password file: postgres:5432:aihacker:aihacker:<password>
-#   api_token          operator bearer token for the public API and proxy control calls
+#   api_token          operator bearer token for the public API
+#   proxy_api_token    dedicated bearer token for egress-proxy control-plane calls
 #   worker_token       control token for runner-to-worker requests
 #   token_signing_key  HMAC key for the short-lived tokens that the runner signs
 #                      and the egress proxy checks; the worker never gets it
@@ -65,6 +66,8 @@ secrets:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/pgpass
   api_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/api_token
+  proxy_api_token:
+    file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/proxy_api_token
   worker_token:
     file: ${KAIROS_SECRETS_DIR:-./deploy/secrets}/worker_token
   token_signing_key:
@@ -132,6 +135,7 @@ services:
       KAIROS_API_HOST: 0.0.0.0
       KAIROS_API_PORT: "8000"
       KAIROS_API_TOKEN_FILE: /run/secrets/api_token
+      KAIROS_PROXY_API_TOKEN_FILE: /run/secrets/proxy_api_token
       KAIROS_OBJECT_ROOT: /data/objects
       KAIROS_VAULT_PATH: /data/vault/secrets.bin
       KAIROS_VAULT_KEY_PATH: /run/secrets/vault_key
@@ -148,6 +152,7 @@ services:
       KAIROS_CORS_ORIGINS: ${KAIROS_CORS_ORIGINS:-}
     secrets:
       - api_token
+      - proxy_api_token
       - pgpass
       - vault_key
     volumes:
@@ -295,7 +300,7 @@ services:
     environment:
       # It has no database access and does not call the worker.
       KAIROS_API_URL: http://api:8000
-      KAIROS_API_TOKEN_FILE: /run/secrets/api_token
+      KAIROS_PROXY_API_TOKEN_FILE: /run/secrets/proxy_api_token
       KAIROS_TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       KAIROS_PROXY_DENY_LIST: "172.29.0.0/16,172.16.0.0/12,10.0.0.0/8"
       # Source-IP ACLs (Finding 7). control-net = 172.24.0.0/16, worker-net = 172.25.0.0/16.
@@ -304,7 +309,7 @@ services:
       KAIROS_PROXY_HOST: 0.0.0.0
       KAIROS_PROXY_PORT: "8118"
     secrets:
-      - api_token
+      - proxy_api_token
       - token_signing_key
     # Reachable only from control-net/worker-net. No host port is published:
     # the proxy is a control point, not a public service.

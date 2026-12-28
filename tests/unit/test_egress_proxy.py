@@ -92,7 +92,8 @@ def _intent(*, origin: str = ORIGIN, path: str = "/api/ping") -> ActionIntent:
 def _settings() -> WorkerSettings:
     return WorkerSettings(
         api_url="http://proxy.invalid:8000",
-        api_token="test-api-token",
+        api_token="test-operator-token",
+        proxy_api_token="test-proxy-token",
         worker_token="unit-token",
         token_signing_key="test-signing-key",
         control_plane_deny_list=["172.29.0.0/16"],
@@ -160,7 +161,9 @@ def _proxy(
     return proxy
 
 
-def _forward(transport: RecordingTransport, *, origin: str = ORIGIN) -> ForwardRequest:
+def _forward(
+    transport: RecordingTransport | None = None, *, origin: str = ORIGIN
+) -> ForwardRequest:
     return ForwardRequest(
         assessment_id=ASSESSMENT_ID,
         intent=_intent(origin=origin).model_dump(mode="json"),
@@ -1184,3 +1187,67 @@ def test_a_lost_event_is_logged_without_its_content(
 
     assert "event lost, /proxy/audit" in caplog.text
     assert "private" not in caplog.text
+
+
+def test_a_failed_audit_write_denies_the_request() -> None:
+    """A decision that cannot be audited is never sent (fail closed)."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/audit"):
+            return httpx.Response(500)
+        if req.url.path.endswith("/rules"):
+            return httpx.Response(200, json={"engagement_id": "eng_001"})
+        if req.url.path.endswith("/state"):
+            return httpx.Response(
+                200,
+                json={
+                    "state": "EXECUTION",
+                    "paused": False,
+                    "requests_used": 0,
+                    "started_at": UNIT_TEST_NOW.isoformat(),
+                    "created_at": UNIT_TEST_NOW.isoformat(),
+                },
+            )
+        if req.url.path.endswith("/requests"):
+            return httpx.Response(200, json={"consumed": 1})
+        return httpx.Response(404)
+
+    transport = RecordingTransport(status_code=200, body=b"ok")
+    api = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = _proxy(InMemoryWorkflowStore(rules=_rules()), transport, api_client=api)
+
+    response = proxy.forward(_forward())
+    assert response.error_code == ErrorCode.WORKER_FAILURE.value
+    assert response.decision.decision is Decision.DENY
+    # Nothing was sent to the target.
+    assert len(transport.requests) == 0
+
+
+def test_proxy_uses_proxy_api_token_not_operator_token() -> None:
+    """The proxy routes reject the operator token and accept the proxy token."""
+
+    seen: list[dict[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(dict(req.headers))
+        return httpx.Response(200, json={"consumed": 1})
+
+    api = httpx.Client(transport=httpx.MockTransport(handler))
+    store = InMemoryWorkflowStore(rules=_rules())
+
+    # Missing proxy credentials fail closed and return False.
+    without_credentials = replace(_settings(), proxy_api_token=None)
+    proxy_without = _proxy(store, None, settings=without_credentials, api_client=api)
+    assert proxy_without._api_post("/proxy/audit", {"event_type": "POLICY_DECISION"}) is False
+    assert seen == []
+
+    # With credentials, only the proxy token is presented, never the operator token.
+    proxy = _proxy(store, None, api_client=api)
+    settings = proxy._settings
+    from workers.settings import WorkerSettings
+
+    assert isinstance(settings, WorkerSettings)
+    assert settings.proxy_api_token is not None
+    assert proxy._api_post("/proxy/audit", {"event_type": "POLICY_DECISION"}) is True
+    assert seen[-1]["authorization"] == "Bearer test-proxy-token"
+    assert "test-operator-token" not in json.dumps(seen)
