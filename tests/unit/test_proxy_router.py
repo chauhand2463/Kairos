@@ -23,6 +23,7 @@ from contracts.enums import AssessmentState
 from tests.unit.phase1_fakes import UNIT_TEST_NOW, FakeUnitOfWorkFactory, InMemoryWorkflowStore
 
 AUTH = {"Authorization": "Bearer unit-token"}
+PROXY_AUTH = {"Authorization": "Bearer unit-proxy-token"}
 
 
 def _rules() -> EngagementRules:
@@ -46,6 +47,7 @@ def _settings() -> Settings:
     return Settings(
         database_url="postgresql+psycopg://user:pass@localhost/db",
         api_token="unit-token",
+        proxy_api_token="unit-proxy-token",
         token_file=Path("unused-token"),
         vault_path=Path("unused-vault"),
         vault_key_path=Path("unused-key"),
@@ -98,12 +100,20 @@ def test_proxy_routes_require_bearer_token() -> None:
             ).status_code
             == 401
         )
+        # The operator token does not open proxy service endpoints, and the
+        # proxy token does not open operator read endpoints.
+        assert client.get("/proxy/rules/asmt_001", headers=AUTH).status_code == 401
+        assert client.post("/proxy/audit", json={}, headers=AUTH).status_code == 401
+        assert client.get("/proxy/traffic", headers=PROXY_AUTH).status_code == 401
 
 
 def test_proxy_traffic_round_trip_and_list_filters() -> None:
     store = InMemoryWorkflowStore(rules=_rules())
     with _client(store) as client:
-        assert client.post("/proxy/traffic", json=_traffic_event(), headers=AUTH).status_code == 200
+        assert (
+            client.post("/proxy/traffic", json=_traffic_event(), headers=PROXY_AUTH).status_code
+            == 200
+        )
         listed = client.get("/proxy/traffic", headers=AUTH)
         assert listed.status_code == 200
         body = listed.json()
@@ -124,7 +134,7 @@ def test_proxy_traffic_round_trip_and_list_filters() -> None:
 def test_proxy_traffic_har_export_is_gzipped_har_1_2() -> None:
     store = InMemoryWorkflowStore(rules=_rules())
     with _client(store) as client:
-        client.post("/proxy/traffic", json=_traffic_event(), headers=AUTH)
+        client.post("/proxy/traffic", json=_traffic_event(), headers=PROXY_AUTH)
         response = client.get("/proxy/traffic/export.har", headers=AUTH)
     assert response.status_code == 200
     assert response.headers["content-encoding"] == "gzip"
@@ -154,7 +164,7 @@ def test_proxy_to_api_writes_audit_outbox_and_requests() -> None:
                     "policy_version": "v1",
                     "payload": {"reasons": ["WITHIN_SCOPE"]},
                 },
-                headers=AUTH,
+                headers=PROXY_AUTH,
             ).status_code
             == 200
         )
@@ -167,14 +177,14 @@ def test_proxy_to_api_writes_audit_outbox_and_requests() -> None:
                     "payload": {},
                     "created_at": UNIT_TEST_NOW.isoformat(),
                 },
-                headers=AUTH,
+                headers=PROXY_AUTH,
             ).status_code
             == 200
         )
         increment = client.post(
             "/proxy/assessments/asmt_001/requests",
             json={"max_total": 10},
-            headers=AUTH,
+            headers=PROXY_AUTH,
         )
         assert increment.status_code == 200
         assert increment.json()["consumed"] == 1
@@ -192,11 +202,11 @@ def test_proxy_rules_and_state_endpoints_return_usage() -> None:
         started_at=UNIT_TEST_NOW,
     )
     with _client(store) as client:
-        rules = client.get("/proxy/rules/asmt_001", headers=AUTH)
+        rules = client.get("/proxy/rules/asmt_001", headers=PROXY_AUTH)
         assert rules.status_code == 200
         assert rules.json()["engagement_id"] == "eng_001"
 
-        state = client.get("/proxy/assessments/asmt_001/state", headers=AUTH)
+        state = client.get("/proxy/assessments/asmt_001/state", headers=PROXY_AUTH)
         assert state.status_code == 200
         assert state.json() == {
             "state": "EXECUTION",
@@ -205,5 +215,8 @@ def test_proxy_rules_and_state_endpoints_return_usage() -> None:
             "started_at": UNIT_TEST_NOW.isoformat(),
             "created_at": UNIT_TEST_NOW.isoformat(),
         }
-        assert client.get("/proxy/rules/asmt_missing", headers=AUTH).status_code == 404
-        assert client.get("/proxy/assessments/asmt_missing/state", headers=AUTH).status_code == 404
+        assert client.get("/proxy/rules/asmt_missing", headers=PROXY_AUTH).status_code == 404
+        assert (
+            client.get("/proxy/assessments/asmt_missing/state", headers=PROXY_AUTH).status_code
+            == 404
+        )

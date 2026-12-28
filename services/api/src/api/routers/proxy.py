@@ -3,7 +3,9 @@
 The egress proxy has no database access: it reports audit events, outbox
 events, and traffic exchanges here, and fetches assessment rules and state for
 its policy evaluation. Operators read captured traffic from the same router
-via the Application API. All endpoints use the standard bearer API token.
+via the Application API. Operator reads use the operator bearer token; proxy
+service endpoints require the dedicated proxy token and reject the operator
+token. The proxy token cannot reach any non-proxy API route.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from fastapi.responses import Response
 from policy_engine.redaction import redact_headers, redact_text
 
 from aihacker_database import UnitOfWorkFactory
-from api.auth import require_api_token
+from api.auth import require_api_token, require_proxy_token
 from api.deps import get_uow_factory
 from contracts.enums import Decision
 from contracts.proxy import (
@@ -33,7 +35,6 @@ from contracts.proxy import (
 router = APIRouter(
     prefix="/proxy",
     tags=["proxy"],
-    dependencies=[Depends(require_api_token)],
 )
 
 UowDep = Annotated[UnitOfWorkFactory, Depends(get_uow_factory)]
@@ -138,7 +139,11 @@ def _redact_body(body_b64: str | None) -> str | None:
 # ------------------------------------------------------------------ operator reads
 
 
-@router.get("/traffic", response_model=ProxyTrafficList)
+@router.get(
+    "/traffic",
+    response_model=ProxyTrafficList,
+    dependencies=[Depends(require_api_token)],
+)
 def list_proxy_traffic(
     uow: UowDep,
     limit: int = Query(100, ge=1, le=1000),
@@ -168,7 +173,7 @@ def list_proxy_traffic(
     )
 
 
-@router.get("/traffic/export.har")
+@router.get("/traffic/export.har", dependencies=[Depends(require_api_token)])
 def export_proxy_traffic_har(
     uow: UowDep,
     limit: int = Query(1000, ge=1, le=10000),
@@ -209,7 +214,11 @@ def export_proxy_traffic_har(
     )
 
 
-@router.get("/traffic/{exchange_id}", response_model=ProxyExchange)
+@router.get(
+    "/traffic/{exchange_id}",
+    response_model=ProxyExchange,
+    dependencies=[Depends(require_api_token)],
+)
 def get_proxy_traffic(exchange_id: str, uow: UowDep) -> ProxyExchange:
     """Return the full request/response for one captured exchange."""
     with uow() as unit:
@@ -225,7 +234,7 @@ def get_proxy_traffic(exchange_id: str, uow: UowDep) -> ProxyExchange:
 # ------------------------------------------------------------------ proxy-to-API writes
 
 
-@router.post("/audit")
+@router.post("/audit", dependencies=[Depends(require_proxy_token)])
 def proxy_audit(event: ProxyAuditEvent, uow: UowDep) -> dict[str, str]:
     """Receive an audit event from the egress proxy."""
     with uow() as unit:
@@ -242,7 +251,7 @@ def proxy_audit(event: ProxyAuditEvent, uow: UowDep) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.post("/outbox")
+@router.post("/outbox", dependencies=[Depends(require_proxy_token)])
 def proxy_outbox(event: ProxyOutboxEvent, uow: UowDep) -> dict[str, str]:
     """Receive an outbox event from the egress proxy."""
     with uow() as unit:
@@ -255,7 +264,7 @@ def proxy_outbox(event: ProxyOutboxEvent, uow: UowDep) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.post("/traffic")
+@router.post("/traffic", dependencies=[Depends(require_proxy_token)])
 def proxy_traffic(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
     """Receive a traffic exchange record from the egress proxy."""
     created_at = datetime.fromisoformat(event["created_at"])
@@ -280,7 +289,7 @@ def proxy_traffic(event: dict[str, Any], uow: UowDep) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.get("/rules/{assessment_id}")
+@router.get("/rules/{assessment_id}", dependencies=[Depends(require_proxy_token)])
 def proxy_rules(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     """Fetch engagement rules for the egress proxy's policy evaluation."""
     with uow() as unit:
@@ -293,7 +302,10 @@ def proxy_rules(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     return rules.model_dump(mode="json")
 
 
-@router.get("/assessments/{assessment_id}/auth-profiles/{profile_id}")
+@router.get(
+    "/assessments/{assessment_id}/auth-profiles/{profile_id}",
+    dependencies=[Depends(require_proxy_token)],
+)
 def proxy_auth_profile(assessment_id: str, profile_id: str, uow: UowDep) -> dict[str, Any]:
     """The recorded login of one profile. It holds secret references, never values."""
     with uow() as unit:
@@ -306,7 +318,10 @@ def proxy_auth_profile(assessment_id: str, profile_id: str, uow: UowDep) -> dict
     return profile.model_dump(mode="json")
 
 
-@router.get("/assessments/{assessment_id}/state")
+@router.get(
+    "/assessments/{assessment_id}/state",
+    dependencies=[Depends(require_proxy_token)],
+)
 def proxy_assessment_state(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     """Fetch assessment state and usage counters for the proxy's policy evaluation."""
     with uow() as unit:
@@ -325,7 +340,10 @@ def proxy_assessment_state(assessment_id: str, uow: UowDep) -> dict[str, Any]:
     }
 
 
-@router.post("/assessments/{assessment_id}/requests")
+@router.post(
+    "/assessments/{assessment_id}/requests",
+    dependencies=[Depends(require_proxy_token)],
+)
 def proxy_increment_requests(
     assessment_id: str, body: dict[str, Any], uow: UowDep
 ) -> dict[str, Any]:

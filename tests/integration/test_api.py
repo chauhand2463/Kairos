@@ -77,6 +77,7 @@ def api_client(
     settings = Settings(
         database_url=str(migrated_engine.url),
         api_token="test-token",
+        proxy_api_token="proxy-test-token",
         token_file=tmp_path / "api-token",
         vault_path=tmp_path / "vault.bin",
         vault_key_path=tmp_path / "vault.key",
@@ -778,18 +779,23 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
 ) -> None:
     client, _, _ = api_client
     assessment_id = _create(client, auth)
+    proxy_auth = {"Authorization": "Bearer proxy-test-token"}
 
-    # Proxy endpoints require the bearer API token (not the old custom header).
+    # Proxy endpoints require a bearer token (not the old custom header).
     assert client.get("/proxy/traffic").status_code == 401
     assert client.get(f"/proxy/rules/{assessment_id}").status_code == 401
     old_header = {"X-Kairos-Proxy-Token": "test-token"}
     assert client.get("/proxy/traffic", headers=old_header).status_code == 401
+    # The operator token does not open proxy service endpoints; the proxy token
+    # does not open operator read endpoints.
+    assert client.get(f"/proxy/rules/{assessment_id}", headers=auth).status_code == 401
+    assert client.get("/proxy/traffic", headers=proxy_auth).status_code == 401
 
-    rules = client.get(f"/proxy/rules/{assessment_id}", headers=auth)
+    rules = client.get(f"/proxy/rules/{assessment_id}", headers=proxy_auth)
     assert rules.status_code == 200, rules.text
     assert rules.json()["target"]["origins"] == ["http://aegis-shop:8000"]
 
-    state = client.get(f"/proxy/assessments/{assessment_id}/state", headers=auth)
+    state = client.get(f"/proxy/assessments/{assessment_id}/state", headers=proxy_auth)
     assert state.status_code == 200, state.text
     assert state.json()["state"] == "CREATED"
     assert state.json()["requests_used"] == 0
@@ -813,7 +819,7 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
         "error_code": None,
         "created_at": now,
     }
-    posted = client.post("/proxy/traffic", headers=auth, json=traffic)
+    posted = client.post("/proxy/traffic", headers=proxy_auth, json=traffic)
     assert posted.status_code == 200, posted.text
 
     listed = client.get("/proxy/traffic", headers=auth, params={"assessment_id": assessment_id})
@@ -838,7 +844,7 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
 
     audit = client.post(
         "/proxy/audit",
-        headers=auth,
+        headers=proxy_auth,
         json={
             "event_type": "POLICY_DECISION",
             "actor": "egress-proxy",
@@ -853,7 +859,7 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
     assert audit.status_code == 200, audit.text
     outbox = client.post(
         "/proxy/outbox",
-        headers=auth,
+        headers=proxy_auth,
         json={
             "assessment_id": assessment_id,
             "event_type": "policy.evaluated",
@@ -867,7 +873,7 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
 
     increment = client.post(
         f"/proxy/assessments/{assessment_id}/requests",
-        headers=auth,
+        headers=proxy_auth,
         json={"action_id": "action_integration_001", "max_total": 5},
     )
     assert increment.status_code == 200, increment.text
@@ -875,12 +881,12 @@ def test_proxy_router_persists_traffic_and_serves_proxy_state(
 
     exhausted = client.post(
         f"/proxy/assessments/{assessment_id}/requests",
-        headers=auth,
+        headers=proxy_auth,
         json={"action_id": "action_integration_002", "max_total": 1},
     )
     assert exhausted.status_code == 429
 
-    after = client.get(f"/proxy/assessments/{assessment_id}/state", headers=auth).json()
+    after = client.get(f"/proxy/assessments/{assessment_id}/state", headers=proxy_auth).json()
     assert after["requests_used"] == 1
 
 

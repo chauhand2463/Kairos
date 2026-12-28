@@ -73,6 +73,7 @@ class Settings:
     temporal_timeout_seconds: float = 5.0
     gateway_token: str | None = None
     runner_token: str | None = None
+    proxy_api_token: str | None = None
     token_signing_key: str | None = None
     lab_networks: tuple[str, ...] = DEFAULT_LAB_NETWORKS
 
@@ -81,6 +82,12 @@ class Settings:
             raise ValueError("workflow_engine must be 'local-durable-runner' or 'temporal'")
         if self.workflow_engine == "temporal" and not self.temporal_address:
             raise ValueError("temporal_address is required when workflow_engine is 'temporal'")
+        if (
+            self.api_token is not None
+            and self.proxy_api_token is not None
+            and self.api_token == self.proxy_api_token
+        ):
+            raise ValueError("proxy_api_token must differ from api_token")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -120,6 +127,7 @@ class Settings:
             temporal_poll_seconds=float(os.environ.get("KAIROS_TEMPORAL_POLL_SECONDS", "1")),
             gateway_token=_secret("KAIROS_GATEWAY_TOKEN"),
             runner_token=_secret("KAIROS_RUNNER_TOKEN"),
+            proxy_api_token=_secret("KAIROS_PROXY_API_TOKEN"),
             token_signing_key=_secret("KAIROS_TOKEN_SIGNING_KEY"),
             lab_networks=_lab_networks(),
             temporal_timeout_seconds=float(os.environ.get("KAIROS_TEMPORAL_TIMEOUT_SECONDS", "5")),

@@ -134,8 +134,9 @@ KAIROS_WORKER_ID=worker-1
   be reached directly, set it to `false`.
 - Database access uses `PGPASSFILE` (`secrets/pgpass`) and a passwordless DSN;
   no password is rendered into a Compose environment block.
-- Rotate the API token by replacing `secrets/api_token` and restarting the API
-  and egress-proxy. Rotate `worker_token` by replacing the file and restarting
+- Rotate the API token by replacing `secrets/api_token` and restarting the API.
+  Rotate the proxy token by replacing `secrets/proxy_api_token` and restarting
+  the API and egress-proxy together. Rotate `worker_token` by replacing the file and restarting
   runner and worker together. Rotate `token_signing_key` by replacing the file
   and restarting runner and egress-proxy together. None is hot-reloaded.
 - `secrets/vault_key` is different: it must stay the same as long as the vault

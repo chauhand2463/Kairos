@@ -12,7 +12,8 @@ manager) before `docker compose -f docker-compose.prod.yml up`:
 |---|---|
 | `secrets/postgres_password` | Password for the `aihacker` database role. |
 | `secrets/pgpass` | `postgres:5432:aihacker:aihacker:<same password>` (libpq passfile). |
-| `secrets/api_token` | Operator bearer token for `api.<domain>` and egress-proxy control-plane calls. |
+| `secrets/api_token` | Operator bearer token for `api.<domain>` and the TUI. |
+| `secrets/proxy_api_token` | Dedicated bearer token for egress-proxy control-plane calls. Must differ from `api_token`. |
 | `secrets/worker_token` | Control token for runner-to-worker requests. |
 | `secrets/token_signing_key` | HMAC key for the short-lived tokens that the runner signs and the egress proxy checks. The worker does not get it. |
 | `secrets/vault_key` | Key that encrypts the stored login credentials. Never replace it while the vault exists. |
@@ -24,6 +25,7 @@ On Linux:
 ```bash
 install -d -m 700 deploy/secrets
 printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/api_token
+printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/proxy_api_token
 printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/worker_token
 printf '%s\n' "$(openssl rand -base64 48)" > deploy/secrets/token_signing_key
 # New installs only: with a new key, an existing vault cannot be read any more.

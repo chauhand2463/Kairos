@@ -41,11 +41,14 @@ class RecordingTransport(httpx.BaseTransport):
     def __init__(
         self,
         status_code: int = 200,
-        content: bytes = b"{}",
+        content: bytes | None = None,
         headers: dict[str, str] | None = None,
         *,
+        body: bytes | None = None,
         error: Exception | None = None,
     ) -> None:
+        if content is None:
+            content = b"{}" if body is None else body
         self.status_code = status_code
         self.content = content
         self.headers = headers if headers is not None else {"content-type": "application/json"}

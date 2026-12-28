@@ -97,6 +97,9 @@ class WorkerSettings:
     control_plane_deny_list: list[str]
     proxy_url: str
     object_root: Path
+    # Dedicated token used by the egress proxy to call its control-plane
+    # endpoints. The operator API token is never substituted for it.
+    proxy_api_token: str | None = None
     # Playwright server that opens pages (ADR 024). Without it, no page is opened.
     browser_url: str | None = None
     host: str = "127.0.0.1"
@@ -136,6 +139,9 @@ class WorkerSettings:
         return cls(
             api_url=os.environ.get("KAIROS_API_URL", "http://127.0.0.1:8000"),
             api_token=_secret_from_env("KAIROS_API_TOKEN", "KAIROS_API_TOKEN_FILE"),
+            proxy_api_token=_secret_from_env(
+                "KAIROS_PROXY_API_TOKEN", "KAIROS_PROXY_API_TOKEN_FILE"
+            ),
             worker_token=_secret_from_env("KAIROS_WORKER_TOKEN", "KAIROS_WORKER_TOKEN_FILE"),
             token_signing_key=_secret_from_env(
                 "KAIROS_TOKEN_SIGNING_KEY", "KAIROS_TOKEN_SIGNING_KEY_FILE"

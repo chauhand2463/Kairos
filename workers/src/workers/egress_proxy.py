@@ -324,12 +324,20 @@ class EgressProxy:
     # ------------------------------------------------------------------ API event forwarding
 
     def _api_headers(self) -> dict[str, str]:
-        token = self._settings.api_token
+        """Only the dedicated proxy token authenticates proxy-to-API calls.
+
+        The operator token is never accepted as a fallback: a missing proxy
+        credential must fail closed instead of inheriting operator privileges.
+        """
+        token = self._settings.proxy_api_token
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     def _api_get(self, path: str) -> httpx.Response | None:
         url = f"{self._settings.api_url.rstrip('/')}{path}"
         headers = self._api_headers()
+        if not headers:
+            logger.error("proxy API token is not configured; refusing %s", path)
+            return None
         try:
             try:
                 return self._api_client.get(url, headers=headers)
@@ -338,20 +346,28 @@ class EgressProxy:
         except httpx.HTTPError:
             return None
 
-    def _api_post(self, path: str, payload: dict[str, Any]) -> None:
-        """Forward an event to the control-plane API. A lost event is logged."""
+    def _api_post(self, path: str, payload: dict[str, Any]) -> bool:
+        """Forward an event to the control-plane API.
+
+        Returns True only for a successful (HTTP < 400) accepted response.
+        Missing credentials, transport failures and HTTP failures return False
+        and are logged without the payload or any token. Uncertain POSTs are
+        never retried: the call may already have been persisted.
+        """
         url = f"{self._settings.api_url.rstrip('/')}{path}"
         headers = self._api_headers()
+        if not headers:
+            logger.error("event lost, %s: proxy API token is not configured", path)
+            return False
         try:
-            try:
-                resp = self._api_client.post(url, json=payload, headers=headers)
-            except httpx.RemoteProtocolError:
-                resp = self._api_client.post(url, json=payload, headers=headers)
+            resp = self._api_client.post(url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
             logger.error("event lost, %s did not answer: %s", path, type(exc).__name__)
-            return
+            return False
         if resp.status_code >= 400:
             logger.error("event lost, %s answered %s", path, resp.status_code)
+            return False
+        return True
 
     def _record_audit(
         self,
@@ -364,8 +380,8 @@ class EgressProxy:
         decision: str | None = None,
         policy_version: str | None = None,
         payload: dict[str, Any] | None = None,
-    ) -> None:
-        self._api_post(
+    ) -> bool:
+        return self._api_post(
             "/proxy/audit",
             {
                 "event_type": event_type,
@@ -414,6 +430,12 @@ class EgressProxy:
 
         url = f"{self._settings.api_url.rstrip('/')}/proxy/assessments/{assessment_id}/requests"
         headers = self._api_headers()
+        if not headers:
+            return (
+                False,
+                ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                "request budget API token is not configured",
+            )
         try:
             resp = self._api_client.post(
                 url,
@@ -758,7 +780,7 @@ class EgressProxy:
                 )
                 return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
 
-            self._record_audit(
+            audited = self._record_audit(
                 assessment_id=intent.assessment_id,
                 event_type="POLICY_DECISION",
                 actor="egress-proxy",
@@ -771,6 +793,18 @@ class EgressProxy:
                     "intent_id": resolved.intent_id,
                 },
             )
+            if not audited:
+                # A decision that cannot be audited must never reach the target.
+                if release_limit is not None:
+                    with contextlib.suppress(Exception):
+                        release_limit()
+                    release_limit = None
+                denied = self._make_decision(
+                    intent,
+                    f"{ErrorCode.WORKER_FAILURE.value}: policy decision audit could not be persisted",
+                    now,
+                )
+                return self._denied(denied, resolved_ips=addresses)
 
             # Capture everything needed for traffic recording before exiting the
             # transaction-equivalent block. The HTTP call happens next.
