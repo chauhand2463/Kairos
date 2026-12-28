@@ -38,7 +38,6 @@ from contracts.enums import (
     ParameterType,
     RiskLevel,
     ScanProfile,
-    SeverityRating,
     TaskStatus,
 )
 from contracts.evidence import Evidence, EvidenceArtifacts, EvidenceContext, EvidenceTarget
@@ -936,6 +935,34 @@ def _differential_evidence(
     )
 
 
+def test_a_repeated_observation_keeps_one_finding_with_every_proof() -> None:
+    probe, _control, _canary = _differential_intents()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=_active_rules())
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+    )
+    page = _response_artifact(b"<html>no results</html>")
+    first = _evidence(probe)
+
+    with runner._uow_factory() as unit:
+        for number in (1, 2, 2):
+            url = f"https://shop.example.test:443/api/search?q=kx{number}"
+            seen = first.model_copy(
+                update={
+                    "evidence_id": f"ev_{number}",
+                    "target": first.target.model_copy(update={"url": url}),
+                }
+            )
+            runner._record_findings(unit, seen, probe, page, _active_rules(), UNIT_TEST_NOW)
+
+    assert [item.proof.evidence_refs for item in store.findings_by_id.values()] == [
+        ["ev_1", "ev_2"]
+    ]
+    assert store.event_types.count("FINDING_RECORDED") == 1
+
+
 def test_differential_control_confirms_a_probable_active_finding() -> None:
     probe, control, canary = _differential_intents()
     test_request = b"GET /api/search?q=test HTTP/1.1"
@@ -963,7 +990,6 @@ def test_differential_control_confirms_a_probable_active_finding() -> None:
                 title="User-controlled value is reflected without encoding",
                 cwe="CWE-79",
                 owasp_category="A03:2021 - Injection",
-                severity=SeverityRating.MEDIUM,
                 confidence=ConfidenceStatus.PROBABLE,
                 rationale="A controlled value was reflected verbatim.",
                 remediation="Encode reflected values for the response context.",
@@ -1053,7 +1079,6 @@ def test_differential_control_does_not_confirm_when_the_marker_leaks() -> None:
                 title="User-controlled value is reflected without encoding",
                 cwe="CWE-79",
                 owasp_category="A03:2021 - Injection",
-                severity=SeverityRating.MEDIUM,
                 confidence=ConfidenceStatus.PROBABLE,
                 rationale="A controlled value was reflected verbatim.",
                 remediation="Encode reflected values for the response context.",

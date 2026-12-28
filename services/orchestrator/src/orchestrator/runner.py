@@ -1478,7 +1478,18 @@ class Phase1Runner:
             assessment_id=evidence.assessment_id,
             scope_certainty=scope_certainty(rules, evidence.target.url),
         ):
-            if unit.findings.get(finding.finding_id) is not None:
+            existing = unit.findings.get(finding.finding_id)
+            if existing is not None:
+                refs = existing.proof.evidence_refs
+                # A confirmed proof names exactly what the validator checked.
+                if (
+                    existing.confidence.status is not ConfidenceStatus.CONFIRMED
+                    and evidence.evidence_id not in refs
+                ):
+                    proof = existing.proof.model_copy(
+                        update={"evidence_refs": [*refs, evidence.evidence_id]}
+                    )
+                    unit.findings.upsert(existing.model_copy(update={"proof": proof}))
                 continue
             unit.findings.upsert(finding)
             recorded += 1

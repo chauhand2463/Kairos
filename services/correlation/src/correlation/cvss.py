@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from cvss import CVSS4
 
+from contracts.enums import SeverityRating
 from correlation.classification import (
     CHECK_COOKIE_FLAGS,
     CHECK_CORS_CREDENTIALS,
@@ -42,13 +43,17 @@ CHECK_VECTORS: dict[str, str] = {
 }
 
 
-def compute_cvss(check_id: str) -> tuple[str, float] | None:
-    """Return ``(version, base_score)`` for a check, or ``None`` when unmapped."""
+def compute_cvss(check_id: str) -> tuple[str, float, SeverityRating] | None:
+    """Return ``(version, base_score, rating)`` for a check, or ``None`` when unmapped."""
 
     vector = CHECK_VECTORS.get(check_id)
     if vector is None:
         return None
-    scores = CVSS4(vector).scores()
+    metrics = CVSS4(vector)
+    scores = metrics.scores()
     if not scores:  # pragma: no cover - defensive; CVSS4 always scores a valid vector
         return None
-    return CVSS_VERSION, float(scores[0])
+    word = metrics.severities()[0].upper()
+    # CVSS calls a score of 0.0 "None"; Kairos calls that INFO.
+    rating = SeverityRating.INFO if word == "NONE" else SeverityRating(word)
+    return CVSS_VERSION, float(scores[0]), rating
