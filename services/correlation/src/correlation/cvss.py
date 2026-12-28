@@ -13,6 +13,7 @@ from cvss import CVSS4
 
 from contracts.enums import SeverityRating
 from correlation.classification import (
+    CHECK_ADMIN_ACCESS,
     CHECK_COOKIE_FLAGS,
     CHECK_CORS_CREDENTIALS,
     CHECK_DEBUG_DISCLOSURE,
@@ -40,6 +41,7 @@ CHECK_VECTORS: dict[str, str] = {
     CHECK_DIRECTORY_LISTING: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
     CHECK_CORS_CREDENTIALS: "CVSS:4.0/AV:N/AC:H/AT:P/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
     CHECK_OBJECT_ACCESS: "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+    CHECK_ADMIN_ACCESS: "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
 }
 
 

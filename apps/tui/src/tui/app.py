@@ -42,6 +42,7 @@ from contracts.api_models import (
     AssessmentDetail,
     AssessmentSummary,
     AuditEventListResponse,
+    AuthProfileDraft,
     CreateAssessmentRequest,
     GenerateReportRequest,
     InventorySnapshot,
@@ -69,10 +70,12 @@ from contracts.enums import (
     Decision,
     EndpointSource,
     EngagementType,
+    LoginType,
     MappingStatus,
     ReportFormat,
     ScanProfile,
     ScopeStatus,
+    SessionTokenSource,
 )
 from contracts.finding import Finding
 from contracts.proxy import ProxyExchange
@@ -1197,6 +1200,31 @@ class KairosApp(App[None]):
                             f"above is visited; other hosts are listed, not scanned.[/]",
                             classes="form-hint",
                         )
+                        yield Label("Normal user (optional)", classes="field-label")
+                        yield Input(id="create-user-name", placeholder="user name")
+                        yield Input(
+                            id="create-user-password", placeholder="password", password=True
+                        )
+                        yield Label("Admin (optional)", classes="field-label")
+                        yield Input(id="create-admin-name", placeholder="user name")
+                        yield Input(
+                            id="create-admin-password", placeholder="password", password=True
+                        )
+                        yield Label("Where the login is sent", classes="field-label")
+                        yield Input(id="create-login-path", placeholder="/api/login")
+                        yield Checkbox("The login sends JSON", id="create-login-json", value=False)
+                        yield Label("Names of the two login fields", classes="field-label")
+                        yield Input(id="create-login-fields", value="username, password")
+                        yield Label("A page only for logged-in users", classes="field-label")
+                        yield Input(id="create-login-check", placeholder="/api/me")
+                        yield Label("Name of the session cookie", classes="field-label")
+                        yield Input(id="create-login-cookie", placeholder="session")
+                        yield Static(
+                            f"[{TEXT_MUTED}]Use test accounts. With both, Kairos checks if the "
+                            f"normal user can open admin pages. Passwords go to the encrypted "
+                            f"vault, never to logs or reports.[/]",
+                            classes="form-hint",
+                        )
                 yield Static(id="create-preview", classes="preview-card")
                 with Horizontal(id="create-actions"):
                     yield Button("Create assessment", id="create-submit", variant="primary")
@@ -2161,13 +2189,16 @@ class KairosApp(App[None]):
         self._clear_create_note()
         self._update_create_preview()
 
+    @on(Checkbox.Changed, "#create-login-json")
     @on(
         Input.Changed,
+        "#create-user-name, #create-user-password, #create-admin-name, #create-admin-password, "
+        "#create-login-path, #create-login-fields, #create-login-check, #create-login-cookie, "
         "#create-name, #create-origin, #create-path, #create-approver, #create-hours, "
         "#create-cidr, #create-domains, #create-excluded, "
         "#create-program-name, #create-auth-source, #create-policy-ref, #create-auth-evidence",
     )
-    def _on_create_input_changed(self, _event: Input.Changed) -> None:
+    def _on_create_input_changed(self, _event: Input.Changed | Checkbox.Changed) -> None:
         self._clear_create_note()
         self._update_create_preview()
 
@@ -2220,6 +2251,13 @@ class KairosApp(App[None]):
         self.query_one("#create-auth-source", Input).value = ""
         self.query_one("#create-policy-ref", Input).value = ""
         self.query_one("#create-auth-evidence", Input).value = ""
+        for field in ("path", "check", "cookie"):
+            self.query_one(f"#create-login-{field}", Input).value = ""
+        self.query_one("#create-login-fields", Input).value = "username, password"
+        self.query_one("#create-login-json", Checkbox).value = False
+        for role in ("user", "admin"):
+            self.query_one(f"#create-{role}-name", Input).value = ""
+        self._forget_passwords()
         self._create_scan_profile = ScanProfile.PASSIVE
         self._create_engagement_type = EngagementType.LAB
         for bid in ("create-prof-passive", "create-prof-active", "create-prof-deep"):
@@ -2233,6 +2271,66 @@ class KairosApp(App[None]):
             )
         self._clear_create_note()
         self._update_create_preview()
+
+    def _forget_passwords(self) -> None:
+        for role in ("user", "admin"):
+            self.query_one(f"#create-{role}-password", Input).value = ""
+
+    def _create_logins(self) -> list[AuthProfileDraft]:
+        """The accounts from the form. Raises ValueError with the problem and its field."""
+
+        def text(field: str) -> str:
+            return self.query_one(f"#create-{field}", Input).value.strip()
+
+        accounts = {
+            role: (text(f"{role}-name"), text(f"{role}-password")) for role in ("user", "admin")
+        }
+        accounts = {role: account for role, account in accounts.items() if any(account)}
+        for role, (name, password) in accounts.items():
+            if not name:
+                raise ValueError(f"the {role} login needs a user name", f"#create-{role}-name")
+            if not password:
+                raise ValueError(f"the {role} login needs a password", f"#create-{role}-password")
+        if len({name for name, _password in accounts.values()}) < len(accounts):
+            raise ValueError("the admin must be a different account", "#create-admin-name")
+        if not accounts:
+            return []
+        for field in ("path", "check"):
+            try:
+                validate_path(text(f"login-{field}"))
+            except ValueError as exc:
+                raise ValueError(f"login page: {exc}", f"#create-login-{field}") from None
+        fields = self._create_list("#create-login-fields")
+        if len(fields) != 2:
+            raise ValueError("write two field names: user name, password", "#create-login-fields")
+        if not text("login-cookie"):
+            raise ValueError("the login needs the session cookie name", "#create-login-cookie")
+        sends_json = self.query_one("#create-login-json", Checkbox).value
+        origin = normalize_origin(self.query_one("#create-origin", Input).value)
+        try:
+            return [
+                AuthProfileDraft(
+                    profile_id=role,
+                    name=role,
+                    role=role,
+                    login_type=LoginType.API_JSON if sends_json else LoginType.UI_FORM,
+                    login_url=f"{origin}{text('login-path')}",
+                    session_probe_path=text("login-check"),
+                    username=name,
+                    password=password,
+                    username_field=fields[0],
+                    password_field=fields[1],
+                    # A form often answers with a redirect; the page above proves the login.
+                    success_statuses=[200, 201, 204, 302, 303],
+                    session_token_source=SessionTokenSource.COOKIE,
+                    session_token_name=text("login-cookie"),
+                    session_header="Cookie",
+                )
+                for role, (name, password) in accounts.items()
+            ]
+        except ValidationError as exc:
+            message = str(exc.errors()[0].get("msg", "")).removeprefix("Value error, ")
+            raise ValueError(f"login: {message}", "#create-login-fields") from None
 
     def _create_form_problem(self) -> tuple[str, str] | None:
         """Return the first invalid create field and its selector, if any."""
@@ -2341,6 +2439,11 @@ class KairosApp(App[None]):
                     "program_policy_reference": "#create-policy-ref",
                 }.get(field, "#create-program-name")
                 return f"REAL_WORLD needs proof of permission: {missing[0]}", selector
+        try:
+            self._create_logins()
+        except ValueError as exc:
+            message, selector = exc.args
+            return message, selector
         return None
 
     def _set_create_note(self, message: str, *, error: bool = False) -> None:
@@ -2411,6 +2514,7 @@ class KairosApp(App[None]):
                 ).value.strip()
                 or None,
                 engagement_type=self._create_engagement_type,
+                auth_profiles=self._create_logins(),
                 discovery=DiscoveryScope(root_domains=domains, excluded_hosts=excluded)
                 if domains
                 else None,
@@ -2424,6 +2528,7 @@ class KairosApp(App[None]):
         except (ValueError, KairosClientError) as exc:
             self._create_failed(str(exc) or "invalid assessment form", None)
             return
+        self._forget_passwords()
         self._clear_create_note()
         self._refresh_all()
         self._select_assessment(detail.assessment.assessment_id)
@@ -2502,6 +2607,11 @@ class KairosApp(App[None]):
             mapping += f" [{COLOR_WARNING}]except {markup(', '.join(excluded))}[/]"
         if warning:
             mapping += f"\n{warning}"
+        accounts = [
+            role
+            for role in ("user", "admin")
+            if self.query_one(f"#create-{role}-name", Input).value.strip()
+        ]
         form_problem = self._create_form_problem()
         readiness = (
             f"[{COLOR_DANGER}]✗ {markup(form_problem[0])}[/]"
@@ -2520,6 +2630,7 @@ class KairosApp(App[None]):
             f"[{TEXT_SECONDARY}]Network:[/] {scope_mode}\n"
             f"[{TEXT_SECONDARY}]Target check:[/] [bold {kind_color}]{markup(target_kind)}[/] "
             f"[{TEXT_SECONDARY}]— {markup(target_msg)}[/]\n"
+            f"[{TEXT_SECONDARY}]Logins:[/] {', '.join(accounts) or 'none'}   "
             f"[{TEXT_SECONDARY}]Mapping:[/] {mapping}\n"
             f"[{TEXT_SECONDARY}]Readiness:[/] {readiness}"
         )

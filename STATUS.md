@@ -67,7 +67,8 @@ Lab check (2026-12-27, Aegis Shop started inside a test, two users, passive scan
 - with the browser: `aegis-001` (one user reads another user's order) is reported for both
   orders with the right owner, as `Probable`;
 - fixed twin, with the browser: the same requests get 403 and nothing is reported for them.
-Admin pages open to normal users (`aegis-002`) have no check yet.
+Admin pages open to normal users (`aegis-002`): checked when the scan has a normal user and
+an admin account (roles are taken from the login profiles, and the address must say "admin").
 
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
 and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no

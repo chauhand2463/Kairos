@@ -50,8 +50,13 @@ pytestmark = pytest.mark.integration
 AUTH = {"Authorization": "Bearer test-token"}
 ORIGIN = "http://shop.example.test:8000"
 PASSWORDS = {"alice": "p@ss w0rd&1", "bob": "b0b/secret+2"}
-SESSIONS = {"alice": "sess.alice-7f3e91", "bob": "sess.bob-2c8d44"}
+SESSIONS = {
+    "alice": "sess.alice-7f3e91",
+    "bob": "sess.bob-2c8d44",
+    "root": "sess.root-9a1b55",
+}
 ORDERS = {"alice": "1001", "bob": "2001"}
+ADMIN = {"root": "r00t&secret"}
 # No link and no form: the orders exist only once the page's script has run.
 SCRIPTED_PAGE = """<html><body><script>
 fetch("/api/orders").then(answer => answer.json()).then(orders => {
@@ -76,6 +81,8 @@ class Shop:
 
     def __init__(self) -> None:
         self.scripted = False
+        self.checks_admin = True
+        self.opened: list[str] = []
         self.logins: list[str] = []
         self.posts: list[str] = []
 
@@ -87,6 +94,11 @@ class Shop:
             return self._login(request)
         cookie = request.headers.get("cookie", "")
         user = next((u for u, t in SESSIONS.items() if cookie == f"shop_session={t}"), None)
+        self.opened.append(path)
+        if path == "/" and user == "root":
+            return httpx.Response(
+                200, html='<a href="/admin/users">all</a><a href="/admin/users/7/delete">x</a>'
+            )
         if path == "/" and self.scripted:
             return httpx.Response(200, html=SCRIPTED_PAGE)
         if path == "/":
@@ -96,6 +108,10 @@ class Shop:
             return httpx.Response(401, json={"detail": "log in first"})
         if path == "/api/me":
             return httpx.Response(200, json={"user": user, "ref": SESSIONS[user]})
+        if path == "/admin/users":
+            if self.checks_admin and user != "root":
+                return httpx.Response(403, json={"detail": "only for admins"})
+            return httpx.Response(200, json=[*PASSWORDS, *ADMIN])
         if path == "/api/orders":
             return httpx.Response(200, json=[ORDERS[user]])
         if path.startswith("/api/orders/"):
@@ -111,7 +127,7 @@ class Shop:
         assert set(fields) == {"who", "pwd"}
         user = fields["who"]
         self.logins.append(user)
-        if PASSWORDS.get(user) != fields["pwd"]:
+        if (PASSWORDS | ADMIN).get(user) != fields["pwd"]:
             return httpx.Response(403, json={"detail": "wrong"})
         return httpx.Response(
             200,
@@ -264,7 +280,7 @@ def _login(user: str, password: str) -> dict[str, Any]:
     return {
         "profile_id": f"user_{user}",
         "name": user,
-        "role": "user",
+        "role": "admin" if user in ADMIN else "user",
         "login_type": "UI_FORM",
         "login_url": f"{ORIGIN}/account?route=login",
         "session_probe_path": "/api/me",
@@ -313,6 +329,27 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
     for secret in (*PASSWORDS.values(), *SESSIONS.values()):
         assert secret not in saved
         assert quote_plus(secret) not in saved
+
+
+@pytest.mark.parametrize("checks_admin", [False, True])
+def test_an_admin_page_open_to_a_normal_user_is_found(
+    platform: Platform, checks_admin: bool
+) -> None:
+    platform.shop.checks_admin = checks_admin
+    assessment_id = platform.scan({"alice": PASSWORDS["alice"], **ADMIN})
+
+    with platform.factory() as unit:
+        row = unit.assessments.get(assessment_id)
+        assert row is not None
+        assert row.assessment.state is AssessmentState.COMPLETED, row.assessment.terminal_reason
+        # Only the admin page: that the admin can read alice's order is not a finding.
+        found = [item for item in unit.findings.list(assessment_id) if item.severity.score >= 7]
+    assert [item.affected.url for item in found] == (
+        [] if checks_admin else [f"{ORIGIN}/admin/users"]
+    )
+    # Nobody, the admin, and the normal user two times; the delete link is never opened.
+    assert platform.shop.opened.count("/admin/users") == 4
+    assert not [path for path in platform.shop.opened if "delete" in path]
 
 
 def _use_ai(

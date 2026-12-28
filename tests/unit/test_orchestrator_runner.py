@@ -1221,7 +1221,7 @@ def test_object_access_skill_records_a_probable_cross_identity_finding() -> None
             owning_profile="user_a",
             evidence_ref=endpoint_evidence["/api/archive/orders/ord_0001"][0].evidence_id,
         )
-        runner._record_object_access(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+        runner._record_access_findings(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
 
     findings = list(store.findings_by_id.values())
     assert len(findings) == 2
