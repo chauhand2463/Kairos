@@ -194,6 +194,21 @@ The first download takes about 15 minutes, because NVD limits how fast it may be
 - Credential values are never printed, logged, committed, or placed in API payloads.
 - `labs/*/ground_truth.yaml` is for **scoring only**. The platform must never read it.
 
+### Lab score
+
+Measure how many known bugs Kairos finds. With Kairos and the practice sites running:
+
+```bash
+uv run python scripts/lab_score.py            # every practice site
+uv run python scripts/lab_score.py aegis-shop # one site
+```
+
+This is the only reader of `labs/*/ground_truth.yaml`. It scans each site through the
+public API, exactly as an operator would, and compares the finished findings with the
+known bugs by vulnerability class, page and method. Only a site's address and its
+documented test accounts are ever sent to a scan; nothing from the ground-truth file is.
+A scan that does not finish is reported as not measured, never as clean.
+
 ### Cross-profile checks
 
 Object-access findings require a verified owner response, an anonymous non-exposure

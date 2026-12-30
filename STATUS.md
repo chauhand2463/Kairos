@@ -68,6 +68,13 @@ Lab check (2026-12-27, Aegis Shop started inside a test, two users, passive scan
   orders with the right owner, as `Probable`;
 - fixed twin, with the browser: the same requests get 403 and nothing is reported for them.
 Admin pages open to normal users (`aegis-002`): checked when the scan has a normal user and
+
+`scripts/lab_score.py` scans the practice sites and scores Kairos's findings against
+each `ground_truth.yaml` (the only reader of those files; nothing from them reaches a
+scan). Latest run: Aegis Shop 3 of 4 known bugs found (session fixation, aegis-003, has
+no check yet), the fixed twin clean with no false alarms. crAPI needs its own login
+recipe, and Juice Shop makes hundreds of phantom `socket.io` routes that a scan cannot
+finish; both are listed as not-measured until those are fixed.
 an admin account (roles are taken from the login profiles, and the address must say "admin").
 
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
