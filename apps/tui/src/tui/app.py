@@ -1219,6 +1219,8 @@ class KairosApp(App[None]):
                         yield Input(id="create-login-check", placeholder="/api/me")
                         yield Label("Name of the session cookie", classes="field-label")
                         yield Input(id="create-login-cookie", placeholder="session")
+                        yield Label("Pre-login session page (optional)", classes="field-label")
+                        yield Input(id="create-login-init", placeholder="/api/session")
                         yield Static(
                             f"[{TEXT_MUTED}]Use test accounts. With both, Kairos checks if the "
                             f"normal user can open admin pages. Passwords go to the encrypted "
@@ -2194,6 +2196,7 @@ class KairosApp(App[None]):
         Input.Changed,
         "#create-user-name, #create-user-password, #create-admin-name, #create-admin-password, "
         "#create-login-path, #create-login-fields, #create-login-check, #create-login-cookie, "
+        "#create-login-init, "
         "#create-name, #create-origin, #create-path, #create-approver, #create-hours, "
         "#create-cidr, #create-domains, #create-excluded, "
         "#create-program-name, #create-auth-source, #create-policy-ref, #create-auth-evidence",
@@ -2251,7 +2254,7 @@ class KairosApp(App[None]):
         self.query_one("#create-auth-source", Input).value = ""
         self.query_one("#create-policy-ref", Input).value = ""
         self.query_one("#create-auth-evidence", Input).value = ""
-        for field in ("path", "check", "cookie"):
+        for field in ("path", "check", "cookie", "init"):
             self.query_one(f"#create-login-{field}", Input).value = ""
         self.query_one("#create-login-fields", Input).value = "username, password"
         self.query_one("#create-login-json", Checkbox).value = False
@@ -2295,7 +2298,7 @@ class KairosApp(App[None]):
             raise ValueError("the admin must be a different account", "#create-admin-name")
         if not accounts:
             return []
-        for field in ("path", "check"):
+        for field in ("path", "check", *(("init",) if text("login-init") else ())):
             try:
                 validate_path(text(f"login-{field}"))
             except ValueError as exc:
@@ -2325,6 +2328,7 @@ class KairosApp(App[None]):
                     session_token_source=SessionTokenSource.COOKIE,
                     session_token_name=text("login-cookie"),
                     session_header="Cookie",
+                    session_init_path=text("login-init") or None,
                 )
                 for role, (name, password) in accounts.items()
             ]

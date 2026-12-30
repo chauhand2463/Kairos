@@ -24,6 +24,7 @@ CHECK_SQL_ERROR = "sql_error"
 CHECK_OPEN_REDIRECT = "open_redirect"
 CHECK_OBJECT_ACCESS = "object_access"
 CHECK_ADMIN_ACCESS = "admin_access"
+CHECK_SESSION_FIXATION = "session_fixation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,9 @@ CLASSIFICATION_TABLE: dict[str, ClassificationEntry] = {
     CHECK_CORS_CREDENTIALS: ClassificationEntry("CWE-942", "A05:2021 - Security Misconfiguration"),
     CHECK_OBJECT_ACCESS: ClassificationEntry("CWE-639", "A01:2021 - Broken Access Control"),
     CHECK_ADMIN_ACCESS: ClassificationEntry("CWE-285", "A01:2021 - Broken Access Control"),
+    CHECK_SESSION_FIXATION: ClassificationEntry(
+        "CWE-384", "A07:2021 - Identification and Authentication Failures"
+    ),
 }
 
 

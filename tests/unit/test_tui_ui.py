@@ -1473,6 +1473,7 @@ async def test_create_form_sends_a_user_and_an_admin_login_and_forgets_the_passw
             login_cookie="sid", admin_name="alice", admin_password="pw-two"
         )
         assert "two field names" in await fill(admin_name="root", login_fields="who")
+        await fill(login_init="/api/session")
         preview = await fill(login_fields="who, pwd")
         assert "ready to create" in preview
         assert "user, admin" in preview
@@ -1486,6 +1487,7 @@ async def test_create_form_sends_a_user_and_an_admin_login_and_forgets_the_passw
         assert (admin.role, admin.username, admin.password) == ("admin", "root", "pw-two")
         assert user.login_url == "https://shop.northwind.com:443/login"
         assert (user.username_field, user.password_field) == ("who", "pwd")
+        assert user.session_init_path == "/api/session"
         for role in ("user", "admin"):
             field = app.query_one(f"#create-{role}-password", Input)
             assert field.password

@@ -69,6 +69,9 @@ Lab check (2026-12-27, Aegis Shop started inside a test, two users, passive scan
 - fixed twin, with the browser: the same requests get 403 and nothing is reported for them.
 Admin pages open to normal users (`aegis-002`): checked when the scan has a normal user and
 an admin account (roles are taken from the login profiles, and the address must say "admin").
+Session fixation (`aegis-003`, CWE-384): checked when a login profile names a pre-login session
+page; the worker carries that cookie into the login and reports it if the session id is not
+replaced. The token values are compared in the worker and never stored, only hashed evidence.
 
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
 and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no

@@ -41,6 +41,7 @@
     },
     "auth_profile": {
       "notes": {
+        "1.0": "Additive optional session_init_path (pre-login session page); defaults to null.",
         "1.0": "Additive declarative login recipe fields; all new fields have defaults and existing anonymous profiles remain valid."
       },
       "schema_version": "1.0",
@@ -48,6 +49,7 @@
     },
     "authentication_result": {
       "notes": {
+        "1.0": "Additive optional session_rotated (true/false/null); defaults to null.",
         "1.0": "New contract for recipe-driven authentication outcomes; carries secret references only."
       },
       "schema_version": "1.0",

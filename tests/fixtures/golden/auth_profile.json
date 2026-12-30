@@ -17,6 +17,7 @@
   "schema_version": "1.0",
   "session_header": "cookie",
   "session_header_template": "{value}",
+  "session_init_path": null,
   "session_probe_path": "/api/me",
   "session_secret_ref": "secret://assessments/asmt_001/user_a/session",
   "session_token_name": "aegis_session",

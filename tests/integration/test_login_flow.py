@@ -82,6 +82,7 @@ class Shop:
     def __init__(self) -> None:
         self.scripted = False
         self.checks_admin = True
+        self.rotates_session = True  # when False, login keeps the pre-login shop_sid (fixation)
         self.opened: list[str] = []
         self.logins: list[str] = []
         self.posts: list[str] = []
@@ -95,6 +96,12 @@ class Shop:
         cookie = request.headers.get("cookie", "")
         user = next((u for u, t in SESSIONS.items() if cookie == f"shop_session={t}"), None)
         self.opened.append(path)
+        if path == "/api/session" and request.method == "GET":
+            return httpx.Response(
+                200,
+                headers={"set-cookie": "shop_sid=presession-1; Path=/; HttpOnly"},
+                json={"sid": "presession-1"},
+            )
         if path == "/" and user == "root":
             return httpx.Response(
                 200, html='<a href="/admin/users">all</a><a href="/admin/users/7/delete">x</a>'
@@ -129,9 +136,12 @@ class Shop:
         self.logins.append(user)
         if (PASSWORDS | ADMIN).get(user) != fields["pwd"]:
             return httpx.Response(403, json={"detail": "wrong"})
+        cookie = f"shop_session={SESSIONS[user]}; Path=/; HttpOnly"
+        if self.rotates_session:
+            cookie += ", shop_sid=rotated-1; Path=/; HttpOnly"
         return httpx.Response(
             200,
-            headers={"set-cookie": f"shop_session={SESSIONS[user]}; Path=/; HttpOnly"},
+            headers={"set-cookie": cookie},
             json={"hello": user, "ref": SESSIONS[user]},
         )
 
@@ -277,7 +287,7 @@ def _decoded(value: str) -> list[str]:
     return texts
 
 
-def _login(user: str, password: str) -> dict[str, Any]:
+def _login(user: str, password: str, session_init_path: str | None = None) -> dict[str, Any]:
     # Unusual names on purpose: hiding secrets must not depend on a field called "password".
     return {
         "profile_id": f"user_{user}",
@@ -294,6 +304,7 @@ def _login(user: str, password: str) -> dict[str, Any]:
         "session_token_name": "shop_session",
         "session_header": "Cookie",
         "identity_json_path": "$.user",
+        "session_init_path": session_init_path,
     }
 
 
@@ -331,6 +342,34 @@ def test_two_users_log_in_and_the_shared_order_is_found(platform: Platform) -> N
     for secret in (*PASSWORDS.values(), *SESSIONS.values()):
         assert secret not in saved
         assert quote_plus(secret) not in saved
+
+
+@pytest.mark.parametrize("rotates", [False, True])
+def test_a_pre_login_session_id_that_survives_login_is_reported(
+    platform: Platform, rotates: bool
+) -> None:
+    platform.shop.rotates_session = rotates
+    created = platform.create(
+        {"alice": PASSWORDS["alice"]},
+        auth_profiles=[_login("alice", PASSWORDS["alice"], session_init_path="/api/session")],
+    )
+    assert created.status_code == 201, created.text
+    assessment_id = created.json()["assessment"]["assessment_id"]
+    assert platform.api.post(f"/assessments/{assessment_id}/start", headers=AUTH).status_code == 200
+    for _ in range(80):
+        if platform.runner.run_once() == 0:
+            break
+
+    with platform.factory() as unit:
+        [session] = unit.auth_sessions.list(assessment_id)
+        assert session.session_rotated is rotates
+        fixation = [
+            item
+            for item in unit.findings.list(assessment_id)
+            if item.classification.cwe == "CWE-384"
+        ]
+    assert platform.shop.opened.count("/api/session") == 1
+    assert len(fixation) == (0 if rotates else 1)
 
 
 @pytest.mark.parametrize("checks_admin", [False, True])

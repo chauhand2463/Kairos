@@ -735,6 +735,7 @@ class FakeKairosClient:
                     ),
                     login_url=profile.login_url,
                     session_probe_path=profile.session_probe_path,
+                    session_init_path=profile.session_init_path,
                     login_method=profile.login_method,
                     username_field=profile.username_field,
                     password_field=profile.password_field,

@@ -175,7 +175,8 @@ The first download takes about 15 minutes, because NVD limits how fast it may be
 
 1. **Create** an assessment on screen `9`. For lab targets, enable **Allow private lab ranges** and provide the `lab-net` CIDR (`172.23.0.0/16`).
    `LAB` mode accepts lab targets only. For anything else choose **REAL WORLD** and enter a link or document that proves the permission.
-   To test as a logged-in user, fill in a normal user and an admin account. Use test accounts: Kairos opens the pages and links they can see, except links that say they log out or delete something. The form supports logins that set a session cookie; for bearer tokens use the API (`docs/public-api.md`).
+   To test as a logged-in user, fill in a normal user and an admin account. Add the optional
+   pre-login session page (for example `/api/session`) to also check for session fixation. Use test accounts: Kairos opens the pages and links they can see, except links that say they log out or delete something. The form supports logins that set a session cookie; for bearer tokens use the API (`docs/public-api.md`).
 2. **Start** it with `s` on screen `1`. The proof is shown again first; read it before you confirm. Expired or unapproved authorization moves it to `BLOCKED`.
 3. **Plan and execute:** the runner performs preflight, commits a capped, deterministic set of passive `GET` tasks from the authorized paths, and sends them to the isolated worker.
 4. **Collect evidence:** the worker stores canonical request/response bytes and returns a hashed `Evidence` record.

@@ -47,6 +47,7 @@ CHECK_OPEN_REDIRECT = "open_redirect"
 # stored, integrity-verified response.
 CHECK_OBJECT_ACCESS = "object_access"
 CHECK_ADMIN_ACCESS = "admin_access"
+CHECK_SESSION_FIXATION = "session_fixation"
 
 # Object ids shorter than this are too generic to attribute reliably (e.g. "1").
 MIN_OBJECT_VALUE_LENGTH = 4
@@ -624,6 +625,45 @@ def detect_admin_access_issues(
     return issues
 
 
+def session_fixation_issue(
+    profile_id: str, login_url: str, evidence_ids: Sequence[str]
+) -> SecurityIssue:
+    """One PROBABLE session-fixation observation from the worker's login comparison.
+
+    The worker already compared the pre-login and post-login session ids with
+    plaintext it never stored; this records that verdict against its evidence.
+    """
+
+    refs = tuple(dict.fromkeys(evidence_ids))
+    return SecurityIssue(
+        check_id=CHECK_SESSION_FIXATION,
+        title=f"Session id of {profile_id!r} is not replaced at login",
+        cwe="CWE-384",
+        owasp_category="A07:2021 - Identification and Authentication Failures",
+        confidence=ConfidenceStatus.PROBABLE,
+        rationale=(
+            "A session cookie set before login was still valid after a successful login: "
+            "the pre-login session id was neither replaced nor cleared."
+        ),
+        remediation=(
+            "Issue a fresh session identifier on every login and invalidate any "
+            "pre-login session, so a fixed id cannot be reused."
+        ),
+        affected_url=login_url,
+        affected_method="POST",
+        evidence_ref=refs[0] if refs else "",
+        category="access_control",
+        fingerprint=_fingerprint(CHECK_SESSION_FIXATION, profile_id),
+        evidence_refs=refs,
+        reproducible=True,
+        reproduction_steps=(
+            "Obtain a session cookie from the pre-login page.",
+            "Log in with valid credentials while presenting that cookie.",
+            "Observe that the same session id is still accepted afterwards.",
+        ),
+    )
+
+
 def _object_visible(value: str, body: bytes) -> bool:
     return value.encode("utf-8") in body
 
@@ -798,7 +838,7 @@ def issues_to_findings(
         if issue.check_id in PASSIVE_CHECKS:
             # Same page, same observation: one finding, whatever values the query carried.
             affected_url, discriminator = affected_url.partition("?")[0], issue.rationale
-        elif issue.check_id in (CHECK_OBJECT_ACCESS, CHECK_ADMIN_ACCESS):
+        elif issue.check_id in (CHECK_OBJECT_ACCESS, CHECK_ADMIN_ACCESS, CHECK_SESSION_FIXATION):
             discriminator = issue.fingerprint
         finding_id = finding_id_for(
             assessment_id,

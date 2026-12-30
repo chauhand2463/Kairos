@@ -1945,3 +1945,32 @@ def test_one_broken_scan_does_not_stop_the_others(monkeypatch: pytest.MonkeyPatc
 
     assert runner.run_once() == 1
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("rotated", "count"), [(False, 1), (True, 0), (None, 0)])
+def test_a_session_id_that_survives_login_is_reported_once(
+    rotated: bool | None, count: int
+) -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    profile = sample_auth_profile()
+    store.auth_profiles[(ASSESSMENT_ID, profile.profile_id)] = profile
+    store.auth_sessions["session"] = AuthenticationResult.model_validate(
+        _established(profile.profile_id)["authentication"]
+    ).model_copy(update={"session_rotated": rotated, "evidence_ids": ["ev_init", "ev_login"]})
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: b"",
+    )
+    with FakeUnitOfWorkFactory(store)() as unit:
+        for _ in range(2):
+            runner._record_access_findings(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+
+    findings = list(store.findings_by_id.values())
+    assert len(findings) == count
+    for finding in findings:
+        assert finding.classification.cwe == "CWE-384"
+        assert finding.confidence.status is ConfidenceStatus.PROBABLE
+        assert finding.proof.evidence_refs == ["ev_init", "ev_login"]

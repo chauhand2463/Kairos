@@ -338,3 +338,63 @@ def test_a_session_inside_a_requested_address_is_hidden() -> None:
     cleaned = sanitize_response_bytes(raw, ["S3CRET"])
     assert b"S3CRET" not in cleaned
     assert b"http://s.test/a?ref=" in cleaned
+
+
+def test_session_fixation_detected_when_pre_login_cookie_survives_login() -> None:
+    profile = _profile(login_type=LoginType.API_JSON, session_init_path="/api/session")
+    forwarder = ScriptedForwarder(
+        _response(headers={"set-cookie": "aegis_sid=presession-xyz; Path=/; HttpOnly"}),
+        # login sets only the auth cookie; it never replaces aegis_sid.
+        _response(
+            headers={"set-cookie": "aegis_session=tok_123; Path=/; HttpOnly"},
+            body={"ok": True, "token": "tok_123"},
+        ),
+        _response(body={"user": "alice"}),
+    )
+    secrets = _secrets()
+    service, objects = _service(forwarder, secrets)
+
+    result, evidence = service.authenticate(profile)
+
+    assert result.status is AuthenticationStatus.ESTABLISHED
+    assert result.session_rotated is False
+    assert len(evidence) == 3
+    # The login carried the pre-login cookie...
+    assert "aegis_sid=presession-xyz" in forwarder.payloads[1]["headers"]["cookie"]
+    # ...but the pre-login session value is never stored in evidence.
+    import asyncio
+
+    for key in list(objects.objects):
+        assert b"presession-xyz" not in asyncio.run(objects.get(key))
+
+
+def test_session_rotated_when_login_replaces_the_pre_login_id() -> None:
+    profile = _profile(login_type=LoginType.API_JSON, session_init_path="/api/session")
+    forwarder = ScriptedForwarder(
+        _response(headers={"set-cookie": "aegis_sid=presession-xyz; Path=/; HttpOnly"}),
+        _response(
+            headers={
+                "set-cookie": "aegis_sid=rotated-new; Path=/, aegis_session=tok_123; HttpOnly"
+            },
+            body={"ok": True, "token": "tok_123"},
+        ),
+        _response(body={"user": "alice"}),
+    )
+    result, _evidence = _service(forwarder, _secrets())[0].authenticate(profile)
+
+    assert result.status is AuthenticationStatus.ESTABLISHED
+    assert result.session_rotated is True
+
+
+def test_no_pre_login_page_means_no_fixation_verdict() -> None:
+    profile = _profile(login_type=LoginType.API_JSON)
+    forwarder = ScriptedForwarder(
+        _response(
+            headers={"set-cookie": "aegis_session=tok_123; Path=/; HttpOnly"},
+            body={"ok": True, "token": "tok_123"},
+        ),
+        _response(body={"user": "alice"}),
+    )
+    result, evidence = _service(forwarder, _secrets())[0].authenticate(profile)
+    assert result.session_rotated is None
+    assert len(evidence) == 2
