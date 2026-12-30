@@ -15,17 +15,18 @@ import os
 import re
 import sys
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
-from tui.client import HttpKairosClient
+from tui.client import HttpKairosClient, KairosClientError
 from tui.screens import LAB_NETWORK, normalize_origin
 
 from contracts.api_models import AuthProfileDraft, CreateAssessmentRequest
-from contracts.assessment import DEFAULT_ALLOWED_CATEGORIES, EngagementConstraints
+from contracts.assessment import DEFAULT_ALLOWED_CATEGORIES, Assessment, EngagementConstraints
 from contracts.enums import (
     TERMINAL_ASSESSMENT_STATES,
     AssessmentState,
@@ -37,7 +38,6 @@ from contracts.finding import Finding
 
 LABS = Path(__file__).resolve().parents[1] / "labs"
 SCAN_MINUTES = 15
-FINISHED = (AssessmentState.COMPLETED, AssessmentState.COMPLETED_WITH_LIMITATIONS)
 
 
 def finds(finding: Finding, issue: dict[str, Any]) -> bool:
@@ -102,31 +102,55 @@ def start_scan(client: HttpKairosClient, name: str, origin: str, users: list[Any
     return client.start(created.assessment.assessment_id).assessment.assessment_id
 
 
+def wait(client: HttpKairosClient, scan: str, deadline: float) -> tuple[Assessment, list[Finding]]:
+    """The end of a scan. One that takes too long is stopped, so it does not run on unseen."""
+
+    while True:
+        assessment = client.get_assessment(scan).assessment
+        if assessment.state in TERMINAL_ASSESSMENT_STATES:
+            break
+        if time.monotonic() > deadline:
+            assessment = client.cancel(scan).assessment
+            break
+        time.sleep(3)
+    return assessment, client.list_findings(scan).items
+
+
 def report(
-    issues: list[dict[str, Any]], state: AssessmentState, findings: list[Finding], *, fixed: bool
+    issues: list[dict[str, Any]],
+    state: AssessmentState,
+    findings: list[Finding],
+    *,
+    fixed: bool,
+    logged_in: bool,
 ) -> tuple[list[str], int, int]:
     """The lines to print, the number of matches and how many bugs were really checked."""
 
-    if state not in FINISHED:
-        # A broken scan says nothing about the bugs, so it must not look like a result.
-        return [f"  not measured: the scan ended as {state.value}"], 0, 0
+    # A bug that was found counts. One that was not found says something only when the scan
+    # had no gaps, such as a failed login, and when it had a login at all.
+    # shortcut: every bug of a site without accounts needs a login, mark them when one does not.
+    complete = state is AssessmentState.COMPLETED and logged_in
     lines, matches = [], 0
     for issue in issues:
         match = next((item for item in findings if finds(item, issue)), None)
         matches += match is not None
-        if fixed:
+        if match is None and not complete:
+            word = "not measured"
+        elif fixed:
             word = "clean" if match is None else "FALSE ALARM"
         else:
             word = "missed" if match is None else f"found ({match.confidence.status.value})"
         lines.append(f"  {issue['id']:<16} {word:<18} {issue['title']}")
     others = sum(not any(finds(item, issue) for issue in issues) for item in findings)
     lines.append(f"  other findings, not judged: {others}")
-    return lines, matches, len(issues)
+    return lines, matches, len(issues) if complete else matches
 
 
 def main(names: list[str]) -> int:
     client = HttpKairosClient.from_env()
     scans = []
+    found = measured = known = false_alarms = 0
+    complete = True
     for file in sorted(LABS.glob("*/ground_truth.yaml")):
         lab = yaml.safe_load(file.read_text("utf-8"))
         if names and lab["lab"] not in names:
@@ -136,35 +160,46 @@ def main(names: list[str]) -> int:
         for kind, target in lab["targets"].items():
             origin = normalize_origin(target["base_url"])
             users = logins(lab, origin, text)
-            scan = start_scan(client, target["service"], origin, users)
+            known += 0 if kind == "fixed" else len(lab["issues"])
+            try:
+                scan = start_scan(client, target["service"], origin, users)
+            except KairosClientError as exc:
+                complete = False
+                print(f"\n{target['service']}: not measured, the scan did not start: {exc}")
+                continue
             scans.append((target["service"], kind == "fixed", lab["issues"], len(users), scan))
-    if not scans:
+    if not scans and complete:
         print("no practice site with that name")
         return 2
 
     deadline = time.monotonic() + SCAN_MINUTES * 60
-    found = known = false_alarms = 0
-    complete = True
     for service, fixed, issues, login_count, scan in scans:
-        while True:
-            assessment = client.get_assessment(scan).assessment
-            if assessment.state in TERMINAL_ASSESSMENT_STATES or time.monotonic() > deadline:
-                break
-            time.sleep(3)
-        findings = client.list_findings(scan).items
-        lines, matches, checked = report(issues, assessment.state, findings, fixed=fixed)
+        try:
+            assessment, findings = wait(client, scan, deadline)
+        except KairosClientError as exc:
+            complete = False
+            with suppress(KairosClientError):
+                client.cancel(scan)
+            print(f"\n{service} ({scan}): not measured, the result could not be read: {exc}")
+            continue
+        lines, matches, checked = report(
+            issues, assessment.state, findings, fixed=fixed, logged_in=login_count > 0
+        )
         complete = complete and checked == len(issues)
         if fixed:
             false_alarms += matches
         else:
-            found, known = found + matches, known + checked
+            found, measured = found + matches, measured + checked
         print(f"\n{service} ({scan}, {login_count} logins): {assessment.state.value}")
         if assessment.terminal_reason:
             print(f"  note: {assessment.terminal_reason}")
         print("\n".join(lines))
-    print(f"\nLAB SCORE: {found} of {known} known bugs found, {false_alarms} false alarms")
+    print(
+        f"\nLAB SCORE: {found} of {measured} measured bugs found "
+        f"({known} known in total), {false_alarms} false alarms"
+    )
     if not complete:
-        print("Not every scan finished, so this score is incomplete.")
+        print("Not every bug could be measured, so this score is incomplete.")
     return 0 if complete else 1
 
 

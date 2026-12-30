@@ -207,7 +207,8 @@ This is the only reader of `labs/*/ground_truth.yaml`. It scans each site throug
 public API, exactly as an operator would, and compares the finished findings with the
 known bugs by vulnerability class, page and method. Only a site's address and its
 documented test accounts are ever sent to a scan; nothing from the ground-truth file is.
-A scan that does not finish is reported as not measured, never as clean.
+A bug that was not found counts only when the scan completed without gaps and had a login;
+otherwise it is reported as not measured, never as missed or clean.
 
 ### Cross-profile checks
 
