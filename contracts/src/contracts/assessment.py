@@ -277,6 +277,7 @@ class AuthProfile(ContractModel):
     password_secret_ref: str | None = None
     login_url: str | None = Field(default=None, max_length=2000)
     session_probe_path: str | None = None
+    session_init_path: str | None = None
     login_method: str = "POST"
     username_field: str | None = None
     password_field: str | None = None
@@ -311,7 +312,7 @@ class AuthProfile(ContractModel):
     def _validate_login_url(cls, value: str | None) -> str | None:
         return None if value is None else validate_absolute_http_url(value)
 
-    @field_validator("session_probe_path")
+    @field_validator("session_probe_path", "session_init_path")
     @classmethod
     def _validate_probe_path(cls, value: str | None) -> str | None:
         return None if value is None else validate_path(value)
@@ -356,6 +357,7 @@ class AuthProfile(ContractModel):
                 self.password_secret_ref,
                 self.login_url,
                 self.session_probe_path,
+                self.session_init_path,
                 self.username_field,
                 self.password_field,
                 self.session_secret_ref,

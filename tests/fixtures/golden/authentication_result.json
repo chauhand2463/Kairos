@@ -9,6 +9,7 @@
   "probe_status": 200,
   "profile_id": "user_a",
   "schema_version": "1.0",
+  "session_rotated": null,
   "session_secret_ref": "secret://assessments/asmt_001/user_a/session",
   "status": "ESTABLISHED"
 }

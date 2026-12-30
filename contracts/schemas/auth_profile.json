@@ -158,6 +158,18 @@
       "default": null,
       "title": "Session Header Template"
     },
+    "session_init_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Init Path"
+    },
     "session_probe_path": {
       "anyOf": [
         {

@@ -94,6 +94,7 @@ class AuthProfile(Base):
     password_secret_ref: Mapped[str | None] = mapped_column(String(500))
     login_url: Mapped[str | None] = mapped_column(String(2000))
     session_probe_path: Mapped[str | None] = mapped_column(String(2000))
+    session_init_path: Mapped[str | None] = mapped_column(String(2000))
     login_method: Mapped[str] = mapped_column(String(16), nullable=False, default="POST")
     username_field: Mapped[str | None] = mapped_column(String(200))
     password_field: Mapped[str | None] = mapped_column(String(200))
@@ -135,6 +136,7 @@ class AuthSession(Base):
     session_secret_ref: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     probe_status: Mapped[int | None] = mapped_column(Integer)
+    session_rotated: Mapped[bool | None] = mapped_column(Boolean)
     evidence_refs: Mapped[list[Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )

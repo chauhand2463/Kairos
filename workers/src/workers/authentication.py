@@ -97,6 +97,45 @@ def _cookie_value(set_cookie: str, name: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+# A cookie whose name looks like a session identifier; others (locale, csrf) are ignored.
+_SESSION_COOKIE_RE = re.compile(r"(?i)sid|sess|auth|token|jwt")
+
+
+def _all_cookies(set_cookie: str) -> dict[str, str]:
+    """Every ``name=value`` a (possibly combined) Set-Cookie header sets."""
+
+    cookies: dict[str, str] = {}
+    for part in set_cookie.split(","):
+        head = part.split(";", 1)[0].strip()
+        if "=" in head:
+            name, _, value = head.partition("=")
+            name = name.strip()
+            # shortcut: skip cookie attributes that also contain '='; none are session ids.
+            if name and name.lower() not in {"expires", "max-age", "path", "domain", "samesite"}:
+                cookies[name] = value.strip()
+    return cookies
+
+
+def session_cookies(set_cookie: str) -> dict[str, str]:
+    """Only the session-identifier cookies from a Set-Cookie header."""
+
+    return {n: v for n, v in _all_cookies(set_cookie).items() if _SESSION_COOKIE_RE.search(n)}
+
+
+def session_rotated(pre_login: dict[str, str], login_set_cookie: str) -> bool | None:
+    """Did login replace the pre-login session id? None when there was none to judge.
+
+    False (session fixation) when a session cookie the client held before login is
+    still valid after it, because login neither replaced nor cleared it.
+    """
+
+    if not pre_login:
+        return None
+    after = _all_cookies(login_set_cookie)
+    survived = [name for name, value in pre_login.items() if after.get(name, value) == value]
+    return not survived
+
+
 def _exchange_hash(profile: AuthProfile, purpose: str) -> str:
     """Two assessments may both have a ``user_a``; their logins are different actions."""
 
@@ -295,6 +334,8 @@ class AuthenticationService:
             return self._failed(profile, now, ErrorCode.AUTHENTICATION_FAILURE), []
 
         target = login_target(profile)
+        pre_login, pre_values, init_evidence = self._pre_login_session(profile, now)
+        evidence.extend(init_evidence)
         body, content_type = _login_body(profile, username, password)
         login_intent = ActionIntent(
             action_id=f"act_auth_login_{_exchange_hash(profile, 'login')[:12]}",
@@ -319,13 +360,21 @@ class AuthenticationService:
                     "accept": "*/*",
                     "content-type": content_type,
                     "user-agent": "kairos-worker/0.1",
+                    **(
+                        {"cookie": "; ".join(f"{n}={v}" for n, v in pre_login.items())}
+                        if pre_login
+                        else {}
+                    ),
                 },
                 "body_b64": base64.b64encode(body).decode("ascii"),
             },
             proxy_token=self._proxy_token,
         )
         token = self._extract_token(profile, login_response)
-        hidden = [password, token or ""]
+        rotated = session_rotated(
+            pre_login, _header(dict(login_response.headers), "set-cookie") or ""
+        )
+        hidden = [password, token or "", *pre_values]
         login_evidence = self._capture(
             profile,
             login_intent,
@@ -417,11 +466,56 @@ class AuthenticationService:
             session_secret_ref=str(profile.session_secret_ref),
             evidence_ids=[item.evidence_id for item in evidence],
             probe_status=probe_response.status,
+            session_rotated=rotated,
             observed_at=now,
         )
         return result, evidence
 
     # ---------------------------------------------------------------- helpers
+    def _pre_login_session(
+        self, profile: AuthProfile, now: datetime
+    ) -> tuple[dict[str, str], list[str], list[Evidence]]:
+        """GET the pre-login page once and return its session cookies and evidence.
+
+        Empty when no page is declared or the fetch is blocked or not 2xx, so a
+        normal login proceeds without carried cookies and no fixation is judged.
+        """
+
+        if profile.session_init_path is None:
+            return {}, [], []
+        target = login_target(profile)
+        intent = ActionIntent(
+            action_id=f"act_auth_init_{_exchange_hash(profile, 'init')[:12]}",
+            assessment_id=profile.assessment_id,
+            task_id=login_task_id(profile.assessment_id, profile.profile_id),
+            action_type=ActionType.HTTP_REQUEST,
+            target=Target(origin=target.origin, path=profile.session_init_path, method="GET"),
+            auth_profile=profile.profile_id,
+            risk_level=RiskLevel.PASSIVE,
+            purpose=f"Pre-login session page for profile {profile.profile_id}",
+            expected_evidence=["http_exchange"],
+        )
+        response = self._proxy.forward(
+            {
+                "assessment_id": profile.assessment_id,
+                "intent": intent.model_dump(mode="json"),
+                "headers": {"accept": "*/*", "user-agent": "kairos-worker/0.1"},
+                "body_b64": None,
+            },
+            proxy_token=self._proxy_token,
+        )
+        set_cookie = _header(dict(response.headers), "set-cookie") or ""
+        cookies = session_cookies(set_cookie)
+        values = list(_all_cookies(set_cookie).values())
+        evidence = self._capture(profile, intent, response, "session_init", now, values)
+        if (
+            self._blocked(response) is not None
+            or response.status is None
+            or not 200 <= response.status < 300
+        ):
+            return {}, values, [evidence] if evidence is not None else []
+        return cookies, values, [evidence] if evidence is not None else []
+
     @staticmethod
     def _blocked(response: ForwardResponse) -> ErrorCode | None:
         if response.decision.decision is not Decision.ALLOW:

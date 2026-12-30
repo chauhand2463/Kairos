@@ -208,6 +208,7 @@ def _profile_contract(row: models.AuthProfile) -> AuthProfile:
         password_secret_ref=row.password_secret_ref,
         login_url=row.login_url,
         session_probe_path=row.session_probe_path,
+        session_init_path=row.session_init_path,
         login_method=row.login_method,
         username_field=row.username_field,
         password_field=row.password_field,
@@ -524,6 +525,7 @@ class AuthProfileRepository:
             password_secret_ref=profile.password_secret_ref,
             login_url=profile.login_url,
             session_probe_path=profile.session_probe_path,
+            session_init_path=profile.session_init_path,
             login_method=profile.login_method,
             username_field=profile.username_field,
             password_field=profile.password_field,
@@ -576,6 +578,7 @@ class AuthSessionRepository:
         row.session_secret_ref = result.session_secret_ref or ""
         row.status = result.status.value
         row.probe_status = result.probe_status
+        row.session_rotated = result.session_rotated
         row.evidence_refs = list(result.evidence_ids)
         row.error_code = result.error_code.value if result.error_code is not None else None
         row.updated_at = result.observed_at
@@ -601,6 +604,7 @@ class AuthSessionRepository:
                 evidence_ids=list(row.evidence_refs),
                 error_code=ErrorCode(row.error_code) if row.error_code else None,
                 probe_status=row.probe_status,
+                session_rotated=row.session_rotated,
                 observed_at=row.updated_at,
             )
             for row in rows

@@ -60,6 +60,7 @@ from correlation import ConfidenceInputs, assess_confidence, correlate_findings,
 from orchestrator.ai_context import CONTEXT_PREFIX, context_text, surface_pages
 from orchestrator.analysis import (
     CHECK_ADMIN_ACCESS,
+    CHECK_SESSION_FIXATION,
     active_marker,
     detect_active_issue,
     detect_admin_access_issues,
@@ -69,6 +70,7 @@ from orchestrator.analysis import (
     is_admin_path,
     is_admin_role,
     issues_to_findings,
+    session_fixation_issue,
 )
 from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
@@ -2036,14 +2038,26 @@ class Phase1Runner:
         evidence_items = [
             evidence for evidence in evidence_items if evidence.type is EvidenceType.HTTP_EXCHANGE
         ]
-        roles = {
-            profile.profile_id: profile.role
+        profiles = {
+            profile.profile_id: profile
             for profile in unit.auth_profiles.list(assessment_id)
             if profile.login_type is not LoginType.NONE
         }
+        roles = {profile_id: profile.role for profile_id, profile in profiles.items()}
+        # A pre-login session id that the worker saw survive a successful login.
+        fixations = [
+            session_fixation_issue(
+                session.profile_id,
+                str(profiles[session.profile_id].login_url),
+                session.evidence_ids,
+            )
+            for session in unit.auth_sessions.list(assessment_id)
+            if session.session_rotated is False and session.profile_id in profiles
+        ]
         read = self._verified_response
         recorded = 0
         for source, issues in (
+            ({"check": CHECK_SESSION_FIXATION}, fixations),
             (
                 {"skill": "web.authz.object-access"},
                 detect_object_access_issues(

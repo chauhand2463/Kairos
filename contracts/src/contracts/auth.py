@@ -57,6 +57,9 @@ class AuthenticationResult(ContractModel):
     evidence_ids: list[str] = Field(default_factory=list)
     error_code: ErrorCode | None = None
     probe_status: int | None = None
+    # None when the scan had no pre-login page to compare; True when the session
+    # id changed at login, False when a pre-login id survived (session fixation).
+    session_rotated: bool | None = None
     observed_at: datetime
 
     @field_validator("assessment_id", "profile_id")

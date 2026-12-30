@@ -85,6 +85,7 @@ class AuthProfileDraft(ContractModel):
     login_type: LoginType
     login_url: str | None = Field(default=None, max_length=2000)
     session_probe_path: str | None = None
+    session_init_path: str | None = None
     username: str | None = Field(default=None, max_length=500)
     password: str | None = Field(default=None, max_length=500)
     login_method: str = "POST"
@@ -114,7 +115,7 @@ class AuthProfileDraft(ContractModel):
     def _validate_login_url(cls, value: str | None) -> str | None:
         return None if value is None else validate_absolute_http_url(value)
 
-    @field_validator("session_probe_path")
+    @field_validator("session_probe_path", "session_init_path")
     @classmethod
     def _validate_probe(cls, value: str | None) -> str | None:
         return None if value is None else validate_path(value)
@@ -151,6 +152,8 @@ class AuthProfileDraft(ContractModel):
         if self.login_type is LoginType.NONE:
             if self.username is not None or self.password is not None:
                 raise ValueError("anonymous profiles must not carry credentials")
+            if self.session_init_path is not None:
+                raise ValueError("anonymous profiles must not carry a pre-login session page")
             if self.session_token_source is not SessionTokenSource.NONE:
                 raise ValueError("anonymous profiles must not extract a session token")
             return self

@@ -964,6 +964,7 @@ class AssessmentService:
             password_secret_ref=password_ref,
             login_url=draft.login_url,
             session_probe_path=draft.session_probe_path,
+            session_init_path=draft.session_init_path,
             login_method=draft.login_method,
             username_field=draft.username_field,
             password_field=draft.password_field,
@@ -992,6 +993,13 @@ class AssessmentService:
             if not path_allowed(rules, str(profile.session_probe_path)):
                 raise ValueError(
                     f"the session check page of {profile.profile_id!r} is outside the allowed scope"
+                )
+            if profile.session_init_path is not None and not path_allowed(
+                rules, profile.session_init_path
+            ):
+                raise ValueError(
+                    f"the pre-login session page of {profile.profile_id!r} "
+                    "is outside the allowed scope"
                 )
         # The caller stores these values once every row is accepted.
         credential_pairs = [
