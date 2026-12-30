@@ -70,6 +70,14 @@ Lab check (2026-12-27, Aegis Shop started inside a test, two users, passive scan
 Admin pages open to normal users (`aegis-002`): checked when the scan has a normal user and
 an admin account (roles are taken from the login profiles, and the address must say "admin").
 
+`scripts/lab_score.py` scans the practice sites and scores Kairos's findings against
+each `ground_truth.yaml` (the only reader of those files; nothing from them reaches a
+scan). Scans of 2026-12-30: 3 of 3 measured bugs found (11 known in total), and no false
+alarms on the fixed twin. Not measured: session fixation (`aegis-003`), because that scan had
+a gap and there is no check for it yet; crAPI and Juice Shop, because the script has no login
+for them. Juice Shop also makes hundreds of phantom `socket.io` routes, so its scan did not
+finish.
+
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
 and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no
 real account has received a trace of a real scan yet.
