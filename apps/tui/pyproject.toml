@@ -11,7 +11,9 @@ dependencies = [
 ]
 
 [project.scripts]
-kairos = "tui.main:main"
+# `uv run kairos` now starts the Rust + Ratatui operator console (apps/tui-rs).
+# tui.main:main is kept importable for the existing Python unit tests.
+kairos = "tui.rust_launcher:main"
 
 [build-system]
 requires = ["hatchling"]
