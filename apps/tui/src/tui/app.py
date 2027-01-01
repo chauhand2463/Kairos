@@ -2849,7 +2849,7 @@ class KairosApp(App[None]):
                     f"[bold {ACCENT_CYAN}]FINDINGS ({markup(scope_label)})[/]",
                     f"[{COLOR_DANGER}]CRIT[/] {bar_meter(sev_counts['CRITICAL'], f_total, 12, COLOR_DANGER)} {sev_counts['CRITICAL']}   "
                     f"[{COLOR_SUCCESS}]VERIFIED[/] {ver_cnt}/{f_total}",
-                    f"[#fb923c]HIGH[/] {bar_meter(sev_counts['HIGH'], f_total, 12, '#fb923c')} {sev_counts['HIGH']}",
+                    f"[#f5a623]HIGH[/] {bar_meter(sev_counts['HIGH'], f_total, 12, '#f5a623')} {sev_counts['HIGH']}",
                     f"[{COLOR_WARNING}]MED [/] {bar_meter(sev_counts['MEDIUM'], f_total, 12, COLOR_WARNING)} {sev_counts['MEDIUM']}",
                     f"[{ACCENT_CYAN}]LOW [/] {bar_meter(sev_counts['LOW'], f_total, 12, ACCENT_CYAN)} {sev_counts['LOW']}",
                 ]

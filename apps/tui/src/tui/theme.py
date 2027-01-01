@@ -15,44 +15,44 @@ from textual.theme import Theme
 # ---------------------------------------------------------------------------
 # Color palette — "Kairos Obsidian" cybersecurity console
 # ---------------------------------------------------------------------------
-BG_CANVAS = "#0a0e14"
-BG_SURFACE = "#111722"
-BG_ELEVATED = "#161e2e"
-BG_HOVER = "#1d283d"
-BG_INPUT = "#0d131d"
+BG_CANVAS = "#0a0a0a"
+BG_SURFACE = "#1a1a1a"
+BG_ELEVATED = "#1f1f1f"
+BG_HOVER = "#222222"
+BG_INPUT = "#141414"
 
-BORDER_SUBTLE = "#253046"
-BORDER_ACTIVE = "#38bdf8"
-BORDER_DANGER = "#fb7185"
-BORDER_SUCCESS = "#34d399"
-BORDER_WARNING = "#fbbf24"
+BORDER_SUBTLE = "#2a2a2a"
+BORDER_ACTIVE = "#0070f3"
+BORDER_DANGER = "#ee0000"
+BORDER_SUCCESS = "#00c853"
+BORDER_WARNING = "#f5a623"
 
-TEXT_PRIMARY = "#eef2f6"
-TEXT_SECONDARY = "#94a3b8"
-TEXT_MUTED = "#64748b"
-TEXT_DANGER = "#fb7185"
+TEXT_PRIMARY = "#ededed"
+TEXT_SECONDARY = "#888888"
+TEXT_MUTED = "#555555"
+TEXT_DANGER = "#ee0000"
 
-ACCENT_CYAN = "#38bdf8"
-ACCENT_BLUE = "#60a5fa"
-ACCENT_INDIGO = "#818cf8"
-ACCENT_TEAL = "#2dd4bf"
-COLOR_SUCCESS = "#34d399"
-COLOR_WARNING = "#fbbf24"
-COLOR_DANGER = "#fb7185"
-COLOR_PURPLE = "#c084fc"
+ACCENT_CYAN = "#0070f3"
+ACCENT_BLUE = "#0070f3"
+ACCENT_INDIGO = "#888888"
+ACCENT_TEAL = "#0070f3"
+COLOR_SUCCESS = "#00c853"
+COLOR_WARNING = "#f5a623"
+COLOR_DANGER = "#ee0000"
+COLOR_PURPLE = "#888888"
 
 # Animated brand gradient stops for splash sweep
 SPLASH_GRADIENT: tuple[str, ...] = (
-    "#38bdf8",
-    "#47b4fa",
-    "#5aa6fc",
-    "#7097fc",
-    "#818cf8",
-    "#60a5fa",
-    "#2dd4bf",
-    "#34d399",
-    "#2dd4bf",
-    "#38bdf8",
+    "#0070f3",
+    "#0070f3",
+    "#0070f3",
+    "#0070f3",
+    "#888888",
+    "#0070f3",
+    "#0070f3",
+    "#00c853",
+    "#0070f3",
+    "#0070f3",
 )
 
 KAIROS_THEME = Theme(
@@ -69,13 +69,13 @@ KAIROS_THEME = Theme(
     error=COLOR_DANGER,
     dark=True,
     variables={
-        "block-cursor-background": "#1e3a5f",
+        "block-cursor-background": "#1f3350",
         "block-cursor-foreground": TEXT_PRIMARY,
         "footer-background": BG_SURFACE,
         "footer-key-foreground": ACCENT_CYAN,
         "footer-description-foreground": TEXT_SECONDARY,
         "input-cursor-background": ACCENT_CYAN,
-        "input-selection-background": "#1e3a5f 60%",
+        "input-selection-background": "#1f3350 60%",
         "scrollbar": BORDER_SUBTLE,
         "scrollbar-hover": ACCENT_CYAN,
         "scrollbar-active": ACCENT_BLUE,
@@ -166,9 +166,9 @@ def render_codex_wordmark(lines: tuple[str, ...], phase: float, *, reveal: float
                 elif col_idx <= col_limit:
                     rendered.append(char, style=f"bold {TEXT_PRIMARY}")
                 else:
-                    rendered.append(char, style="#1e293b")
+                    rendered.append(char, style="#2a2a2a")
         else:
-            rendered.append(line, style="#151d2b")
+            rendered.append(line, style="#1f1f1f")
     return rendered
 
 
@@ -592,7 +592,7 @@ def sev_badge(severity: str) -> str:
     upper = severity.upper()
     colors = {
         "CRITICAL": COLOR_DANGER,
-        "HIGH": "#fb923c",
+        "HIGH": "#f5a623",
         "MEDIUM": COLOR_WARNING,
         "LOW": ACCENT_BLUE,
         "INFO": TEXT_SECONDARY,
@@ -757,7 +757,7 @@ def format_json_preview(payload: object) -> str:
             elif right.rstrip(",") in {"true", "false", "null"}:
                 out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [{COLOR_WARNING}]{safe_val}[/]')
             else:
-                out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [#fb923c]{safe_val}[/]')
+                out.append(f'[{ACCENT_CYAN}]{safe_key}"[/]: [#f5a623]{safe_val}[/]')
         else:
             out.append(f"[{TEXT_SECONDARY}]{escape(line)}[/]")
     return "\n".join(out)
