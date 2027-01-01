@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     # Keep cwd at the repo root so the binary resolves `.kairos/api-token` and
     # other relative paths against the project root, not the crate directory.
     cmd = ["cargo", "run", "--manifest-path", str(manifest), "--", *argv]
-    return subprocess.call(cmd)
+    return subprocess.call(cmd)  # noqa: S603 - fixed command, no shell
 
 
 if __name__ == "__main__":

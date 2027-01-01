@@ -408,7 +408,7 @@ class FakeRouteRepository:
             "assessment_id": assessment_id,
             "method": method,
             "path_template": path_template,
-            "observed_url": observed_url,
+            "observed_url": self._store.routes.get(key, {}).get("observed_url", observed_url),
             "evidence_ref": evidence_ref,
             "first_seen_at": first_seen_at,
         }
@@ -455,7 +455,9 @@ class FakeParameterRepository:
             "route_id": route_id,
             "name": name,
             "location": location,
-            "observed_type": observed_type,
+            "observed_type": self._store.parameters.get(key, {}).get(
+                "observed_type", observed_type
+            ),
             "source": source,
             "owning_profile": owning_profile,
             "evidence_ref": evidence_ref,

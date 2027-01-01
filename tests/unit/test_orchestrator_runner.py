@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from orchestrator.discovery import observed_targets
 from orchestrator.mapping import mapping_task_id
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
 from orchestrator.scan_profiles import (
+    PROFILE_MAX_PROBES,
     ProbeCandidate,
     control_action_id,
     plan_active_probes,
@@ -890,6 +892,53 @@ def _active_rules() -> EngagementRules:
             "target": rules.target.model_copy(update={"allowed_paths": ["/api/search"]}),
         }
     )
+
+
+def test_probes_end_on_a_site_that_answers_every_address_with_links() -> None:
+    """A single-page app: each made-up address gets a page whose links lead to more of them."""
+
+    rules = _active_rules()
+    rules = rules.model_copy(
+        update={"target": rules.target.model_copy(update={"allowed_paths": ["/", "/api/"]})}
+    )
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    artifacts: dict[str, bytes] = {}
+
+    class SinglePageApp(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            action = ActionIntent.model_validate(intent)
+            # The same field is a word on the first page and a number on the next.
+            links = '<a href="app.js"></a><a href="/api/find?q=7"></a>'
+            if action.target.path == "/":
+                links = (
+                    '<a href="app.js"></a><a href="/api/find?q=hello"></a>'
+                    '<a href="/item/10/"></a><a href="/item/16/"></a>'
+                )
+            page = _response_artifact(links.encode())
+            artifacts[f"raw/{action.action_id}/request.json"] = b"{}"
+            artifacts[f"raw/{action.action_id}/response.json"] = page
+            evidence = _evidence_for_artifacts(action, b"{}", page, suffix=action.action_id)
+            return _worker_response(action, evidence_override=evidence)
+
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        SinglePageApp(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    for _ in range(100):
+        if runner.run_once() == 0:
+            break
+
+    assert store.assessment.state is AssessmentState.COMPLETED
+    probes = [task for task in store.tasks.values() if task.risk_level is RiskLevel.CONTROLLED]
+    # Every probe has one control request.
+    assert 0 < len(probes) <= 2 * PROFILE_MAX_PROBES[ScanProfile.ACTIVE]
+    opened = [task.objective for task in store.tasks.values() if task not in probes]
+    made_up = re.compile("kx|ctl")
+    assert not [
+        path for path in [*(key[2] for key in store.routes), *opened] if made_up.search(path)
+    ]
 
 
 def _differential_intents() -> tuple[ActionIntent, ActionIntent, str]:
