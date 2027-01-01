@@ -1285,9 +1285,9 @@ class RouteRepository:
         return self._session.scalars(
             statement.on_conflict_do_update(
                 index_elements=[table.assessment_id, table.method, table.path_template],
+                # The first URL stays: probes are planned from it, and a plan must not change.
                 set_={
                     "evidence_ref": new.evidence_ref,
-                    "observed_url": new.observed_url,
                     "first_seen_at": func.least(table.first_seen_at, new.first_seen_at),
                 },
             ).returning(table.route_id)
@@ -1359,8 +1359,8 @@ class ParameterRepository:
                     table.location,
                     table.owning_profile,
                 ],
+                # The first type stays: it decides which probes are planned.
                 set_={
-                    "observed_type": new.observed_type,
                     "source": new.source,
                     "evidence_ref": func.coalesce(new.evidence_ref, table.evidence_ref),
                 },

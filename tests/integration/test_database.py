@@ -355,14 +355,14 @@ def test_seeing_a_route_again_keeps_the_first_time_and_the_same_id(
                 path_template="/a",
                 evidence_ref=evidence_ref,
                 first_seen_at=first + timedelta(days=days),
-                observed_url="https://shop.example.test:443/a",
+                observed_url=f"https://shop.example.test:443/a?seen={evidence_ref}",
             )
             parameter_id = ParameterRepository(session).upsert(
                 assessment_id="asmt_db",
                 route_id=route_id,
                 name="q",
                 location="query",
-                observed_type="string",
+                observed_type="STRING" if evidence_ref == "ev_1" else "INTEGER",
                 source="link",
                 owning_profile="user_a",
                 evidence_ref=evidence_ref if days else None,
@@ -395,6 +395,9 @@ def test_seeing_a_route_again_keeps_the_first_time_and_the_same_id(
     with Session(migrated_engine) as session:
         (route,) = RouteRepository(session).list("asmt_db")
         assert (route.first_seen_at, route.evidence_ref) == (first, "ev_3")
+        # Probes are planned from these two, so a later sighting must not change them.
+        assert route.observed_url.endswith("?seen=ev_1")
+        assert ParameterRepository(session).list("asmt_db")[0].observed_type == "STRING"
         assert list(FormRepository(session).list("asmt_db")[0].field_names) == ["b", "a"]
 
 

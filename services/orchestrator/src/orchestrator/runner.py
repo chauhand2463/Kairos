@@ -428,8 +428,13 @@ class Phase1Runner:
         if self._object_reader is None and self._objects is None:
             return ()
         found: dict[tuple[str, str], ObservedTarget] = {}
+        probes = {
+            task.task_id
+            for task in unit.tasks.list(assessment_id)
+            if task.risk_level is not RiskLevel.PASSIVE
+        }
         for evidence in unit.evidence.list(assessment_id):
-            if evidence.assessment_id != assessment_id:
+            if evidence.assessment_id != assessment_id or evidence.task_id in probes:
                 continue
             response_bytes = self._verified_response(evidence)
             if response_bytes is None:
@@ -1282,7 +1287,7 @@ class Phase1Runner:
             unit.executions.create(execution)
             if evidence is not None and unit.evidence.get(evidence.evidence_id) is None:
                 unit.evidence.create(evidence)
-                response_bytes = self._record_inventory(unit, evidence, rules, now)
+                response_bytes = self._record_inventory(unit, evidence, pending, rules, now)
                 # The same page was already checked as it came from the target.
                 if response_bytes is not None and evidence.type is EvidenceType.HTTP_EXCHANGE:
                     self._record_findings(unit, evidence, pending, response_bytes, rules, now)
@@ -1435,6 +1440,7 @@ class Phase1Runner:
         self,
         unit: Any,
         evidence: Evidence,
+        intent: ActionIntent,
         rules: EngagementRules,
         now: datetime,
     ) -> bytes | None:
@@ -1464,6 +1470,10 @@ class Phase1Runner:
                 {"evidence_id": evidence.evidence_id, "reason": "integrity mismatch"},
             )
             return None
+        # The answer to a probe is not discovery: its address is one Kairos made up, and
+        # probing that again would never end.
+        if intent.risk_level is not RiskLevel.PASSIVE:
+            return response_bytes
         snapshot = build_inventory(evidence, response_bytes, rules, now=now)
         route_ids: dict[tuple[str, str], str] = {}
         for route in snapshot.routes:
