@@ -66,6 +66,7 @@ def logins(lab: dict[str, Any], origin: str, readme: str) -> list[AuthProfileDra
             role=account["role"],
             login_type=LoginType.API_JSON,
             login_url=f"{origin}/api/login",
+            session_init_path="/api/session",
             session_probe_path="/api/me",
             username=account["username"],
             password=passwords[account["username"]],
