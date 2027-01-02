@@ -411,6 +411,27 @@ def test_a_site_that_never_lets_up_ends_the_scan_with_a_gap(
         assert store.assessment.state is AssessmentState.FAILED, "nothing was seen at all"
 
 
+@pytest.mark.parametrize("problem", ["timeout", "too big"])
+@pytest.mark.parametrize("other_page", [True, False])
+def test_one_page_without_an_answer_does_not_spoil_the_scan(
+    store: InMemoryWorkflowStore, scan: Any, problem: str, other_page: bool
+) -> None:
+    def answers(path: str, _now: float) -> httpx.Response:
+        if path == "/b" and other_page:
+            return httpx.Response(200, text="ok")
+        if problem == "timeout":
+            raise httpx.ReadTimeout("no answer")
+        return httpx.Response(200, content=b"x" * 20_000_000)
+
+    scan([_page("/a"), _page("/b")], answers)
+    code = "NETWORK_FAILURE" if problem == "timeout" else "RESOURCE_LIMIT_EXCEEDED"
+    assert store.assessment.state is (
+        AssessmentState.COMPLETED_WITH_LIMITATIONS if other_page else AssessmentState.FAILED
+    )
+    gap = f"1 request(s) got no usable answer ({code})" if other_page else code
+    assert store.assessment.terminal_reason == gap
+
+
 def test_a_form_that_was_told_to_slow_down_is_not_sent_again(
     store: InMemoryWorkflowStore, scan: Any
 ) -> None:

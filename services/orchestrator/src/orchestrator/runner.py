@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -76,7 +77,6 @@ from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
     MAX_EXTRACTED_LINKS,
     MAX_INVENTORY_OBJECTS,
-    MAX_OBSERVED_TARGETS,
     MAX_PASSIVE_TARGETS,
     InventoryObject,
     ObservedTarget,
@@ -229,6 +229,11 @@ def _seed_intent(
         header_secret_refs=header_secret_refs,
         header_templates=header_templates,
     )
+
+
+_MEDIA_RE = re.compile(
+    r"\.(css|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp[34]|webm)(\?|$)", re.IGNORECASE
+)
 
 
 def build_intent(assessment_id: str, rules: EngagementRules) -> ActionIntent:
@@ -503,15 +508,11 @@ class Phase1Runner:
         assessment_id: str,
         rules: EngagementRules,
         now: datetime,
-        *,
-        limit: int = MAX_OBSERVED_TARGETS,
     ) -> tuple[ObservedTarget, ...]:
         if self._object_reader is None and self._objects is None:
             return ()
-        # The cache holds the plan's short list; any other limit needs its own.
-        planning = limit == MAX_OBSERVED_TARGETS
         cached = self._observed_cache.get(assessment_id)
-        if planning and cached is not None:
+        if cached is not None:
             return cached
         found: dict[tuple[str, str], ObservedTarget] = {}
         probes = {
@@ -529,7 +530,9 @@ class Phase1Runner:
             response_bytes = self._verified_response(evidence)
             if response_bytes is None:
                 continue
-            for item in observed_targets(evidence, response_bytes, rules, now=now, limit=limit):
+            for item in observed_targets(
+                evidence, response_bytes, rules, now=now, limit=MAX_EXTRACTED_LINKS
+            ):
                 key = (item.target.origin, item.target.path)
                 if key not in found:
                     found[key] = item
@@ -537,13 +540,14 @@ class Phase1Runner:
             sorted(
                 found.values(),
                 key=lambda item: (
+                    # Pages first: pictures could use up all the places.
+                    _MEDIA_RE.search(item.target.path) is not None,
                     item.target.origin,
                     item.target.path,
                 ),
             )
         )
-        if planning:
-            self._observed_cache[assessment_id] = result
+        self._observed_cache[assessment_id] = result
         return result
 
     def _left_out(
@@ -560,9 +564,7 @@ class Phase1Runner:
             *discover_passive_targets(rules, limit=len(rules.target.origins) * 1000),
             *(
                 item.target
-                for item in self._observed_targets(
-                    unit, assessment_id, rules, now, limit=MAX_EXTRACTED_LINKS
-                )
+                for item in self._observed_targets(unit, assessment_id, rules, now)
                 if not unsafe_to_open(item.target.path)
             ),
         ]
@@ -579,7 +581,7 @@ class Phase1Runner:
         who = " as every user" if len(users) > 1 else ""
         return (
             f"{len(missing)} of {len(known)} known addresses were not opened{who}, "
-            "because a scan opens only a few pages"
+            f"because a scan opens at most {MAX_PASSIVE_TARGETS}"
         )
 
     def _build_intents(
@@ -588,16 +590,10 @@ class Phase1Runner:
         assessment_id: str,
         rules: EngagementRules,
         now: datetime,
-        *,
-        limit: int = MAX_PASSIVE_TARGETS,
     ) -> list[ActionIntent]:
-        total_limit = max(0, min(limit, MAX_PASSIVE_TARGETS))
-        if total_limit < 1:
-            return []
-        seeds = discover_passive_targets(rules, limit=total_limit)
+        seeds = discover_passive_targets(rules, limit=MAX_PASSIVE_TARGETS)
         seed_intents = [_seed_intent(assessment_id, target) for target in seeds]
         seen = {(intent.target.origin, intent.target.path) for intent in seed_intents}
-        observed_budget = min(MAX_OBSERVED_TARGETS, max(0, total_limit - len(seed_intents)))
         observed_candidates: list[ActionIntent] = []
         observed = [
             item
@@ -614,11 +610,9 @@ class Phase1Runner:
         # later response could displace a pending task and completion would
         # leave it stranded.
         base = _admit_planned_intents(
-            unit,
-            [*seed_intents, *observed_candidates],
-            len(seed_intents) + observed_budget,
+            unit, [*seed_intents, *observed_candidates], MAX_PASSIVE_TARGETS
         )
-        candidates = list(base)
+        intents = list(base)
         # Every established session replays the same evidence-backed target
         # set under its own identity. Headers carry only secret references;
         # the worker resolves them locally at execution time.
@@ -628,10 +622,7 @@ class Phase1Runner:
             profile = unit.auth_profiles.get(session.assessment_id, session.profile_id)
             if profile is None or profile.login_type is LoginType.NONE:
                 continue
-            candidates.extend(
-                _seed_intent(assessment_id, intent.target, profile) for intent in base
-            )
-        intents = _admit_planned_intents(unit, candidates, total_limit)
+            intents.extend(_seed_intent(assessment_id, intent.target, profile) for intent in base)
         intents.extend(self._browser_intents(unit, rules, intents, now))
         intents.extend(self._admin_access_intents(unit, rules, intents, observed, now))
         intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
@@ -2377,13 +2368,20 @@ class Phase1Runner:
             if execution.error_code is ErrorCode.TARGET_UNAVAILABLE
             and len(unsuccessful) < len(results)
         ]
+        unanswered = [
+            execution
+            for execution in unsuccessful
+            if execution.error_code
+            in (ErrorCode.NETWORK_FAILURE, ErrorCode.RESOURCE_LIMIT_EXCEEDED)
+            and len(unsuccessful) < len(results)
+        ]
         # A worker crash is a real failure; a network timeout, budget limit or
         # blocked request is a known limitation of the scan.
         failed = next(
             (
                 execution
                 for execution in unsuccessful
-                if execution not in unknown and execution not in refused
+                if execution not in [*unknown, *refused, *unanswered]
             ),
             None,
         )
@@ -2413,6 +2411,11 @@ class Phase1Runner:
                 0,
                 f"the site asked Kairos to slow down, so {len(refused)} request(s) "
                 "got no real answer",
+            )
+        if unanswered:
+            codes = sorted({item.error_code.value for item in unanswered if item.error_code})
+            gaps.insert(
+                0, f"{len(unanswered)} request(s) got no usable answer ({', '.join(codes)})"
             )
         failed_logins = [
             f"{session.profile_id} ({(session.error_code or session.status).value})"
