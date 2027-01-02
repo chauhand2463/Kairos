@@ -28,6 +28,7 @@ import socket
 import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -70,6 +71,9 @@ logger = logging.getLogger(__name__)
 
 # Well inside the time the worker waits for an answer.
 RATE_WAIT_SECONDS = 5.0
+# How long a site that says "slow down" is left alone if it names no time itself.
+SLOW_DOWN_SECONDS = 5.0
+MAX_SLOW_DOWN_SECONDS = 86_400.0
 # Failures that happen before a request can reach the target.
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -248,6 +252,26 @@ def _pinned_netloc(ip: str, port: int, scheme: str) -> str:
     return f"[{ip}]:{port}" if ipaddress.ip_address(ip).version == 6 else f"{ip}:{port}"
 
 
+def _slow_down_seconds(status_code: int, headers: dict[str, str], now: datetime) -> float | None:
+    """How long the site asks to be left alone, or None if it does not ask."""
+
+    asked = next((v for k, v in headers.items() if k.lower() == "retry-after"), None)
+    if status_code != 429 and not (status_code == 503 and asked is not None):
+        return None
+    seconds = 0.0
+    with contextlib.suppress(ValueError, OverflowError):
+        try:
+            seconds = float(int(asked or ""))
+        except ValueError:
+            until = parsedate_to_datetime(asked or "")
+            seconds = (until.replace(tzinfo=until.tzinfo or UTC) - now).total_seconds()
+    return min(MAX_SLOW_DOWN_SECONDS, max(SLOW_DOWN_SECONDS, seconds))
+
+
+class TargetPaused(RateLimitExceeded):
+    """The site asked to be left alone for longer than a request may wait here."""
+
+
 class EgressProxy:
     """Evaluate policy, consume budget, then make one unpinned-redirect request.
 
@@ -274,6 +298,9 @@ class EgressProxy:
         self._transport = transport
         self._clock = clock or (lambda: datetime.now(UTC))
         self._limiter = limiter or InMemoryProxyLimiter()
+        # shortcut: a restart forgets this, and so does a second proxy; keep it in the
+        # database once more than one proxy runs.
+        self._paused_until: dict[str, float] = {}
         # Deny list: env-configured CIDRs + hard-coded control-plane CIDRs.
         self._deny_cidrs: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         for entry in settings.control_plane_deny_list:
@@ -754,9 +781,14 @@ class EgressProxy:
             try:
                 release_limit = self._wait_for_slot(intent.assessment_id, host.lower(), rules)
             except RateLimitExceeded as exc:
+                code = (
+                    ErrorCode.TARGET_UNAVAILABLE
+                    if isinstance(exc, TargetPaused)
+                    else ErrorCode.RESOURCE_LIMIT_EXCEEDED
+                )
                 denied = self._make_decision(
                     intent,
-                    f"{ErrorCode.RESOURCE_LIMIT_EXCEEDED.value}: {exc}",
+                    f"{code.value}: {exc}",
                     now,
                 )
                 return self._deny(intent, request, denied, now=now, resolved_ips=addresses)
@@ -916,6 +948,11 @@ class EgressProxy:
                     release_limit()
 
         response_time_ms = int((time.monotonic() - start_time) * 1000)
+        pause = _slow_down_seconds(status_code, response_headers, self._clock())
+        if pause is not None:
+            self._paused_until[host.lower()] = max(
+                self._paused_until.get(host.lower(), 0.0), time.monotonic() + pause
+            )
         if response_exceeded:
             denied = self._make_decision(
                 intent,
@@ -972,13 +1009,22 @@ class EgressProxy:
             response_b64=_encoded({"bytes": response_bytes.decode("utf-8")}),
             resolved_ips=addresses,
         )
+        if pause is not None:
+            # "Slow down" says nothing about the page, so it must not pass for its content.
+            forward_resp = forward_resp.model_copy(
+                update={
+                    "body_b64": None,
+                    "response_b64": None,
+                    "error_code": ErrorCode.TARGET_UNAVAILABLE.value,
+                }
+            )
         traffic_payload = dict(traffic_payload)
         traffic_payload["status_code"] = status_code
         traffic_payload["response_time_ms"] = response_time_ms
         traffic_payload["response_headers"] = response_headers
         traffic_payload["response_body_b64"] = body_b64
         traffic_payload["decision"] = resolved.decision.value
-        traffic_payload["error_code"] = None
+        traffic_payload["error_code"] = forward_resp.error_code
         self._persist_traffic(**traffic_payload)
         return forward_resp
 
@@ -989,6 +1035,12 @@ class EgressProxy:
 
         give_up = time.monotonic() + RATE_WAIT_SECONDS
         while True:
+            pause = self._paused_until.get(target_host, 0.0) - time.monotonic()
+            if pause > 0:
+                if time.monotonic() + pause > give_up:
+                    raise TargetPaused(f"the site asked to slow down, {pause:.0f} seconds left")
+                time.sleep(pause)
+                continue
             try:
                 return self._limiter.acquire(
                     assessment_id=assessment_id,

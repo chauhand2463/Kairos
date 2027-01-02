@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -681,6 +682,33 @@ def _established(profile_id: str = "user_a") -> dict[str, Any]:
         observed_at=UNIT_TEST_NOW,
     )
     return {"authentication": result.model_dump(mode="json"), "evidence": []}
+
+
+def test_a_login_that_is_told_to_slow_down_is_tried_again_later() -> None:
+    store = InMemoryWorkflowStore(state=AssessmentState.AUTHORIZED, rules=_single_target_rules())
+    profile = sample_auth_profile()
+    store.auth_profiles[(profile.assessment_id, profile.profile_id)] = profile
+    refused = _established()
+    refused["authentication"] |= {
+        "status": "FAILED",
+        "error_code": "TARGET_UNAVAILABLE",
+        "session_secret_ref": None,
+    }
+    worker = FakeWorkerClient(authentications={"user_a": refused})
+    clock = [UNIT_TEST_NOW]
+    runner = Phase1Runner(FakeUnitOfWorkFactory(store), worker, clock=lambda: clock[0])
+
+    assert [runner.run_once() for _ in range(3)] == [0, 0, 0]
+    assert len(worker.authenticate_calls) == 1, "not again before the wait is over"
+    assert not store.auth_sessions
+
+    worker.authentications["user_a"] = _established()
+    clock[0] += timedelta(seconds=5)
+    assert runner.run_once() == 1
+    assert [item.status for item in store.auth_sessions.values()] == [
+        AuthenticationStatus.ESTABLISHED
+    ]
+    assert store.assessment.state is AssessmentState.EXECUTION
 
 
 def test_authenticate_profiles_persists_session_and_evidence_before_execution() -> None:

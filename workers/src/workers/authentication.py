@@ -518,13 +518,13 @@ class AuthenticationService:
 
     @staticmethod
     def _blocked(response: ForwardResponse) -> ErrorCode | None:
-        if response.decision.decision is not Decision.ALLOW:
-            return ErrorCode.SCOPE_VIOLATION
         if response.error_code is not None:
             try:
                 return ErrorCode(response.error_code)
             except ValueError:
                 return ErrorCode.WORKER_FAILURE
+        if response.decision.decision is not Decision.ALLOW:
+            return ErrorCode.SCOPE_VIOLATION
         return None
 
     def _extract_token(self, profile: AuthProfile, response: ForwardResponse) -> str | None:
