@@ -11,6 +11,7 @@
 htmlcov
 workers/tool-gateway/target
 workers/tool-runner/target
+apps/tui-rs/target
 dist
 build
 __pycache__

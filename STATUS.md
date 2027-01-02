@@ -75,12 +75,11 @@ replaced. The token values are compared in the worker and never stored, only has
 
 `scripts/lab_score.py` scans the practice sites and scores Kairos's findings against
 each `ground_truth.yaml` (the only reader of those files; nothing from them reaches a
-scan). Scans of 2026-12-30: 3 of 3 measured bugs found (11 known in total), and no false
-alarms on the fixed twin. Not measured: session fixation (`aegis-003`), because that scan had
-a gap and there is no check for it yet; crAPI and Juice Shop, because the script has no login
-for them. The Juice Shop scan used to run forever, because Kairos probed addresses made up by
-its own probes; since 2027-01-01 it ends (6 minutes, 24 probe requests). About half of its
-routes are still not real: the site answers any address with its start page.
+scan). Scans of 2027-01-02: 4 of 4 measured bugs found (11 known in total), and no false
+alarms on the fixed twin. Not measured: crAPI and Juice Shop, because the script has no login
+for them. An address that answers with the start page, byte for byte, is not a page of its own:
+nothing is learned from it and it is probed last (Juice Shop: 4 such pages opened, 21 before).
+A start page with a changing part, such as a CSRF token, is not recognized yet.
 
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
 and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from evidence.hashing import build_integrity, canonical_json_bytes
 from orchestrator.analysis import CHECK_REFLECTED_XSS, SecurityIssue, issues_to_findings
-from orchestrator.discovery import observed_targets
+from orchestrator.discovery import MAX_OBSERVED_TARGETS, observed_targets
 from orchestrator.mapping import mapping_task_id
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
 from orchestrator.scan_profiles import (
@@ -939,6 +939,61 @@ def test_probes_end_on_a_site_that_answers_every_address_with_links() -> None:
     assert not [
         path for path in [*(key[2] for key in store.routes), *opened] if made_up.search(path)
     ]
+
+
+# With all four, one address of /z/{id}/ does not fit and is never opened.
+@pytest.mark.parametrize("more", [[], ["/z/20/", "/z/30/", "/z/40/"]])
+def test_copies_of_the_start_page_lead_nowhere_and_are_probed_last(more: list[str]) -> None:
+    """A single-page app sends its start page for every address it does not know."""
+
+    rules = _active_rules()
+    rules = rules.model_copy(
+        update={"target": rules.target.model_copy(update={"allowed_paths": ["/", "/app.js"]})}
+    )
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    artifacts: dict[str, bytes] = {}
+    first = [f"/{name}/10/" for name in "abcde"]
+    then = ["/z/10/", *more]
+    start_page = "".join(f'<a href="{path}"></a>' for path in ["app.js", *first])
+    real_pages = {
+        "/app.js": "".join(f'<a href="{path}"></a>' for path in [*then, "/zz?q=tea"]),
+        "/zz": "<p>tea</p>",
+    }
+    opened: list[str] = []
+
+    class SinglePageApp(FakeWorkerClient):
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            action = ActionIntent.model_validate(intent)
+            opened.append(action.target.path)
+            body = real_pages.get(action.target.path.partition("?")[0], start_page)
+            page = _response_artifact(body.encode())
+            artifacts[f"raw/{action.action_id}/request.json"] = b"{}"
+            artifacts[f"raw/{action.action_id}/response.json"] = page
+            evidence = _evidence_for_artifacts(action, b"{}", page, suffix=action.action_id)
+            return _worker_response(action, evidence_override=evidence)
+
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        SinglePageApp(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    for _ in range(100):
+        if runner.run_once() == 0:
+            break
+
+    assert store.assessment.state is AssessmentState.COMPLETED
+    # Every address that fits is still opened once, and only then do the probes start.
+    pages = ["/", "/app.js", *[*first, *then, "/zz"][:MAX_OBSERVED_TARGETS]]
+    assert sorted(opened[: len(pages)]) == sorted(pages)
+    assert {path for _, _, path in store.routes} == {
+        "/",
+        "/app.js",
+        "/zz",
+        *(f"/{name}/{{id}}/" for name in "abcdez"),
+    }
+    # The made-up addresses alone would use up every probe.
+    assert opened[len(pages)].startswith("/zz?q=")
 
 
 def _differential_intents() -> tuple[ActionIntent, ActionIntent, str]:

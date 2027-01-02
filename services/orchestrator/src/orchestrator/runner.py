@@ -298,6 +298,7 @@ class Phase1Runner:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._objects = object_store
         self._object_reader = object_reader
+        self._page_hashes: dict[str, str | None] = {}
         self._hypothesis_loop = hypothesis_loop or HypothesisLoop()
         self._model_provider = model_provider
         self._tracer = tracer
@@ -418,6 +419,43 @@ class Phase1Runner:
             return None
         return response_bytes
 
+    def _page_hash(self, evidence: Evidence) -> str | None:
+        """The hash of a web page as the site sent it, or None for any other answer."""
+
+        if evidence.evidence_id not in self._page_hashes:
+            response = self._verified_response(evidence)
+            status, headers, body = decode_http_artifact(response or b"")
+            is_page = status == 200 and "html" in headers.get("content-type", "")
+            # Evidence never changes, so it is read for this only once.
+            self._page_hashes[evidence.evidence_id] = sha256_hex(body) if is_page else None
+        return self._page_hashes[evidence.evidence_id]
+
+    def _start_page_copies(self, unit: Any, assessment_id: str) -> set[tuple[str, str]]:
+        """Each (address, user) that got the start page again, byte for byte.
+
+        A single-page app answers every address like this, also one that does not exist. Only
+        an earlier start page counts, so that an address never changes sides during a scan.
+        """
+
+        # shortcut: a start page with a changing part, such as a CSRF token, is not recognized;
+        # compare the pages without it when real sites need that.
+        start_pages: set[tuple[str, str]] = set()
+        copies: dict[tuple[str, str], bool] = {}
+        for evidence in unit.evidence.list(assessment_id):
+            if evidence.type is not EvidenceType.HTTP_EXCHANGE or evidence.target.method != "GET":
+                continue
+            page = self._page_hash(evidence)
+            if page is None:
+                continue
+            parts = urlsplit(evidence.target.url)
+            answer = (f"{parts.scheme}://{parts.netloc}", page)
+            if parts.path not in ("", "/"):
+                address = (evidence.target.url, evidence.context.auth_profile)
+                copies.setdefault(address, answer in start_pages)
+            elif not parts.query:
+                start_pages.add(answer)
+        return {address for address, is_copy in copies.items() if is_copy}
+
     def _observed_targets(
         self,
         unit: Any,
@@ -433,8 +471,12 @@ class Phase1Runner:
             for task in unit.tasks.list(assessment_id)
             if task.risk_level is not RiskLevel.PASSIVE
         }
+        copies = self._start_page_copies(unit, assessment_id)
         for evidence in unit.evidence.list(assessment_id):
             if evidence.assessment_id != assessment_id or evidence.task_id in probes:
+                continue
+            # Its relative links lead to more addresses that do not exist.
+            if (evidence.target.url, evidence.context.auth_profile) in copies:
                 continue
             response_bytes = self._verified_response(evidence)
             if response_bytes is None:
@@ -505,8 +547,11 @@ class Phase1Runner:
         intents = _admit_planned_intents(unit, candidates, total_limit)
         intents.extend(self._browser_intents(unit, rules, intents, now))
         intents.extend(self._admin_access_intents(unit, rules, intents, observed, now))
-        intents.extend(self._active_intents(unit, assessment_id, rules, now))
         intents.extend(self._object_access_intents(unit, assessment_id, rules, now))
+        # Probes wait until every page was seen: only then is it known which pages are real,
+        # and the plan cannot change any more.
+        if all(unit.executions.get_by_action_id(item.action_id) is not None for item in intents):
+            intents.extend(self._active_intents(unit, assessment_id, rules, now))
         return intents
 
     def _responses(self, unit: Any, intent: ActionIntent) -> list[tuple[Evidence, bytes]]:
@@ -580,9 +625,21 @@ class Phase1Runner:
 
         routes = {route.route_id: route for route in unit.routes.list(assessment_id)}
         candidates: list[ProbeCandidate] = []
+        # /10 and /20 are one route, and maybe only one of them was opened.
+        copies = {
+            (normalize_path(urlsplit(url).path), profile)
+            for url, profile in self._start_page_copies(unit, assessment_id)
+        }
+
+        def is_copy(parameter: Any) -> bool:
+            route = routes.get(parameter.route_id)
+            return route is not None and (route.path_template, parameter.owning_profile) in copies
+
         for parameter in sorted(
             unit.parameters.list(assessment_id),
             key=lambda item: (
+                # Copies of the start page come last, so real pages get the probes first.
+                is_copy(item),
                 item.first_seen_at,
                 item.route_id,
                 item.location,
@@ -1473,6 +1530,19 @@ class Phase1Runner:
         # The answer to a probe is not discovery: its address is one Kairos made up, and
         # probing that again would never end.
         if intent.risk_level is not RiskLevel.PASSIVE:
+            return response_bytes
+        # What the browser did on such an address is real, but the page itself is not new.
+        address = (evidence.target.url, evidence.context.auth_profile)
+        if evidence.type is EvidenceType.HTTP_EXCHANGE and address in self._start_page_copies(
+            unit, evidence.assessment_id
+        ):
+            self._event(
+                unit,
+                evidence.assessment_id,
+                now,
+                "INVENTORY_REJECTED",
+                {"evidence_id": evidence.evidence_id, "reason": "same answer as the start page"},
+            )
             return response_bytes
         snapshot = build_inventory(evidence, response_bytes, rules, now=now)
         route_ids: dict[tuple[str, str], str] = {}
