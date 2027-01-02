@@ -15,12 +15,14 @@ mod tests;
 mod tls;
 mod wire;
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::address::AddressGuard;
@@ -39,6 +41,10 @@ pub struct State {
     connector: TlsConnector,
     sessions: Sessions,
     connections: Arc<Semaphore>,
+    /// Until when a host that said "slow down" is left alone.
+    /// shortcut: a restart forgets this and the egress proxy does not know it; keep it
+    /// in the control plane once mapping and scanning run at the same time.
+    paused: Mutex<HashMap<String, Instant>>,
 }
 
 impl State {
@@ -50,6 +56,7 @@ impl State {
             connector: tls::connector(config.extra_ca_pem.as_deref())?,
             sessions: Sessions::default(),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            paused: Mutex::default(),
             config,
         })
     }
