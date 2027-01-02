@@ -1,11 +1,15 @@
-"""Unit tests for Kairos TUI responsiveness, animations, filters, and visual states."""
+"""Unit tests for the Kairos launcher and TUI visual states."""
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+import tui.rust_launcher as rust_launcher
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TabbedContent
 from tui.app import ConfirmStartScreen, DetailScreen, KairosApp, KairosSplash
 from tui.client import FakeKairosClient, KairosClientError
@@ -57,6 +61,89 @@ from contracts.enums import (
 )
 from contracts.proxy import ProxyTrafficList
 from tests.fixtures.samples import REAL_WORLD_PROOF, sample_cve_record
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "msvc", "host"),
+    [
+        ("win32", "AMD64", False, "-x86_64-pc-windows-gnu"),
+        ("win32", "AMD64", True, "-x86_64-pc-windows-msvc"),
+        ("win32", "ARM64", True, "-aarch64-pc-windows-msvc"),
+        ("linux", "x86_64", False, ""),
+        ("darwin", "arm64", False, ""),
+    ],
+)
+def test_rust_launcher_selects_host_and_forwards_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    system: str,
+    machine: str,
+    msvc: bool,
+    host: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
+    monkeypatch.delenv("RUSTUP_AUTO_INSTALL", raising=False)
+    monkeypatch.setattr(rust_launcher.sys, "platform", system)
+    monkeypatch.setattr(rust_launcher.platform, "machine", lambda: machine)
+    monkeypatch.setattr(rust_launcher, "_has_msvc", lambda _: msvc)
+    rustup = str(tmp_path / "Rust tools" / "rustup")
+    tools = {"rustup": rustup, "gcc.exe": "gcc.exe"}
+    monkeypatch.setattr(rust_launcher.shutil, "which", tools.get)
+    monkeypatch.setattr(rust_launcher, "_probe", lambda *_: "x86_64-w64-mingw32")
+    launch = Mock(return_value=17)
+    monkeypatch.setattr(rust_launcher.subprocess, "call", launch)
+    crate = rust_launcher.RUST_TUI_DIR
+    with (crate / "rust-toolchain.toml").open("rb") as file:
+        version = tomllib.load(file)["toolchain"]["channel"]
+    args = ["--check", "--config", "relative folder/tui.toml"]
+    assert rust_launcher.main(args) == 17
+    launch.assert_called_once_with(
+        [
+            rustup,
+            "run",
+            "--install",
+            version + host,
+            "cargo",
+            "run",
+            "--locked",
+            "--manifest-path",
+            str(crate / "Cargo.toml"),
+            "--",
+            *args,
+        ]
+    )
+    assert Path.cwd() == tmp_path
+
+
+def test_rust_launcher_rejects_unrelated_linker_and_wrong_gcc(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    monkeypatch.delenv("PROGRAMFILES", raising=False)
+    monkeypatch.setattr(rust_launcher.sys, "platform", "win32")
+    monkeypatch.setattr(rust_launcher.platform, "machine", lambda: "AMD64")
+    tools = {"rustup": "rustup", "link.exe": "Git/usr/bin/link.exe", "gcc.exe": "gcc.exe"}
+    monkeypatch.setattr(rust_launcher.shutil, "which", tools.get)
+    monkeypatch.setattr(rust_launcher, "_probe", lambda *_: "i686-w64-mingw32")
+    launch = Mock()
+    monkeypatch.setattr(rust_launcher.subprocess, "call", launch)
+    assert rust_launcher.main([]) == 2
+    assert "MinGW-w64" in capsys.readouterr().err
+    launch.assert_not_called()
+
+
+def test_rust_launcher_finds_rustup_in_cargo_home_and_respects_explicit_toolchain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path))
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", "custom")
+    rustup = str(tmp_path / "bin" / "rustup")
+    which = Mock(side_effect=[None, rustup])
+    monkeypatch.setattr(rust_launcher.shutil, "which", which)
+    assert rust_launcher._cargo_command() == [rustup, "run", "custom", "cargo"]
+    which.assert_called_with("rustup", path=str(tmp_path / "bin"))
 
 
 @pytest.mark.asyncio

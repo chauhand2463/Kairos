@@ -36,7 +36,7 @@ Kairos observes targets **only from the outside**. It never reads a target's sou
 
 ```mermaid
 flowchart LR
-    TUI[Textual TUI] --> API[Application API]
+    TUI[Rust + Ratatui] --> API[Application API]
     API --> RUN[Orchestrator / Durable Runner]
     API --> DB[(PostgreSQL)]
     RUN --> DB
@@ -55,7 +55,14 @@ flowchart LR
 |---|---|---|
 | [Python](https://www.python.org/) | 3.12+ | Required by all workspace packages |
 | [uv](https://docs.astral.sh/uv/) | Current | Workspace sync, lockfile, running tools |
+| [Rust via rustup](https://rustup.rs/) | Pinned in `apps/tui-rs/rust-toolchain.toml` | Build the Ratatui console |
 | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Current | Postgres, MinIO, platform services, lab stack |
+
+Install the native build tools for your platform:
+
+- **Windows:** Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. On x86/x64, MinGW-w64 is also supported: put its `bin` directory on `PATH` so `gcc -dumpmachine` reports the matching MinGW target. Reopen PowerShell after installation.
+- **Linux:** install a C compiler and linker (e.g. `build-essential` on Debian/Ubuntu).
+- **macOS:** install the Xcode Command Line Tools (`xcode-select --install`).
 
 The TUI needs a **real interactive terminal**. For CI or headless environments, use `uv run kairos --check`.
 
@@ -64,8 +71,8 @@ The TUI needs a **real interactive terminal**. For CI or headless environments, 
 **1. Clone and sync**
 
 ```bash
-git clone <this-repository-url>
-cd ai-hacker
+git clone https://github.com/chauhand2463/Kairos.git
+cd Kairos
 uv sync --all-packages
 ```
 
@@ -88,6 +95,8 @@ uv run alembic upgrade head
 ```bash
 uv run kairos
 ```
+
+Run from the checkout root, wherever you cloned it. On first launch, rustup can download the pinned compiler and Cargo builds the console. Subsequent launches reuse the build cache. On Windows the launcher prefers MSVC, then checks for a matching MinGW-w64 compiler. Selection applies only to this command; no `rustup override` is needed. An explicit `RUSTUP_TOOLCHAIN` takes precedence. Without rustup, the launcher uses the installed Cargo and its native toolchain.
 
 > [!NOTE]
 > The API and TUI read `.kairos/api-token` by default. Override it with `KAIROS_API_TOKEN` or `KAIROS_API_TOKEN_FILE`. The `.kairos/` directory is git-ignored. Never commit a token.
@@ -266,7 +275,8 @@ Exact pass counts and environment limitations are recorded in [`STATUS.md`](STAT
 | `workers/` | Isolated worker control API and scope-aware egress proxy |
 | `infrastructure/database/` | SQLAlchemy 2 models, Alembic migrations, append-only triggers, repositories |
 | `skills/` | Skill manifest v1 packages and invalid fixtures |
-| `apps/tui/` | API-backed Textual shell |
+| `apps/tui-rs/` | Rust + Ratatui operator console |
+| `apps/tui/` | `uv run kairos` launcher and legacy Python UI |
 | `labs/` | Black-box benchmark targets and scoring-only ground truth |
 | `agents/`, other `services/*` | Mostly Phase 1+ stubs (see `STATUS.md`) |
 | `docs/adr/` | Architecture decision records |
@@ -278,6 +288,7 @@ Exact pass counts and environment limitations are recorded in [`STATUS.md`](STAT
 | Problem | Fix |
 |---|---|
 | `uv sync` fails | Check for Python 3.12+ and a current `uv`, then re-run `uv sync --all-packages`. |
+| Windows reports a missing `link.exe` or `kernel32.lib` | Check the [native build tools](#prerequisites) and any `RUSTUP_TOOLCHAIN` setting. Git's `link.exe` is unrelated to MSVC. Run `uv run kairos --check` to verify the build. |
 | API healthcheck times out | First start takes a few minutes. Check `docker compose -f docker-compose.dev.yml logs api`. |
 | TUI shows `API UNAVAILABLE` | Confirm the stack is up, `.kairos/api-token` exists, and `http://127.0.0.1:8000/healthz` responds. |
 | `mypy` reports errors | Run it against the source paths listed under [Quality checks](#quality-checks), not the whole repo. |
