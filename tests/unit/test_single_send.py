@@ -176,6 +176,9 @@ class _FormRunner(Phase1Runner):
     def _build_intents(self, *_args: Any, **_kwargs: Any) -> list[ActionIntent]:
         return [_form()]
 
+    def _left_out(self, *_args: Any) -> None:
+        return None
+
 
 def _runner(store: InMemoryWorkflowStore, worker: _WorkerClient) -> _FormRunner:
     return _FormRunner(
@@ -353,6 +356,9 @@ def scan(
         class _Plan(Phase1Runner):
             def _build_intents(self, *_args: Any, **_kwargs: Any) -> list[ActionIntent]:
                 return intents
+
+            def _left_out(self, *_args: Any) -> None:
+                return None
 
         runner = _Plan(
             cast("Any", FakeUnitOfWorkFactory(store)),

@@ -696,7 +696,8 @@ def test_later_observations_cannot_strand_a_pending_task_past_the_cap() -> None:
             break
         assert runner.run_once() == 1
 
-    assert store.assessment.state is AssessmentState.COMPLETED
+    assert store.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+    assert (store.assessment.terminal_reason or "").startswith("2 of 11 known addresses")
     assert store.tasks
     assert all(task.status is TaskStatus.SUCCEEDED for task in store.tasks.values())
     executed = {ActionIntent.model_validate(call).target.path for call in worker.execute_calls}
@@ -766,6 +767,55 @@ def test_authenticate_profiles_persists_session_and_evidence_before_execution() 
         "tok_" not in repr(value)
         for value in (*store.auth_sessions.values(), *store.audit, *store.outbox)
     )
+
+
+def test_pages_that_were_not_opened_are_counted_for_every_user() -> None:
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    seed = build_intents(ASSESSMENT_ID, rules)[0]
+    links = [f"/api/p{index}" for index in range(12)]
+    page = _response_artifact(
+        "".join(f'<a href="{path}"></a>' for path in [*links, "/api/logout"]).encode()
+    )
+    evidence = _evidence_for_artifacts(seed, b"{}", page, suffix="seed")
+    store.evidence[evidence.evidence_id] = evidence
+    artifacts = {"raw/seed/request.json": b"{}", "raw/seed/response.json": page}
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+
+    def visits(paths: list[str], user: str) -> list[ActionIntent]:
+        return [
+            seed.model_copy(
+                update={
+                    "target": seed.target.model_copy(update={"path": path}),
+                    "auth_profile": user,
+                }
+            )
+            for path in paths
+        ]
+
+    everything = visits([seed.target.path, *links], "anonymous")
+    with runner._uow_factory() as unit:
+
+        def left_out(opened: list[ActionIntent]) -> str:
+            return runner._left_out(unit, ASSESSMENT_ID, rules, opened, UNIT_TEST_NOW) or ""
+
+        planned = runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+        # The logout link takes one of the eight places of the page.
+        assert left_out(planned).startswith("5 of 13 known addresses were not opened,")
+        assert planned == runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+        assert left_out(everything) == "", "a logout link is left alone on purpose"
+        assert left_out(everything[:9]).startswith("4 of 13 known addresses were not opened,")
+
+        store.auth_sessions["ses_asmt_001_user_a"] = AuthenticationResult.model_validate(
+            _established()["authentication"]
+        )
+        both = [*everything, *visits([seed.target.path, *links[:-1]], "user_a")]
+        assert left_out(both).startswith("1 of 13 known addresses were not opened as every user")
 
 
 def test_authenticated_replay_intents_carry_only_secret_references() -> None:
@@ -1042,7 +1092,8 @@ def test_copies_of_the_start_page_lead_nowhere_and_are_probed_last(more: list[st
         if runner.run_once() == 0:
             break
 
-    assert store.assessment.state is AssessmentState.COMPLETED
+    ending = AssessmentState.COMPLETED_WITH_LIMITATIONS if more else AssessmentState.COMPLETED
+    assert store.assessment.state is ending
     # Every address that fits is still opened once, and only then do the probes start.
     pages = ["/", "/app.js", *[*first, *then, "/zz"][:MAX_OBSERVED_TARGETS]]
     assert sorted(opened[: len(pages)]) == sorted(pages)

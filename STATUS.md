@@ -84,6 +84,17 @@ for them. An address that answers with the start page, byte for byte, is not a p
 nothing is learned from it and it is probed last (Juice Shop: 4 such pages opened, 21 before).
 A start page with a changing part, such as a CSRF token, is not recognized yet.
 
+A scan plans at most 16 page requests for all users together, and at most 8 addresses it found
+itself, besides what scripts ask for in the browser. If it knows more, it ends as
+`COMPLETED_WITH_LIMITATIONS` and says how many were not opened. On Aegis Shop with three logins
+that is 6 of 13, so its bugs are still found (4 of 4), but the fixed twin now counts as not
+measured: no false alarm was seen, yet not every page was opened as every user.
+
+Rehearsal for a first real site (2027-01-02, throwaway lab site over HTTP, `REAL_WORLD` mode,
+`PASSIVE` profile, 1 request per second): only GET requests and nothing outside the scope; the
+logout and delete links, the excluded folder and the other site were left alone; no start without
+proof of permission. Not tried yet: a public address, or HTTPS with a real certificate.
+
 Langfuse: the runner sends one trace per finished scan, with ids, states, counts, models
 and times only (`docs/langfuse-integration.md`). Tested with a stand-in for Langfuse; no
 real account has received a trace of a real scan yet.
