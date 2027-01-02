@@ -36,7 +36,10 @@ stacks, lab targets (Juice Shop, crAPI, Aegis Shop), skill lint pipeline.
 
 **Phase 2 (in progress):**
 - 2A egress proxy — done (default-deny, DNS pinning, range blocking, budgets,
-  rate limits, full request logging)
+  rate limits, full request logging). A site that answers 429, or 503 with `Retry-After`, gets
+  no request until the time it asked for is over; a scan waits 10 minutes in total, then ends
+  with a stated gap. The tool gateway (domain mapping) keeps the rate limit but does not do
+  this yet
 - 2B browser — done in the dev stack (ADR 024): it has no network, and the worker fetches
   every page for it through the egress proxy. Production compose now wires a separate
   `browser` service on `browser-net` (`KAIROS_BROWSER_IMAGE`, built from the Dockerfile

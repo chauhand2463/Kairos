@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 from typing import Any
 
+import pytest
 from evidence.hashing import canonical_json_bytes
 from policy_engine.redaction import REDACTED
 
@@ -197,11 +198,12 @@ def test_failed_login_status_records_failure_without_session() -> None:
     assert objects.objects
 
 
-def test_policy_blocked_login_never_issues_a_probe() -> None:
+@pytest.mark.parametrize("code", [ErrorCode.SCOPE_VIOLATION, ErrorCode.TARGET_UNAVAILABLE])
+def test_policy_blocked_login_never_issues_a_probe(code: ErrorCode) -> None:
     profile = _profile(login_type=LoginType.API_JSON)
     denied = _response(
         decision=Decision.DENY,
-        error_code=ErrorCode.SCOPE_VIOLATION.value,
+        error_code=code.value,
         with_envelopes=False,
     )
     forwarder = ScriptedForwarder(denied)
@@ -211,7 +213,7 @@ def test_policy_blocked_login_never_issues_a_probe() -> None:
     result, evidence = service.authenticate(profile)
 
     assert result.status is AuthenticationStatus.FAILED
-    assert result.error_code is ErrorCode.SCOPE_VIOLATION
+    assert result.error_code is code
     assert evidence == []
     assert len(forwarder.payloads) == 1
 

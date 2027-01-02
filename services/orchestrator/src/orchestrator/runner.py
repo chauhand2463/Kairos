@@ -120,6 +120,10 @@ OBJECT_ACCESS_REPEAT_COUNT = 2
 MAX_BROWSER_PAGES = 6
 MAX_ADMIN_PAGES = 8
 BROWSER_TIMEOUT_SECONDS = 60
+# A site that says "slow down" is tried again after 5, 10, 20, ... seconds. One scan waits
+# this long in total, then it reports what is missing.
+FIRST_HOLD_SECONDS = 5
+MAX_HOLD_SECONDS = 600
 
 
 def _claim_is_active(task: Task, intent: ActionIntent, now: datetime) -> bool:
@@ -299,6 +303,9 @@ class Phase1Runner:
         self._objects = object_store
         self._object_reader = object_reader
         self._page_hashes: dict[str, str | None] = {}
+        # Per scan: when to go on, the next wait and the total wait so far. A restart forgets it
+        # and tries again at once, but the egress proxy still holds the request back.
+        self._holds: dict[str, tuple[datetime, int, int]] = {}
         self._hypothesis_loop = hypothesis_loop or HypothesisLoop()
         self._model_provider = model_provider
         self._tracer = tracer
@@ -357,6 +364,9 @@ class Phase1Runner:
         state = row.assessment.state
         if row.paused:
             return False
+        hold = self._holds.get(row.assessment.assessment_id)
+        if hold is not None and self._clock() < hold[0]:
+            return False
         if state is AssessmentState.PREFLIGHT:
             return self._preflight(row)
         if state is AssessmentState.AUTHORIZED:
@@ -390,6 +400,24 @@ class Phase1Runner:
         if updated.paused and updated.assessment.state not in TERMINAL_ASSESSMENT_STATES:
             return PAUSED_SENTINEL
         return updated.assessment.state.value
+
+    def _hold(self, assessment_id: str) -> bool:
+        """Leave a site alone that said "slow down". False once the scan waited long enough."""
+
+        now = self._clock()
+        _, wait, waited = self._holds.get(assessment_id, (now, FIRST_HOLD_SECONDS, 0))
+        if waited + wait > MAX_HOLD_SECONDS:
+            return False
+        self._holds[assessment_id] = (now + timedelta(seconds=wait), wait * 2, waited + wait)
+        logger.info("%s: the site said slow down; waiting %s seconds", assessment_id, wait)
+        return True
+
+    def _go_on(self, assessment_id: str) -> None:
+        """The site was reached, or given up on: the next wait starts short again."""
+
+        if assessment_id in self._holds:
+            until, _, waited = self._holds[assessment_id]
+            self._holds[assessment_id] = (until, FIRST_HOLD_SECONDS, waited)
 
     def _read_object(self, ref: str) -> bytes:
         key = _object_key(ref)
@@ -1018,8 +1046,10 @@ class Phase1Runner:
         rules: EngagementRules,
         now: datetime,
         state: AssessmentState,
-    ) -> None:
+    ) -> bool:
         """Authenticate each permitted, declared profile once, before execution.
+
+        False when the site said "slow down" and the logins go on later.
 
         A failed or unavailable login is recorded as a failed session; it never
         blocks anonymous passive discovery and never exposes a session value to
@@ -1056,11 +1086,14 @@ class Phase1Runner:
                 raise RunnerError(
                     f"worker returned an invalid authentication result: {exc}"
                 ) from exc
+            if result.error_code is ErrorCode.TARGET_UNAVAILABLE and self._hold(assessment_id):
+                return False
+            self._go_on(assessment_id)
             with self._uow_factory() as unit:
                 current = unit.assessments.get_for_update(assessment_id)
                 # AUTHORIZED, or DISCOVERY when the domains were mapped first.
                 if current is None or current.assessment.state is not state:
-                    return
+                    return True
                 existing_sessions = {
                     session.profile_id for session in unit.auth_sessions.list(assessment_id)
                 }
@@ -1101,6 +1134,7 @@ class Phase1Runner:
                     "AUTHENTICATION_COMPLETED",
                     {"profile_id": profile.profile_id, "status": result.status.value},
                 )
+        return True
 
     # ------------------------------------------------------------------ stages
     def _preflight(self, row: AssessmentRow) -> bool:
@@ -1210,7 +1244,8 @@ class Phase1Runner:
         if rules is None:
             raise RunnerError(f"assessment {assessment_id!r} has no engagement rules")
         now = self._clock()
-        self._authenticate_profiles(assessment_id, rules, now, state)
+        if not self._authenticate_profiles(assessment_id, rules, now, state):
+            return False
         intents = build_intents(assessment_id, rules)
         with self._uow_factory() as unit:
             current = unit.assessments.get_for_update(assessment_id)
@@ -1331,6 +1366,24 @@ class Phase1Runner:
                 expected_updated_at=claim_updated_at,
             )
             raise
+
+        # A form that reached the site is never sent twice, whatever the answer was.
+        may_repeat = (
+            execution.http_status is None or pending.risk_level is not RiskLevel.STATE_CHANGING
+        )
+        if (
+            execution.error_code is ErrorCode.TARGET_UNAVAILABLE
+            and may_repeat
+            and self._hold(assessment_id)
+        ):
+            self._release_claim(
+                assessment_id,
+                pending.task_id,
+                pending.action_id,
+                expected_updated_at=claim_updated_at,
+            )
+            return False
+        self._go_on(assessment_id)
 
         with self._uow_factory() as unit:
             current = unit.assessments.get_for_update(assessment_id)
@@ -2256,10 +2309,21 @@ class Phase1Runner:
             for execution in unsuccessful
             if execution.error_code is ErrorCode.VALIDATION_INCONCLUSIVE
         ]
+        # The site kept saying "slow down". If nothing at all was answered, the scan failed.
+        refused = [
+            execution
+            for execution in unsuccessful
+            if execution.error_code is ErrorCode.TARGET_UNAVAILABLE
+            and len(unsuccessful) < len(results)
+        ]
         # A worker crash is a real failure; a network timeout, budget limit or
         # blocked request is a known limitation of the scan.
         failed = next(
-            (execution for execution in unsuccessful if execution not in unknown),
+            (
+                execution
+                for execution in unsuccessful
+                if execution not in unknown and execution not in refused
+            ),
             None,
         )
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
@@ -2279,6 +2343,12 @@ class Phase1Runner:
                 0,
                 f"{len(unknown)} form action(s) were sent once, but their result is unknown "
                 "and they were not sent again",
+            )
+        if refused:
+            gaps.insert(
+                0,
+                f"the site asked Kairos to slow down, so {len(refused)} request(s) "
+                "got no real answer",
             )
         failed_logins = [
             f"{session.profile_id} ({(session.error_code or session.status).value})"

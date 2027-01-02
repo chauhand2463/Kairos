@@ -1,4 +1,5 @@
 """A form action reaches the target once, whatever happens to its answer (ADR 022).
+A target that says "slow down" is left alone for as long as it asks.
 
 The runner, worker, proxy and control-plane API are the real ones; only the
 target and the database are replaced.
@@ -6,7 +7,9 @@ target and the database are replaced.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,7 +21,11 @@ from api.routers.proxy import router
 from api.settings import Settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from orchestrator.runner import DEFAULT_CLAIM_LEASE_GRACE_SECONDS, Phase1Runner
+from orchestrator.runner import (
+    DEFAULT_CLAIM_LEASE_GRACE_SECONDS,
+    MAX_HOLD_SECONDS,
+    Phase1Runner,
+)
 from orchestrator.settings import RunnerSettings
 from orchestrator.worker_client import WorkerUnavailable
 
@@ -42,7 +49,7 @@ from tests.unit.phase1_fakes import (
     RecordingTransport,
 )
 from workers.control import ProxyClient, Worker
-from workers.egress_proxy import EgressProxy
+from workers.egress_proxy import EgressProxy, _slow_down_seconds
 from workers.models import ForwardRequest, ForwardResponse
 from workers.settings import WorkerSettings
 
@@ -303,6 +310,136 @@ def test_a_dripping_target_cannot_hold_a_request_open(
     )
     assert _send(proxy, page).error_code == ErrorCode.NETWORK_FAILURE.value
     assert body.read <= 17
+
+
+def _page(path: str) -> ActionIntent:
+    return _form(f"act_{path.strip('/')}").model_copy(
+        update={
+            "target": Target(origin="https://shop.example.test:443", path=path, method="GET"),
+            "risk_level": RiskLevel.PASSIVE,
+            "body_values": {},
+        }
+    )
+
+
+Answers = Callable[[str, float], httpx.Response]
+
+
+@pytest.fixture
+def scan(
+    store: InMemoryWorkflowStore, api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[list[ActionIntent], Answers], list[tuple[str, float]]]:
+    """Run a whole scan on a fake clock. Returns each request and the second it was sent."""
+
+    clock = {"now": 0.0}
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    monkeypatch.setattr("workers.egress_proxy.time.monotonic", lambda: clock["now"])
+    monkeypatch.setattr("workers.egress_proxy.time.sleep", sleep)
+    rules = _rules(max_requests=100)
+    paths = rules.target.model_copy(update={"allowed_paths": ["/"]})
+    store.rules = rules.model_copy(update={"target": paths})
+
+    def run(intents: list[ActionIntent], answers: Answers) -> list[tuple[str, float]]:
+        sent: list[tuple[str, float]] = []
+
+        class _Target(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                sent.append((request.url.path, clock["now"]))
+                return answers(request.url.path, clock["now"])
+
+        class _Plan(Phase1Runner):
+            def _build_intents(self, *_args: Any, **_kwargs: Any) -> list[ActionIntent]:
+                return intents
+
+        runner = _Plan(
+            cast("Any", FakeUnitOfWorkFactory(store)),
+            cast("Any", _WorkerClient(_proxy(api, store, _Target()))),
+            clock=lambda: UNIT_TEST_NOW + timedelta(seconds=clock["now"]),
+        )
+        while store.assessment.state is AssessmentState.EXECUTION:
+            assert clock["now"] < 2 * MAX_HOLD_SECONDS, "the scan never ends"
+            runner.run_once()
+            clock["now"] += 1
+        return sent
+
+    return run
+
+
+def test_a_site_that_says_slow_down_is_left_alone_as_long_as_it_asks(
+    store: InMemoryWorkflowStore, scan: Any
+) -> None:
+    def answers(path: str, now: float) -> httpx.Response:
+        if path == "/a" and now < 60:
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        return httpx.Response(200, text="ok")
+
+    sent = scan([_page("/a"), _page("/b")], answers)
+    assert [path for path, _ in sent] == ["/a", "/a", "/b"]
+    assert sent[1][1] >= 60, "nothing may be sent before the time the site named"
+    assert store.requests_used == 3, "a request that was held back costs nothing"
+    assert store.assessment.state is AssessmentState.COMPLETED
+    assert len(store.evidence) == 2
+
+
+@pytest.mark.parametrize("other_page", [200, 429])
+def test_a_site_that_never_lets_up_ends_the_scan_with_a_gap(
+    store: InMemoryWorkflowStore, scan: Any, other_page: int
+) -> None:
+    sent = scan(
+        [_page("/a"), _page("/b")],
+        lambda path, _now: httpx.Response(429 if path == "/a" else other_page),
+    )
+    times = [now for path, now in sent if path == "/a"]
+    waits = [later - first for first, later in pairwise(times)]
+    assert len(waits) >= 5
+    assert all(later > 1.5 * first for first, later in pairwise(waits))
+    assert store.tasks[_page("/a").task_id].error_code is ErrorCode.TARGET_UNAVAILABLE
+    assert len(store.evidence) == (1 if other_page == 200 else 0), "a refusal is not evidence"
+    if other_page == 200:
+        assert store.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+        assert "asked Kairos to slow down, so 1 request" in (store.assessment.terminal_reason or "")
+    else:
+        assert store.assessment.state is AssessmentState.FAILED, "nothing was seen at all"
+
+
+def test_a_form_that_was_told_to_slow_down_is_not_sent_again(
+    store: InMemoryWorkflowStore, scan: Any
+) -> None:
+    sent = scan(
+        [_page("/a"), _form()], lambda path, _now: httpx.Response(429 if "api" in path else 200)
+    )
+    assert [path for path, _ in sent] == ["/a", "/api/orders"]
+    assert store.tasks[_form().task_id].error_code is ErrorCode.TARGET_UNAVAILABLE
+    assert store.assessment.state is AssessmentState.COMPLETED_WITH_LIMITATIONS
+
+
+@pytest.mark.parametrize(
+    ("status", "asked", "seconds"),
+    [
+        (429, None, 5),
+        (429, "120", 120),
+        (429, "-3", 5),
+        (429, "soon", 5),
+        (429, "99999999", 86_400),
+        (429, "9" * 400, 5),
+        (503, "30", 30),
+        (503, None, None),
+        (200, "30", None),
+        (429, "LATER", 90),
+    ],
+)
+def test_the_wait_is_read_from_the_answer(
+    status: int, asked: str | None, seconds: float | None
+) -> None:
+    if asked == "LATER":
+        later = UNIT_TEST_NOW + timedelta(seconds=90)
+        asked = later.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    headers = {} if asked is None else {"Retry-After": asked}
+    found = _slow_down_seconds(status, headers, UNIT_TEST_NOW)
+    assert found == (None if seconds is None else pytest.approx(seconds, abs=1))
 
 
 def test_each_caller_waits_longer_than_the_one_it_calls(monkeypatch: pytest.MonkeyPatch) -> None:
