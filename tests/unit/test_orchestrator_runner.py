@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from evidence.hashing import build_integrity, canonical_json_bytes
 from orchestrator.analysis import CHECK_REFLECTED_XSS, SecurityIssue, issues_to_findings
-from orchestrator.discovery import MAX_OBSERVED_TARGETS, observed_targets
+from orchestrator.discovery import observed_targets
 from orchestrator.mapping import mapping_task_id
 from orchestrator.runner import Phase1Runner, build_intent, build_intents, deterministic_id
 from orchestrator.scan_profiles import (
@@ -637,7 +637,10 @@ def test_observed_response_grows_inventory_and_runs_candidate_once() -> None:
     assert store.assessment.state is AssessmentState.COMPLETED
 
 
-def test_later_observations_cannot_strand_a_pending_task_past_the_cap() -> None:
+def test_later_observations_cannot_strand_a_pending_task_past_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("orchestrator.runner.MAX_PASSIVE_TARGETS", 9)
     rules = sample_engagement_rules().model_copy(
         update={
             "target": sample_engagement_rules().target.model_copy(update={"allowed_paths": ["/"]})
@@ -769,7 +772,10 @@ def test_authenticate_profiles_persists_session_and_evidence_before_execution() 
     )
 
 
-def test_pages_that_were_not_opened_are_counted_for_every_user() -> None:
+def test_pages_that_were_not_opened_are_counted_for_every_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("orchestrator.runner.MAX_PASSIVE_TARGETS", 9)
     rules = _single_target_rules()
     store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
     seed = build_intents(ASSESSMENT_ID, rules)[0]
@@ -805,8 +811,7 @@ def test_pages_that_were_not_opened_are_counted_for_every_user() -> None:
             return runner._left_out(unit, ASSESSMENT_ID, rules, opened, UNIT_TEST_NOW) or ""
 
         planned = runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
-        # The logout link takes one of the eight places of the page.
-        assert left_out(planned).startswith("5 of 13 known addresses were not opened,")
+        assert left_out(planned).startswith("4 of 13 known addresses were not opened,")
         assert planned == runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
         assert left_out(everything) == "", "a logout link is left alone on purpose"
         assert left_out(everything[:9]).startswith("4 of 13 known addresses were not opened,")
@@ -816,6 +821,38 @@ def test_pages_that_were_not_opened_are_counted_for_every_user() -> None:
         )
         both = [*everything, *visits([seed.target.path, *links[:-1]], "user_a")]
         assert left_out(both).startswith("1 of 13 known addresses were not opened as every user")
+
+
+def test_every_user_opens_every_page_and_pictures_come_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("orchestrator.runner.MAX_PASSIVE_TARGETS", 21)
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.EXECUTION, rules=rules)
+    profile = sample_auth_profile()
+    store.auth_profiles[(profile.assessment_id, profile.profile_id)] = profile
+    store.auth_sessions["ses_asmt_001_user_a"] = AuthenticationResult.model_validate(
+        _established()["authentication"]
+    )
+    seed = build_intents(ASSESSMENT_ID, rules)[0]
+    pages = [f"/api/p{index}" for index in range(20)]
+    links = [*(f"/api/a{index}.png?v=1" for index in range(20)), *pages]
+    page = _response_artifact("".join(f'<a href="{path}"></a>' for path in links).encode())
+    evidence = _evidence_for_artifacts(seed, b"{}", page, suffix="seed")
+    store.evidence[evidence.evidence_id] = evidence
+    artifacts = {"raw/seed/request.json": b"{}", "raw/seed/response.json": page}
+    runner = Phase1Runner(
+        FakeUnitOfWorkFactory(store),
+        FakeWorkerClient(),
+        clock=lambda: UNIT_TEST_NOW,  # type: ignore[arg-type]
+        object_reader=lambda key: artifacts[key],
+    )
+    with runner._uow_factory() as unit:
+        intents = runner._build_intents(unit, ASSESSMENT_ID, rules, UNIT_TEST_NOW)
+    for user in ("anonymous", "user_a"):
+        opened = {item.target.path for item in intents if item.auth_profile == user}
+        assert opened >= {seed.target.path, *pages}, user
+        assert not any(".png" in path for path in opened), user
 
 
 def test_authenticated_replay_intents_carry_only_secret_references() -> None:
@@ -1053,9 +1090,12 @@ def test_probes_end_on_a_site_that_answers_every_address_with_links() -> None:
 
 # With all four, one address of /z/{id}/ does not fit and is never opened.
 @pytest.mark.parametrize("more", [[], ["/z/20/", "/z/30/", "/z/40/"]])
-def test_copies_of_the_start_page_lead_nowhere_and_are_probed_last(more: list[str]) -> None:
+def test_copies_of_the_start_page_lead_nowhere_and_are_probed_last(
+    more: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A single-page app sends its start page for every address it does not know."""
 
+    monkeypatch.setattr("orchestrator.runner.MAX_PASSIVE_TARGETS", 10)
     rules = _active_rules()
     rules = rules.model_copy(
         update={"target": rules.target.model_copy(update={"allowed_paths": ["/", "/app.js"]})}
@@ -1095,7 +1135,7 @@ def test_copies_of_the_start_page_lead_nowhere_and_are_probed_last(more: list[st
     ending = AssessmentState.COMPLETED_WITH_LIMITATIONS if more else AssessmentState.COMPLETED
     assert store.assessment.state is ending
     # Every address that fits is still opened once, and only then do the probes start.
-    pages = ["/", "/app.js", *[*first, *then, "/zz"][:MAX_OBSERVED_TARGETS]]
+    pages = ["/", "/app.js", *[*first, *then, "/zz"][:8]]
     assert sorted(opened[: len(pages)]) == sorted(pages)
     assert {path for _, _, path in store.routes} == {
         "/",

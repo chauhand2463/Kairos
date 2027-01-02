@@ -84,11 +84,12 @@ for them. An address that answers with the start page, byte for byte, is not a p
 nothing is learned from it and it is probed last (Juice Shop: 4 such pages opened, 21 before).
 A start page with a changing part, such as a CSRF token, is not recognized yet.
 
-A scan plans at most 16 page requests for all users together, and at most 8 addresses it found
-itself, besides what scripts ask for in the browser. If it knows more, it ends as
-`COMPLETED_WITH_LIMITATIONS` and says how many were not opened. On Aegis Shop with three logins
-that is 6 of 13, so its bugs are still found (4 of 4), but the fixed twin now counts as not
-measured: no false alarm was seen, yet not every page was opened as every user.
+A scan opens at most 50 pages, and every user opens all of them; pictures, fonts and styles come
+last. If it knows more addresses, it ends as `COMPLETED_WITH_LIMITATIONS` and says how many were
+not opened. The same goes for requests without a usable answer (timeout, too large, budget used
+up); only a scan without any answer fails. Aegis Shop with three logins: all 13 addresses opened
+as every user, 109 requests and 5 minutes per scan. Juice Shop without a login: 53 of 132 opened,
+300 requests and 9 minutes.
 
 Rehearsal for a first real site (2027-01-02, throwaway lab site over HTTP, `REAL_WORLD` mode,
 `PASSIVE` profile, 1 request per second): only GET requests and nothing outside the scope; the

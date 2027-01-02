@@ -31,7 +31,8 @@ from contracts.validation import ALLOWED_HTTP_METHODS, validate_parameter_name
 
 MAX_DISCOVERY_TARGETS = 8
 MAX_OBSERVED_TARGETS = 8
-MAX_PASSIVE_TARGETS = MAX_DISCOVERY_TARGETS + MAX_OBSERVED_TARGETS
+# Pages per scan. Every user opens all of them, so three logins make four times as many requests.
+MAX_PASSIVE_TARGETS = 50
 MAX_INVENTORY_OBJECTS = 32
 MAX_INVENTORY_PARAMETERS = 128
 MAX_INVENTORY_FORMS = 32
