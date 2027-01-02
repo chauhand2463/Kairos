@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -170,6 +170,8 @@ async fn target(requests: Log<String>, acceptor: Option<tokio_rustls::TlsAccepto
             "/big" => format!("HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n{body}"),
             "/broken" => "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_owned(),
             "/chunked" => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nAlt-Svc: h3=\":443\"\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_owned(),
+            "/slow" => "HTTP/1.1 429 Slow\r\nRetry-After: 1\r\nContent-Length: 5\r\n\r\nhello".to_owned(),
+            "/much-later" => "HTTP/1.1 429 Slow\r\nRetry-After: 600\r\nContent-Length: 5\r\n\r\nhello".to_owned(),
             _ => "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_owned(),
         };
         let _ = stream.write_all(answer.as_bytes()).await;
@@ -413,6 +415,37 @@ async fn incomplete_responses_are_errors_and_are_reported() {
         let report = rig.session("DELETE").await;
         assert_eq!(report["complete"], false, "{path}");
         assert_eq!(rig.results()[0]["outcome"], outcome, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_says_slow_down_is_left_alone_and_leaves_a_gap() {
+    let rig = rig("WEB", None).await;
+    rig.session("POST").await;
+    assert_eq!(rig.get("app.test", "/slow").await, "", "it is no answer");
+    let started = Instant::now();
+    assert!(rig.get("app.test", "/page").await.ends_with("hello"));
+    assert!(started.elapsed() >= Duration::from_millis(900));
+
+    // Longer than a tool waits: not contacted at all, but other hosts are.
+    assert_eq!(rig.get("app.test", "/much-later").await, "");
+    assert_eq!(rig.get("app.test", "/page").await, "");
+    assert_eq!(rig.contacted(), 3);
+    assert!(rig.get("other.test", "/page").await.ends_with("hello"));
+
+    let report = rig.session("DELETE").await;
+    assert_eq!(
+        (report["complete"].clone(), report["failed"].clone()),
+        (json!(false), json!(3))
+    );
+    let results = rig.results();
+    let refused: Vec<_> = results
+        .iter()
+        .filter(|r| r["outcome"] == "FAILED")
+        .collect();
+    assert_eq!(refused.len(), 3, "each one is on record");
+    for result in refused {
+        assert_eq!(result["detail"], "the site asked to slow down");
     }
 }
 

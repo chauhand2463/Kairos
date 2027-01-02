@@ -23,6 +23,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc2822;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OwnedSemaphorePermit;
@@ -41,6 +43,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_ATTEMPTS: usize = 2;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a host that says "slow down" is left alone if it names no time itself.
+const SLOW_DOWN_SECONDS: u64 = 5;
+const MAX_SLOW_DOWN_SECONDS: u64 = 86_400;
+/// A request waits this long for such a host. The tools give up after 60 seconds.
+const MAX_HOLD: Duration = Duration::from_secs(30);
+const SLOW_DOWN: &str = "the site asked to slow down";
 /// Matches `MAX_RUNNER_RESULT_BYTES` in the API.
 const MAX_RUNNER_BODY: usize = 27_000_000;
 
@@ -420,6 +428,10 @@ async fn forward(
         return Err(closed("address is on the gateway deny list"));
     }
     tokio::time::sleep(Duration::from_millis(verdict.wait_ms)).await;
+    if !may_contact(&state, &destination.host).await {
+        exchange.incomplete(Outcome::Failed, SLOW_DOWN);
+        return Err(closed(SLOW_DOWN));
+    }
 
     let deadline = Instant::now() + REQUEST_DEADLINE;
     let sent = tokio::time::timeout_at(
@@ -441,6 +453,17 @@ async fn forward(
         }
     };
     exchange.status(response.status().as_u16());
+    let asked = response.headers().get(header::RETRY_AFTER);
+    let asked = asked.map(|value| value.to_str().unwrap_or_default());
+    if let Some(pause) = slow_down(response.status(), asked, OffsetDateTime::now_utc()) {
+        let until = Instant::now() + pause;
+        let mut paused = state.paused.lock().await;
+        let entry = paused.entry(destination.host).or_insert(until);
+        *entry = until.max(*entry);
+        // It says nothing about the page, so it must not pass for an answer.
+        exchange.incomplete(Outcome::Failed, SLOW_DOWN);
+        return Err(closed(SLOW_DOWN));
+    }
     let (mut parts, body) = response.into_parts();
     strip_connection_headers(&mut parts.headers);
     let body = TrackedBody {
@@ -450,6 +473,40 @@ async fn forward(
         deadline: Box::pin(tokio::time::sleep_until(deadline)),
     };
     Ok(Response::from_parts(parts, body.boxed()))
+}
+
+/// How long the host asks to be left alone. `None` if it does not ask.
+fn slow_down(status: StatusCode, asked: Option<&str>, now: OffsetDateTime) -> Option<Duration> {
+    let asks = status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::SERVICE_UNAVAILABLE && asked.is_some());
+    if !asks {
+        return None;
+    }
+    let asked = asked.unwrap_or_default();
+    let seconds = asked.parse().ok().or_else(|| {
+        let until = OffsetDateTime::parse(asked, &Rfc2822).ok()?;
+        u64::try_from((until - now).whole_seconds()).ok()
+    });
+    let seconds = seconds.filter(|seconds| *seconds > 0);
+    Some(Duration::from_secs(
+        seconds
+            .unwrap_or(SLOW_DOWN_SECONDS)
+            .min(MAX_SLOW_DOWN_SECONDS),
+    ))
+}
+
+/// Waits until the host may be contacted again. False if that takes too long.
+async fn may_contact(state: &State, host: &str) -> bool {
+    let give_up = Instant::now() + MAX_HOLD;
+    loop {
+        let until = state.paused.lock().await.get(host).copied();
+        match until {
+            Some(until) if until > give_up => return false,
+            // Asked again afterwards: another answer may have made the wait longer.
+            Some(until) if until > Instant::now() => tokio::time::sleep_until(until).await,
+            _ => return true,
+        }
+    }
 }
 
 /// Returns only allowing verdicts; everything else closes the connection.
@@ -700,4 +757,34 @@ fn json<T: Serialize>(value: &T) -> Result<ProxyResponse, BoxError> {
         HeaderValue::from_static("application/json"),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wait_is_read_from_the_answer() {
+        let now = OffsetDateTime::parse("Sat, 02 Jan 2027 10:00:00 GMT", &Rfc2822).unwrap();
+        let seconds = |status: u16, asked| {
+            slow_down(StatusCode::from_u16(status).unwrap(), asked, now).map(|wait| wait.as_secs())
+        };
+        assert_eq!(seconds(429, Some("120")), Some(120));
+        assert_eq!(seconds(503, Some("30")), Some(30));
+        assert_eq!(
+            seconds(429, Some("Sat, 02 Jan 2027 10:01:30 GMT")),
+            Some(90)
+        );
+        for unusable in [None, Some("0"), Some("-3"), Some("soon")] {
+            assert_eq!(seconds(429, unusable), Some(SLOW_DOWN_SECONDS));
+        }
+        let past = Some("Sat, 02 Jan 2027 09:00:00 GMT");
+        assert_eq!(seconds(429, past), Some(SLOW_DOWN_SECONDS));
+        assert_eq!(
+            seconds(429, Some("18446744073709551615")),
+            Some(MAX_SLOW_DOWN_SECONDS)
+        );
+        assert_eq!(seconds(503, None), None);
+        assert_eq!(seconds(200, Some("30")), None);
+    }
 }
