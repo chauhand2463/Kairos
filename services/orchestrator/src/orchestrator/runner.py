@@ -74,6 +74,7 @@ from orchestrator.analysis import (
 )
 from orchestrator.discovery import (
     MAX_DISCOVERY_TARGETS,
+    MAX_EXTRACTED_LINKS,
     MAX_INVENTORY_OBJECTS,
     MAX_OBSERVED_TARGETS,
     MAX_PASSIVE_TARGETS,
@@ -502,11 +503,15 @@ class Phase1Runner:
         assessment_id: str,
         rules: EngagementRules,
         now: datetime,
+        *,
+        limit: int = MAX_OBSERVED_TARGETS,
     ) -> tuple[ObservedTarget, ...]:
         if self._object_reader is None and self._objects is None:
             return ()
+        # The cache holds the plan's short list; any other limit needs its own.
+        planning = limit == MAX_OBSERVED_TARGETS
         cached = self._observed_cache.get(assessment_id)
-        if cached is not None:
+        if planning and cached is not None:
             return cached
         found: dict[tuple[str, str], ObservedTarget] = {}
         probes = {
@@ -524,7 +529,7 @@ class Phase1Runner:
             response_bytes = self._verified_response(evidence)
             if response_bytes is None:
                 continue
-            for item in observed_targets(evidence, response_bytes, rules, now=now):
+            for item in observed_targets(evidence, response_bytes, rules, now=now, limit=limit):
                 key = (item.target.origin, item.target.path)
                 if key not in found:
                     found[key] = item
@@ -537,8 +542,45 @@ class Phase1Runner:
                 ),
             )
         )
-        self._observed_cache[assessment_id] = result
+        if planning:
+            self._observed_cache[assessment_id] = result
         return result
+
+    def _left_out(
+        self,
+        unit: Any,
+        assessment_id: str,
+        rules: EngagementRules,
+        intents: Sequence[ActionIntent],
+        now: datetime,
+    ) -> str | None:
+        """Say how many known addresses did not fit into the plan for every user."""
+
+        wanted = [
+            *discover_passive_targets(rules, limit=len(rules.target.origins) * 1000),
+            *(
+                item.target
+                for item in self._observed_targets(
+                    unit, assessment_id, rules, now, limit=MAX_EXTRACTED_LINKS
+                )
+                if not unsafe_to_open(item.target.path)
+            ),
+        ]
+        known = {(target.origin, target.path) for target in wanted}
+        users = {"anonymous"} | {
+            session.profile_id
+            for session in unit.auth_sessions.list(assessment_id)
+            if session.status is AuthenticationStatus.ESTABLISHED
+        }
+        opened = {(item.auth_profile, item.target.origin, item.target.path) for item in intents}
+        missing = [key for key in known if any((user, *key) not in opened for user in users)]
+        if not missing:
+            return None
+        who = " as every user" if len(users) > 1 else ""
+        return (
+            f"{len(missing)} of {len(known)} known addresses were not opened{who}, "
+            "because a scan opens only a few pages"
+        )
 
     def _build_intents(
         self,
@@ -2347,7 +2389,10 @@ class Phase1Runner:
         )
         new_state = AssessmentState.FAILED if failed is not None else AssessmentState.COMPLETED
         reason: str | None = None
-        gaps = [mapping_gaps(unit.tasks.list(assessment_id), assessment_id)]
+        gaps = [
+            self._left_out(unit, assessment_id, rules, intents, now),
+            mapping_gaps(unit.tasks.list(assessment_id), assessment_id),
+        ]
         if unopened:
             codes = sorted({item.error_code.value for item in unopened if item.error_code})
             gaps.insert(
