@@ -475,6 +475,38 @@ def test_worker_unavailable_leaves_assessment_incomplete_not_clean() -> None:
     assert "ASSESSMENT_FAILED" not in store.event_types
 
 
+def test_repeated_runner_errors_end_the_assessment_after_the_limit() -> None:
+    class BrokenWorkerClient:
+        def __init__(self) -> None:
+            self.preflight_calls = 0
+
+        def preflight(self, *, assessment_id: str, origin: str) -> dict[str, Any]:
+            self.preflight_calls += 1
+            raise RuntimeError("unexpected worker bug")
+
+        def execute(self, *, intent: dict[str, Any]) -> dict[str, Any]:
+            raise AssertionError("execution must not start")
+
+    rules = _single_target_rules()
+    store = InMemoryWorkflowStore(state=AssessmentState.PREFLIGHT, rules=rules)
+    worker = BrokenWorkerClient()
+    runner = _runner(store, worker)  # type: ignore[arg-type]
+    limit = Phase1Runner.MAX_ASSESSMENT_FAILURES
+
+    for _ in range(limit - 1):
+        assert runner.run_once() == 0
+        assert store.assessment.state is AssessmentState.PREFLIGHT
+    assert runner.run_once() == 0
+    assert store.assessment.state is AssessmentState.FAILED
+    assert store.assessment.terminal_reason is not None
+    assert store.assessment.terminal_reason.startswith("WORKER_FAILURE:")
+    assert store.audit[-1]["event_type"] == "ASSESSMENT_FAILED"
+    assert store.audit[-1]["payload"]["consecutive_failures"] == limit
+    assert worker.preflight_calls == limit
+    assert runner.run_once() == 0
+    assert worker.preflight_calls == limit
+
+
 @pytest.mark.parametrize(
     ("state", "reason"),
     [

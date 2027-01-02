@@ -285,6 +285,11 @@ def _admit_planned_intents(
 class Phase1Runner:
     """Advance one non-terminal assessment per requested unit of work."""
 
+    # After this many consecutive failures the assessment stays FAILED instead of
+    # being retried forever. A restart resets the counter, so a transient worker
+    # outage is still retried once.
+    MAX_ASSESSMENT_FAILURES = 5
+
     def __init__(
         self,
         uow_factory: UnitOfWorkFactory,
@@ -309,6 +314,14 @@ class Phase1Runner:
         self._hypothesis_loop = hypothesis_loop or HypothesisLoop()
         self._model_provider = model_provider
         self._tracer = tracer
+        self._failures: dict[str, int] = {}
+        # Observed targets are rebuilt from stored evidence on every step. Cache
+        # the last build per assessment so re-scanning the same answers does not
+        # re-read and re-hash every response inside the locked transaction.
+        self._observed_cache: dict[str, tuple[ObservedTarget, ...]] = {}
+
+    def _invalidate_observed(self, assessment_id: str) -> None:
+        self._observed_cache.pop(assessment_id, None)
 
     def run_once(self, *, limit: int = 50) -> int:
         """Process up to ``limit`` assessments once; return the number advanced."""
@@ -317,20 +330,19 @@ class Phase1Runner:
             rows = unit.assessments.list_active(limit=limit)
         advanced = 0
         for row in rows:
+            assessment_id = row.assessment.assessment_id
             try:
                 if self.process(row):
+                    self._failures.pop(assessment_id, None)
                     advanced += 1
             except (RunnerError, WorkerUnavailable, InvalidAssessmentTransition) as exc:
-                logger.warning(
-                    "runner skipped %s: %s",
-                    row.assessment.assessment_id,
-                    exc,
-                )
-            except Exception:
-                logger.exception(
-                    "runner could not advance %s",
-                    row.assessment.assessment_id,
-                )
+                if self._fail_until_terminal(assessment_id, str(exc)):
+                    continue
+                logger.warning("runner skipped %s: %s", assessment_id, exc)
+            except Exception as exc:
+                if self._fail_until_terminal(assessment_id, repr(exc)):
+                    continue
+                logger.exception("runner could not advance %s", assessment_id)
         return advanced
 
     def run_forever(self, *, poll_seconds: float = 1.0) -> None:
@@ -493,6 +505,9 @@ class Phase1Runner:
     ) -> tuple[ObservedTarget, ...]:
         if self._object_reader is None and self._objects is None:
             return ()
+        cached = self._observed_cache.get(assessment_id)
+        if cached is not None:
+            return cached
         found: dict[tuple[str, str], ObservedTarget] = {}
         probes = {
             task.task_id
@@ -513,7 +528,7 @@ class Phase1Runner:
                 key = (item.target.origin, item.target.path)
                 if key not in found:
                     found[key] = item
-        return tuple(
+        result = tuple(
             sorted(
                 found.values(),
                 key=lambda item: (
@@ -522,6 +537,8 @@ class Phase1Runner:
                 ),
             )
         )
+        self._observed_cache[assessment_id] = result
+        return result
 
     def _build_intents(
         self,
@@ -1127,6 +1144,7 @@ class Phase1Runner:
                 for item in evidence:
                     if unit.evidence.get(item.evidence_id) is None:
                         unit.evidence.create(item)
+                self._invalidate_observed(assessment_id)
                 self._event(
                     unit,
                     assessment_id,
@@ -1397,6 +1415,7 @@ class Phase1Runner:
             unit.executions.create(execution)
             if evidence is not None and unit.evidence.get(evidence.evidence_id) is None:
                 unit.evidence.create(evidence)
+                self._invalidate_observed(assessment_id)
                 response_bytes = self._record_inventory(unit, evidence, pending, rules, now)
                 # The same page was already checked as it came from the target.
                 if response_bytes is not None and evidence.type is EvidenceType.HTTP_EXCHANGE:
@@ -2416,6 +2435,40 @@ class Phase1Runner:
                 finished=True,
             )
             self._event(unit, assessment_id, now, event_type, {"reason": reason})
+        return True
+
+    def _fail_until_terminal(self, assessment_id: str, reason: str) -> bool:
+        """Record a consecutive failure; move the assessment to FAILED after the limit.
+
+        Returns True when the assessment reached a terminal state, so the loop
+        stops trying it. The counter resets on any successful advance.
+        """
+
+        count = self._failures.get(assessment_id, 0) + 1
+        self._failures[assessment_id] = count
+        if count < self.MAX_ASSESSMENT_FAILURES:
+            return False
+        now = self._clock()
+        with self._uow_factory() as unit:
+            current = unit.assessments.get_for_update(assessment_id)
+            if current is None or current.assessment.state in TERMINAL_ASSESSMENT_STATES:
+                return True
+            self._transition(
+                unit,
+                assessment_id,
+                expected=[current.assessment.state],
+                new=AssessmentState.FAILED,
+                reason=f"{ErrorCode.WORKER_FAILURE.value}: {reason}",
+                now=now,
+                finished=True,
+            )
+            self._event(
+                unit,
+                assessment_id,
+                now,
+                "ASSESSMENT_FAILED",
+                {"reason": reason, "consecutive_failures": count},
+            )
         return True
 
     def _walk_chain(
